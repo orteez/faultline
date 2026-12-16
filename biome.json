@@ -1,0 +1,73 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": {
+    "includes": [
+      "**",
+      "!**/dist",
+      "!**/dist-test",
+      "!**/dist-types",
+      "!**/node_modules",
+      "!**/*.generated.ts",
+      "!server",
+      "!docs",
+      "!.github",
+      "!pnpm-lock.yaml"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 120
+  },
+  "javascript": {
+    "formatter": { "quoteStyle": "double", "trailingCommas": "all", "semicolons": "always" }
+  },
+  "assist": { "actions": { "source": { "organizeImports": "on" } } },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "style": {
+        "noNonNullAssertion": "error",
+        "useConst": "error",
+        "useTemplate": "error"
+      },
+      "suspicious": {
+        "noConsole": { "level": "warn", "options": { "allow": ["warn", "error", "info"] } }
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["packages/sim/src/**", "packages/fixed/src/**", "!packages/sim/src/worker.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "Date": "Deterministic core: no wall clock. Time is the tick counter.",
+                  "performance": "Deterministic core: no wall clock. Measure in the worker host.",
+                  "crypto": "Deterministic core: use a seeded Rng stream.",
+                  "setTimeout": "Deterministic core: no timers. The worker host paces ticks.",
+                  "setInterval": "Deterministic core: no timers. The worker host paces ticks.",
+                  "requestAnimationFrame": "Deterministic core: no timers.",
+                  "window": "Deterministic core: no DOM.",
+                  "document": "Deterministic core: no DOM.",
+                  "parseFloat": "Deterministic core: no float parsing."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["**/scripts/**", "**/test/**"],
+      "linter": { "rules": { "suspicious": { "noConsole": "off" } } }
+    }
+  ]
+}

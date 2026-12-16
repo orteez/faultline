@@ -1,0 +1,31 @@
+{
+  "name": "@faultline/sim",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Deterministic lockstep simulation for Faultline (runs in a Web Worker or headless in Node).",
+  "type": "module",
+  "sideEffects": [
+    "./src/worker.ts"
+  ],
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./worker": {
+      "types": "./src/worker.ts",
+      "default": "./src/worker.ts"
+    },
+    "./worker-protocol": {
+      "types": "./src/worker-protocol.ts",
+      "default": "./src/worker-protocol.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@faultline/fixed": "workspace:*",
+    "@faultline/protocol": "workspace:*"
+  }
+}

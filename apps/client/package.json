@@ -1,0 +1,22 @@
+{
+  "name": "@faultline/client",
+  "version": "0.1.0-alpha.0",
+  "private": true,
+  "description": "Faultline browser client: Vite + three.js (WebGPU with WebGL2 fallback).",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@faultline/fixed": "workspace:*",
+    "@faultline/protocol": "workspace:*",
+    "@faultline/sim": "workspace:*",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "vite": "^8.4.4"
+  }
+}
