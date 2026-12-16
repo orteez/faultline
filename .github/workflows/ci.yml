@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "22"
+  # Shell JS budget (gzip) from ADR-0015 / swarm brief decision 8.
+  SHELL_JS_BUDGET_KB: "200"
+
+jobs:
+  web:
+    name: web (lint, typecheck, test, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4 # version comes from package.json "packageManager"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - name: Upload client dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-dist
+          path: apps/client/dist
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Bundle-size report
+        shell: bash
+        run: |
+          dist=apps/client/dist
+          if [ ! -d "$dist" ]; then echo "No $dist; skipping report." >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          {
+            echo "## Client bundle size"
+            echo
+            echo "| File | Raw (KB) | Gzip (KB) | Brotli (KB) |"
+            echo "|---|---:|---:|---:|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          total_js_gz=0; total_gz=0
+          while IFS= read -r f; do
+            raw=$(stat -c %s "$f")
+            gz=$(gzip -9 -c "$f" | wc -c)
+            br=$( (command -v brotli >/dev/null && brotli -q 11 -c "$f" | wc -c) || echo 0)
+            total_gz=$((total_gz + gz))
+            case "$f" in *.js|*.mjs) total_js_gz=$((total_js_gz + gz));; esac
+            printf '| %s | %.1f | %.1f | %.1f |\n' "${f#$dist/}" "$(echo "$raw/1024" | bc -l)" "$(echo "$gz/1024" | bc -l)" "$(echo "$br/1024" | bc -l)" >> "$GITHUB_STEP_SUMMARY"
+          done < <(find "$dist" -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.css' -o -name '*.html' -o -name '*.wasm' \) | sort)
+          js_kb=$((total_js_gz / 1024)); all_kb=$((total_gz / 1024))
+          {
+            echo
+            echo "**Total JS gzip:** ${js_kb} KB (shell budget ${SHELL_JS_BUDGET_KB} KB) · **All code assets gzip:** ${all_kb} KB"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$js_kb" -gt "$SHELL_JS_BUDGET_KB" ]; then
+            # TODO: split shell vs lazy chunks (Vite manifest) and make this a hard failure on the shell chunk.
+            echo "::warning title=Bundle budget::Total JS gzip ${js_kb} KB exceeds shell budget ${SHELL_JS_BUDGET_KB} KB"
+          fi
+
+  go:
+    name: go (vet, test -race)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - run: test -z "$(gofmt -l .)" || (gofmt -l . && echo "gofmt needed" && exit 1)
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - run: go build ./cmd/...
+
+  determinism:
+    name: determinism (sim golden replays)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Sim determinism tests (Node)
+        run: pnpm --filter @faultline/sim test
+      # TODO(v0.3 Multiplayer Alpha): cross-browser golden-replay hash comparison (ADR-0003).
+      # Run the same golden replays headless in Chromium, Firefox and WebKit via Playwright and
+      # require identical state hashes at every checkpoint, plus a match with the Node result above.
+      #
+      # - run: pnpm exec playwright install --with-deps chromium firefox webkit
+      # - run: pnpm --filter @faultline/determinism-e2e test -- --project=chromium --project=firefox --project=webkit
+      # - name: Compare hashes across engines
+      #   run: node scripts/compare-replay-hashes.mjs artifacts/replay-hashes/*.json
+      # - uses: actions/upload-artifact@v4
+      #   if: failure()
+      #   with: { name: desync-reports, path: artifacts/replay-hashes }

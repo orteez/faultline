@@ -49,11 +49,11 @@ The protocol is transport-agnostic: the same frames go over any byte stream.
 Input delay `D` (ticks) is chosen by the relay and announced in every `TURN` header:
 
 ```
-D = clamp(ceil((rtt_p90_max / 2 + jitter_p90_max + 10 ms) / 50 ms), 2, 10)   // default 3
+D = clamp(ceil((rtt_p90_max / 2 + jitter_p90_max + 10 ms) / 50 ms), 3, 12)   // default 3 (floor = brief §2)
 ```
 
 - `rtt_p90_max` is the worst player's p90 RTT over a 5 s sliding window (from `PING`/`PONG` every 500 ms).
-- `D` may rise by +1 at most every 1 s and fall by −1 at most every 5 s, so it changes smoothly.
+- `D` rises immediately to the target and fall by −1 at most every 5 s, so it changes smoothly.
 - Local feedback is instant: selection, move markers, UI sounds and "ghost" orders render on the
   main thread at once. Only the sim effect waits for `D`.
 - Spectators receive turns with a fixed extra delay (ADR-0014), so `D` ignores them.
@@ -86,26 +86,27 @@ clock is not throttled the way `setTimeout` on the main thread is.
 
 ### 6. Wire format summary
 
-All messages are little-endian binary frames: `u8 type | u16 len | payload`. Each WebSocket
-message carries one or more frames. Commands are encoded by `packages/protocol`
-(mean ~20 B, max 64 B).
+**The byte-level source of truth is [`packages/protocol/WIRE.md`](../../packages/protocol/WIRE.md)**,
+implemented in `packages/protocol` (TS) and `server/internal/protocol` (Go), cross-checked by the
+golden vectors in `server/internal/protocol/testdata/golden.json`. This section records only the
+decisions the wire format must keep:
 
-```
-HELLO      { u16 PROTOCOL_VERSION, u16 SIM_VERSION, u32 CONTENT_VERSION, bytes16 ticket }
-WELCOME    { u8 slot, u32 seed, u16 hashInterval, u8 inputDelay, u32 startTick, settings… }
-CMD        { u32 targetTick, u16 seq, u8 cmdType, payload… }            // client → relay
-CMD_ACK    { u16 seq, u32 stampedTick }
-TURN       { u32 tick, u8 inputDelay, u8 count, [u8 slot, u8 cmdType, payload…]×count }
-HASH       { u32 tick, u32 hash }
-DESYNC     { u32 tick, u8 outlierMask }
-PING/PONG  { u32 clientTimeMs } / { u32 clientTimeMs, u32 relayTick }
-PLAYER_CONTROL (inside TURN as a system command) { u8 slot, u8 mode }
-BYE        { u8 reason }
-```
+- Binary frames for the hot path (SUBMIT client→relay, TURN relay→client, HASH, PING/PONG);
+  JSON text frames for rare control messages (hello/welcome/reject, `start`, `inputDelay`, `desync`).
+- Commands are ~20 B typical, body ≤ 512 B; the relay overwrites the player byte (no spoofing).
+- Late commands are re-stamped into `max(targetTick, nextTurn)`, never dropped.
+- **Anything that changes simulation state must travel inside a TURN**, so that the replay
+  (= ordered TURN log, ADR-0014) reproduces the match exactly.
+
+> **Known gap (v0.1 scaffold → fixed in v0.3, PROTOCOL_VERSION 2):** AI takeover is currently sent
+> as a JSON `takeover{playerId, tick}` control message queued before `TURN(tick)`. That is
+> deterministic live, but it is **not in the TURN log, so replays and reconnect fast-forward miss it**.
+> v0.3 adds a relay-authored `PLAYER_CONTROL{slot, mode}` system command inside TURN (table in §4)
+> and removes the JSON message. Tracked in `docs/plan/BACKLOG-v0.1.md` follow-ups / v0.3 roadmap.
 
 `PROTOCOL_VERSION` is an integer in `packages/protocol/src/version.ts` and mirrored in
 `server/internal/protocol/version.go`. A CI test encodes golden fixtures in TS and decodes them in
-Go (and the reverse). If `HELLO` versions do not match the match's versions, the connection gets `BYE{VERSION_MISMATCH}`
+Go (and the reverse). If `HELLO` versions do not match the match's versions, the relay sends `reject` and closes with code 4000 + reason
 and the client shows a "refresh to update" prompt (ADR-0013).
 
 Bandwidth: an empty turn is about 8 B, ×20/s = 160 B/s down per client. At a peak of 5 commands/s

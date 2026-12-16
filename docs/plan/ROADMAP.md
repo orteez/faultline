@@ -116,7 +116,7 @@ Off-critical-path but long-lead (start early, in parallel): style target art (wk
 |---|---|
 | Lockstep over WebSocket relay (server-stamped turns), adaptive input delay | WebRTC/WebTransport |
 | Desync hashing every 50 ticks + report capture/upload | Ranked validation |
-| Stall policy + AI takeover at 10 s + reconnect via snapshot + fast-forward | Accounts (guest only) |
+| Stall policy + AI takeover at 10 s (as in-TURN `PLAYER_CONTROL`, PROTOCOL_VERSION 2, so replays capture it — ADR-0010 §6) + reconnect via snapshot + fast-forward | Accounts (guest only) |
 | Verdant faction + Mara (Sylva/Vex in v0.4) | Matchmaking (lobby codes + quick-play queue only) |
 | Replays: seed + command log, version triplet, shareable link (unlisted) | |
 | Go relay deployed (1 region), lobby service, private match links | |
