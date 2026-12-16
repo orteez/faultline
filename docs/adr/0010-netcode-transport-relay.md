@@ -1,0 +1,157 @@
+# ADR-0010: Netcode transport — WebSocket relay as turn-ordering authority
+
+- **Status:** Accepted
+- **Date:** 2026-12-16
+
+## Context
+
+Faultline is a deterministic lockstep RTS (see the determinism and sim ADRs): every client runs the
+same 20 Hz simulation in a Web Worker and only player *commands* cross the network. The GDD sets
+the target of a 3-tick (150 ms) input delay, ~20 B per command and ~2 MB of traffic for a 15-minute
+match. It also notes that hidden browser tabs are throttled and that a silent player must be handed
+to the AI after 10 s.
+
+We need to decide four things: who decides the order of commands, which transport carries them, how
+we cope with lag and stalls, and how desyncs are detected and reported. Constraints:
+
+- Must work inside portal iframes (itch.io, CrazyGames, Poki) and behind corporate NATs and proxies.
+- 1v1 up to 3v3 (6 players), plus spectators.
+- No player may be able to stall a match indefinitely or lag-switch for advantage.
+- Wire formats are shared by TS (`packages/protocol`) and Go (`server/internal/protocol`).
+
+## Decision
+
+### 1. The relay is the ordering authority (server-stamped turns)
+
+Clients send commands to the relay tagged with the tick they *intend* them for. The relay owns the
+match clock. Every **turn** (one sim tick, 50 ms) it closes the bucket and broadcasts a `TURN`
+packet holding every command accepted for that tick, in relay-received order. Clients run tick `T`
+only after receiving `TURN(T)`. There is no peer-to-peer consensus and no per-client "ack all peers"
+step, so one slow peer cannot block the others' input from being ordered.
+
+- A command that arrives after its tick has closed is **re-stamped** to the next open tick (and the
+  client is told the new tick via `CMD_ACK`) instead of being dropped. Players never lose clicks.
+- The relay does not run the simulation. It validates framing, rate and basic structure only
+  (see ADR-0017).
+
+### 2. Transport: WebSocket now, WebTransport/WebRTC later
+
+WebSocket over TLS (`wss://relay-<region>.faultline.gg/v1/match/<matchId>`) is used for v0.3–v1.0.
+It works in every target browser, through proxies and inside iframes. Head-of-line blocking costs
+little because lockstep needs ordered, reliable delivery anyway.
+
+WebTransport (datagrams + streams) and WebRTC DataChannels are kept as **optimizations only**,
+behind a `Transport` interface in the client, after v1.0 and only if the p95 RTT data shows a gain.
+The protocol is transport-agnostic: the same frames go over any byte stream.
+
+### 3. Adaptive input delay
+
+Input delay `D` (ticks) is chosen by the relay and announced in every `TURN` header:
+
+```
+D = clamp(ceil((rtt_p90_max / 2 + jitter_p90_max + 10 ms) / 50 ms), 2, 10)   // default 3
+```
+
+- `rtt_p90_max` is the worst player's p90 RTT over a 5 s sliding window (from `PING`/`PONG` every 500 ms).
+- `D` may rise by +1 at most every 1 s and fall by −1 at most every 5 s, so it changes smoothly.
+- Local feedback is instant: selection, move markers, UI sounds and "ghost" orders render on the
+  main thread at once. Only the sim effect waits for `D`.
+- Spectators receive turns with a fixed extra delay (ADR-0014), so `D` ignores them.
+
+### 4. Stall policy
+
+| Situation | Behaviour |
+|---|---|
+| Client missing `TURN(T)` | Client sim waits; render keeps interpolating; after 250 ms show "Waiting for server…" |
+| A player sends nothing (no commands, no `PING`) for 3 s | Relay keeps issuing turns (an empty bucket is a valid turn). Others see a "connection unstable" badge on that player |
+| Silence for 10 s | Relay emits `PLAYER_CONTROL{slot, mode: AI}` as a command inside a turn. Every sim switches that slot to the built-in AI on the same tick, deterministically |
+| Player returns | Reconnect flow (ADR-0014); on catch-up, relay emits `PLAYER_CONTROL{slot, mode: HUMAN}` |
+| Silence for 120 s (ranked) | Player forfeits; match continues for remaining players/AI |
+| Relay overloaded / own lag | Relay never stalls the clock for one player; it only paces turns if *its* event loop lags (> 100 ms), which is alarmed |
+
+Because the relay keeps the clock, a hidden tab cannot pause the match for everyone. The hidden
+client falls behind, and on return it fast-forwards through the buffered turns. The worker sim
+clock is not throttled the way `setTimeout` on the main thread is.
+
+### 5. Hash exchange and desync reports
+
+- Every `HASH_INTERVAL` ticks (default 50 = 2.5 s, set in the match settings) each client sends
+  `HASH{tick, hash32}`. The hash is the sim state hash (FNV-1a/xxhash32 over the typed arrays).
+- When the relay has every hash for a tick and they differ, it broadcasts `DESYNC{tick}`. A majority
+  hash (if there is one) marks the outliers.
+- On `DESYNC`, each client uploads a **desync report**: versions triple, seed, full command log up to
+  `tick`, the last 2 snapshots, per-system sub-hashes (units, terrain, pathing, PRNG states), and the
+  UA string. Size ≤ 1 MB gzipped. It goes to `POST /v1/desync` on the API (ADR-0011).
+- The match then ends as "no contest" in ranked. In casual matches the majority continues and outliers resync from a majority snapshot.
+
+### 6. Wire format summary
+
+All messages are little-endian binary frames: `u8 type | u16 len | payload`. Each WebSocket
+message carries one or more frames. Commands are encoded by `packages/protocol`
+(mean ~20 B, max 64 B).
+
+```
+HELLO      { u16 PROTOCOL_VERSION, u16 SIM_VERSION, u32 CONTENT_VERSION, bytes16 ticket }
+WELCOME    { u8 slot, u32 seed, u16 hashInterval, u8 inputDelay, u32 startTick, settings… }
+CMD        { u32 targetTick, u16 seq, u8 cmdType, payload… }            // client → relay
+CMD_ACK    { u16 seq, u32 stampedTick }
+TURN       { u32 tick, u8 inputDelay, u8 count, [u8 slot, u8 cmdType, payload…]×count }
+HASH       { u32 tick, u32 hash }
+DESYNC     { u32 tick, u8 outlierMask }
+PING/PONG  { u32 clientTimeMs } / { u32 clientTimeMs, u32 relayTick }
+PLAYER_CONTROL (inside TURN as a system command) { u8 slot, u8 mode }
+BYE        { u8 reason }
+```
+
+`PROTOCOL_VERSION` is an integer in `packages/protocol/src/version.ts` and mirrored in
+`server/internal/protocol/version.go`. A CI test encodes golden fixtures in TS and decodes them in
+Go (and the reverse). If `HELLO` versions do not match the match's versions, the connection gets `BYE{VERSION_MISMATCH}`
+and the client shows a "refresh to update" prompt (ADR-0013).
+
+Bandwidth: an empty turn is about 8 B, ×20/s = 160 B/s down per client. At a peak of 5 commands/s
+per player with 6 players (30 × ~20 B), plus headers and WebSocket framing, it is about 1–2 KB/s down.
+That is the same order as the GDD's ~2 MB for a whole 15-minute match.
+
+## Alternatives considered
+
+- **Peer-to-peer lockstep (each client waits for all peers' inputs):** Rejected. It does not traverse NAT
+  well in browsers, one bad link stalls everyone, lag-switching is easy, and there is no neutral
+  party to apply AI takeover or forfeit.
+- **Server-authoritative simulation (Go re-implements the sim):** Rejected. It would need two
+  simulations to stay bit-identical forever, server CPU per match is about 100× higher, and bandwidth is far higher with
+  many units and terrain edits.
+- **WebRTC DataChannels from day one:** Rejected for now. It needs STUN/TURN infrastructure, has
+  flaky iframe/enterprise support, and its unreliable mode brings no gain for strict ordered lockstep.
+- **WebTransport from day one:** Rejected. Safari support is still unproven for us, and corporate
+  proxies often block UDP/QUIC. Revisit after launch.
+- **Fixed 150 ms delay:** Rejected. Intercontinental 2v2/3v3 would stall all the time. A fixed delay also
+  wastes latency on LAN-quality links.
+
+## Consequences
+
+**Positive**
+- One simple, debuggable authority. Stalls, forfeits, AI takeover and spectating all fall out of the
+  relay clock.
+- Small bandwidth and cheap relays (no sim on the server). One relay core handles hundreds of matches.
+- Works anywhere a WebSocket works, including portals.
+
+**Negative**
+- All traffic adds a relay hop (+5–30 ms over a direct link). We mitigate this with regional relays (ADR-0011).
+- TCP head-of-line blocking under packet loss shows as small hitches. Adaptive delay absorbs most of it.
+- The relay is a single point of failure for a match. A relay crash ends the match (with snapshot-based recovery
+  deferred to after v1.0).
+
+## Verification
+
+- `packages/protocol` ↔ Go golden-fixture round-trip tests in CI (every message type).
+- Netem soak test (in `server/` integration): 6 simulated clients with 80 ms ± 20 ms and 1% loss for 15 min of matches.
+  Required: 0 desyncs, chosen `D` ≤ 4, no turn gap > 300 ms at the clients.
+- Hidden-tab test (Playwright): background one client for 15 s. The AI takes over at 10 s ± 1 tick, and the
+  client resyncs within 5 s of being foregrounded.
+- Telemetry (ADR-0018): input delay p50 ≤ 3 ticks for same-region matches; desync rate < 1 per 1,000 matches.
+
+## Revisit when
+
+- Same-region p95 RTT is above 120 ms, or loss-related hitches show up in > 5% of matches. Then evaluate WebTransport.
+- We add matches with more than 6 players, or a spectator count above 50 per match.
+- A relay-crash rate above 0.1% of matches justifies hot relay failover.
