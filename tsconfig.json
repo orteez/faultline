@@ -1,0 +1,32 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "packages/fixed"
+    },
+    {
+      "path": "packages/fixed/test"
+    },
+    {
+      "path": "packages/protocol"
+    },
+    {
+      "path": "packages/protocol/test"
+    },
+    {
+      "path": "packages/content"
+    },
+    {
+      "path": "packages/content/test"
+    },
+    {
+      "path": "packages/sim"
+    },
+    {
+      "path": "packages/sim/test"
+    },
+    {
+      "path": "apps/client"
+    }
+  ]
+}

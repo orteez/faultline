@@ -1,0 +1,17 @@
+{
+  "name": "@faultline/content",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Data-driven Faultline content: leaders, powers, units, buildings, disasters, rules.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  }
+}

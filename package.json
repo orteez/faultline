@@ -1,0 +1,29 @@
+{
+  "name": "faultline",
+  "version": "0.1.0-alpha.0",
+  "private": true,
+  "description": "Faultline: a fast browser RTS where the terrain is a resource.",
+  "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc -b",
+    "test": "vitest run",
+    "lint": "biome check .",
+    "format": "biome format --write .",
+    "build": "pnpm -r build",
+    "dev": "pnpm --filter @faultline/client dev",
+    "gen:lut": "pnpm --filter @faultline/fixed gen:lut",
+    "changeset": "changeset",
+    "version-packages": "changeset version"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@changesets/cli": "^3.2.0",
+    "@types/node": "^22.20.8",
+    "typescript": "~5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

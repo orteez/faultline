@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Faultline: a fast browser RTS where the terrain is a resource." />
+    <meta name="theme-color" content="#1b2433" />
+    <title>Faultline</title>
+    <style>
+      :root { color-scheme: dark; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #1b2433; color: #e8eef7; }
+      #game { display: block; width: 100vw; height: 100vh; touch-action: none; outline: none; }
+      #hud { position: fixed; top: 8px; left: 8px; padding: 6px 10px; border-radius: 6px; background: rgb(10 14 22 / 70%);
+        font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; pointer-events: none; }
+      #help { position: fixed; bottom: 8px; left: 50%; transform: translateX(-50%); padding: 6px 12px; border-radius: 6px;
+        background: rgb(10 14 22 / 70%); font-size: 13px; pointer-events: none; }
+      #boot { position: fixed; inset: 0; display: grid; place-items: center; font-size: 18px; letter-spacing: 0.08em; }
+      #boot[hidden] { display: none; }
+      @media (prefers-reduced-motion: reduce) { * { transition: none; animation: none; } }
+    </style>
+  </head>
+  <body>
+    <canvas id="game" tabindex="0" aria-label="Faultline battlefield"></canvas>
+    <div id="boot" role="status">FAULTLINE · loading…</div>
+    <div id="hud" aria-live="off"></div>
+    <div id="help">Left-click raise · Right-click lower · WASD / edges pan · Wheel zoom · Middle-drag rotate</div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

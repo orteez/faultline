@@ -1,0 +1,15 @@
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+.vite/
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
+# Go
+server/bin/
+dist-test/
+dist-types/
+.swarm/

@@ -1,0 +1,17 @@
+{
+  "name": "@faultline/protocol",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Faultline wire protocol: binary command encoding, turn framing and handshake. See WIRE.md.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  }
+}
