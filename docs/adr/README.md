@@ -1,0 +1,41 @@
+# Architecture Decision Records
+
+Faultline's binding engineering decisions. Process, statuses and when an ADR is required
+are defined in [ADR-0001](0001-record-architecture-decisions.md). New ADRs start from
+[0000-template.md](0000-template.md); claim the next number by adding a row below.
+
+| # | Title | Status | Date |
+| --- | --- | --- | --- |
+| [0000](0000-template.md) | Template | — | — |
+| [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted | 2026-12-16 |
+| [0002](0002-monorepo-pnpm-typescript.md) | Monorepo with pnpm workspaces, TypeScript project references and a Go server module | Accepted | 2026-12-16 |
+| [0003](0003-deterministic-lockstep-simulation.md) | Deterministic lockstep simulation at 20 Hz in a Web Worker | Accepted | 2026-12-16 |
+| [0004](0004-fixed-point-math-and-prng.md) | Q16.16 fixed-point math, lookup-table trig and per-system PRNG streams | Accepted | 2026-12-16 |
+| [0005](0005-ecs-data-layout.md) | ECS data layout: SoA typed arrays, bitset queries, deterministic ids, fixed system order | Accepted | 2026-12-16 |
+| [0006](0006-sim-worker-and-render-bridge.md) | Sim worker and render bridge: SAB when isolated, transferable double buffer otherwise | Accepted | 2026-12-16 |
+| [0007](0007-rendering-threejs-webgpu.md) | Rendering with three.js WebGPURenderer, TSL toon shading and instanced draws | Accepted | 2026-12-16 |
+| [0008](0008-heightfield-terrain-and-terraform-transactions.md) | Heightfield terrain, transactional terraform and incremental anti-wall-in connectivity | Accepted | 2026-12-16 |
+| [0009](0009-hierarchical-pathfinding-flow-fields.md) | Hierarchical pathfinding: chunk portal graph plus cached per-chunk flow fields | Accepted | 2026-12-16 |
+| [0010](0010-netcode-transport-relay.md) | Netcode transport and relay ordering authority | Accepted | 2026-12-16 |
+| [0011](0011-go-backend-services.md) | Go backend services | Accepted | 2026-12-16 |
+| [0012](0012-data-driven-content-effects.md) | Data-driven content and effects system | Accepted | 2026-12-16 |
+| [0013](0013-versioning-and-release.md) | Versioning and release strategy | Accepted | 2026-12-16 |
+| [0014](0014-replays-snapshots-reconnect.md) | Replays, snapshots and reconnect | Accepted | 2026-12-16 |
+| [0015](0015-performance-budgets-quality-tiers.md) | Performance budgets and quality tiers | Accepted | 2026-12-16 |
+| [0016](0016-asset-pipeline-progressive-loading.md) | Asset pipeline and progressive loading | Accepted | 2026-12-16 |
+| [0017](0017-anti-cheat-ranked-integrity.md) | Anti-cheat and ranked integrity | Accepted | 2026-12-16 |
+| [0018](0018-telemetry-privacy-balance.md) | Telemetry, privacy and balance data | Accepted | 2026-12-16 |
+
+## Reading order
+
+- **Sim / gameplay engineers:** 0003 → 0004 → 0005 → 0008 → 0009 → 0012.
+- **Client / rendering:** 0006 → 0007 → 0015 → 0016.
+- **Server / online:** 0010 → 0011 → 0014 → 0017 → 0018.
+- **Everyone:** 0001, 0002, 0013.
+
+## Status legend
+
+- **Proposed:** under review in an open PR; not binding yet.
+- **Accepted:** binding; code review and CI enforce it.
+- **Superseded by ADR-XXXX:** replaced; kept for history.
+- **Rejected / Deprecated:** kept so the question is not reopened blind.
