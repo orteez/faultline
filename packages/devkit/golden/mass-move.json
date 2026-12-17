@@ -3,7 +3,7 @@
   "name": "mass-move",
   "description": "All units cross the map repeatedly with stop orders interleaved (movement + arrival).",
   "versions": {
-    "sim": 3,
+    "sim": 4,
     "protocol": 1,
     "content": 2229505867
   },
@@ -79,16 +79,16 @@
     { "tick": 461, "commands": [{ "kind": 7, "player": 0, "units": [1, 2, 3] }] }
   ],
   "checkpoints": [
-    { "tick": 0, "hash": 4234899059 },
-    { "tick": 50, "hash": 4083014663 },
-    { "tick": 100, "hash": 2389098109 },
-    { "tick": 150, "hash": 3627733292 },
-    { "tick": 200, "hash": 3788357960 },
-    { "tick": 250, "hash": 28580384 },
-    { "tick": 300, "hash": 3030424957 },
-    { "tick": 350, "hash": 3885173131 },
-    { "tick": 400, "hash": 2981723672 },
-    { "tick": 450, "hash": 2333542918 },
-    { "tick": 500, "hash": 4249078967 }
+    { "tick": 0, "hash": 2916798068 },
+    { "tick": 50, "hash": 991908681 },
+    { "tick": 100, "hash": 488059098 },
+    { "tick": 150, "hash": 3766872645 },
+    { "tick": 200, "hash": 184096150 },
+    { "tick": 250, "hash": 759313052 },
+    { "tick": 300, "hash": 3624103040 },
+    { "tick": 350, "hash": 2096059851 },
+    { "tick": 400, "hash": 1734922017 },
+    { "tick": 450, "hash": 2498979811 },
+    { "tick": 500, "hash": 2454953074 }
   ]
 }

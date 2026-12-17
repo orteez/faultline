@@ -4,22 +4,23 @@
  */
 import { CHUNK, EntityType, SNAPSHOT_HEADER, SNAPSHOT_STRIDE, SnapField } from "@faultline/sim";
 import {
-  BoxGeometry,
   Color,
   DirectionalLight,
   Fog,
   HemisphereLight,
-  Mesh,
-  MeshBasicNodeMaterial,
   PerspectiveCamera,
   Raycaster,
   Scene,
   Vector2,
   WebGPURenderer,
 } from "three/webgpu";
+import { sfxKindForEvent, TerraformSfx } from "./audio/terraform-sfx.ts";
 import { RtsCamera } from "./camera.ts";
 import { InputController } from "./input/controller.ts";
+import { TerraformPreviewer } from "./input/terraform-preview.ts";
 import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpolation.ts";
+import { TerraformGhost } from "./render/terraform-ghost.ts";
+import { TerraformJuice } from "./render/terraform-juice.ts";
 import { TerrainRenderer } from "./render/terrain-renderer.ts";
 import { UnitsRenderer } from "./render/units-renderer.ts";
 import type { SimClient, WorldInfo } from "./sim-client.ts";
@@ -91,7 +92,20 @@ export async function startGame(
   };
   const terrain = new TerrainRenderer(scene, view, { chunk: CHUNK, chunksX: info.chunksX, chunksY: info.chunksY });
   const chunkMeshes = terrain.meshes;
-  sim.onTerrain = (chunks) => terrain.onTerrain(chunks, performance.now());
+  const previewer = new TerraformPreviewer({
+    width: info.width,
+    height: info.height,
+    heights: sim.heights,
+    baseHeights: sim.baseHeights,
+    terrain: sim.terrain,
+    flags: sim.flags,
+    anchor: sim.anchor,
+    dozerCost: info.dozerCost,
+  });
+  sim.onTerrain = (chunks) => {
+    terrain.onTerrain(chunks, performance.now());
+    previewer.syncChunks(chunks, sim.heights, sim.terrain, sim.flags);
+  };
   const units = new UnitsRenderer(scene);
   const tickClock = new TickClock();
   const history = new SnapshotHistory();
@@ -99,42 +113,33 @@ export async function startGame(
   const groundAt = (x: number, z: number) => {
     const cx = Math.min(info.width - 1, Math.max(0, Math.floor(x / CELL_SIZE)));
     const cz = Math.min(info.height - 1, Math.max(0, Math.floor(z / CELL_SIZE)));
-    return sim.heights[cz * info.width + cx] * LEVEL_HEIGHT;
+    return (sim.heights[cz * info.width + cx] as number) * LEVEL_HEIGHT;
   };
 
-  // ---------------------------------------------------------------- brush + feedback
-  const brushSize = (BRUSH_RADIUS * 2 + 1) * CELL_SIZE;
-  const brush = new Mesh(
-    new BoxGeometry(brushSize, 0.3, brushSize),
-    new MeshBasicNodeMaterial({ color: 0xffffff, transparent: true, opacity: 0.35, depthWrite: false }),
-  );
-  brush.visible = false;
-  scene.add(brush);
-  const flashes: { mesh: Mesh; age: number; mat: MeshBasicNodeMaterial }[] = [];
-  const flash = (cx: number, cy: number, ok: boolean) => {
-    const mat = new MeshBasicNodeMaterial({
-      color: ok ? 0xfff1c1 : 0xff2a2a,
-      transparent: true,
-      opacity: 0.65,
-      depthWrite: false,
-    });
-    const mesh = new Mesh(new BoxGeometry(brushSize + 0.2, ok ? 0.4 : 2.5, brushSize + 0.2), mat);
-    mesh.position.set(
-      (cx + 0.5) * CELL_SIZE,
-      sim.heights[cy * info.width + cx] * LEVEL_HEIGHT + 0.3,
-      (cy + 0.5) * CELL_SIZE,
-    );
-    scene.add(mesh);
-    flashes.push({ mesh, age: 0, mat });
-  };
+  // ---------------------------------------------------------------- ghost preview (FL-031) + juice (FL-036)
+  const ghost = new TerraformGhost(scene, BRUSH_RADIUS);
+  const juice = new TerraformJuice(scene, "canyon");
+  const sfx = new TerraformSfx();
   sim.onEvents = (events) => {
-    for (const ev of events) if (ev.type === "terraform" && ev.player === localPlayer) flash(ev.cx, ev.cy, ev.ok);
+    for (const ev of events) {
+      if (ev.type !== "terraform") continue;
+      const wx = (ev.cx + 0.5) * CELL_SIZE;
+      const wz = (ev.cy + 0.5) * CELL_SIZE;
+      const wy = groundAt(wx, wz);
+      if (ev.ok || ev.player === localPlayer) juice.onTerraform(wx, wy, wz, ev.radius, ev.delta, ev.ok);
+      if (ev.player === localPlayer) {
+        sfx.play(sfxKindForEvent(ev.ok, ev.delta));
+        if (ev.ok) rts.nudge(ev.delta === 0 ? 0.35 : 0.65, wx, wz);
+      }
+    }
   };
 
   // ---------------------------------------------------------------- input
   const raycaster = new Raycaster();
   const ndc = new Vector2();
   let hoverCell: [number, number] | null = null;
+  let cursorX = 0;
+  let cursorY = 0;
   const pick = (clientX: number, clientY: number): [number, number] | null => {
     const r = canvas.getBoundingClientRect();
     ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
@@ -149,12 +154,17 @@ export async function startGame(
     return [x, y];
   };
   canvas.addEventListener("pointermove", (e) => {
+    cursorX = e.clientX;
+    cursorY = e.clientY;
     hoverCell = pick(e.clientX, e.clientY);
+  });
+  canvas.addEventListener("pointerleave", () => {
+    hoverCell = null;
   });
   // Selection, control groups, orders and the terraform brush (FL-030): see input/controller.ts.
   const input = new InputController({ canvas, camera, rts, sim, info, localPlayer, scene });
   if (import.meta.env.DEV || new URLSearchParams(location.search).has("debug"))
-    (globalThis as { __faultline?: unknown }).__faultline = { input, rts, sim, camera };
+    (globalThis as { __faultline?: unknown }).__faultline = { input, rts, sim, camera, previewer, juice, sfx };
   window.addEventListener("resize", () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
@@ -190,31 +200,20 @@ export async function startGame(
     units.update(pair.to, interp, groundAt);
     terrain.update(now);
 
-    if (hoverCell && input.terraformDelta !== 0) {
+    if (hoverCell && input.terraformActive) {
+      previewer.syncSnapshot(cur);
       const [hx, hy] = hoverCell;
-      brush.visible = true;
-      brush.position.set(
-        (hx + 0.5) * CELL_SIZE,
-        sim.heights[hy * info.width + hx] * LEVEL_HEIGHT + 0.2,
-        (hy + 0.5) * CELL_SIZE,
-      );
-    } else brush.visible = false;
-
-    for (let i = flashes.length - 1; i >= 0; i--) {
-      const f = flashes[i];
-      f.age += dt;
-      f.mat.opacity = Math.max(0, 0.65 * (1 - f.age / 0.5));
-      if (f.age >= 0.5) {
-        scene.remove(f.mesh);
-        f.mesh.geometry.dispose();
-        f.mat.dispose();
-        flashes.splice(i, 1);
-      }
+      const preview = previewer.preview(hx, hy, BRUSH_RADIUS, input.terraformDelta, localPlayer, true);
+      ghost.show(hx, hy, input.terraformDelta, preview, sim.heights, info.width, info.height, cursorX, cursorY);
+    } else {
+      ghost.hide();
     }
+
+    juice.update(dt, groundAt);
 
     renderer.render(scene, camera);
     frameMs = frameMs * 0.9 + (performance.now() - t0) * 0.1;
-    const supply = Math.floor(cur[4 + localPlayer] / 65536);
+    const supply = Math.floor((cur[4 + localPlayer] ?? 0) / 65536);
     hud.textContent =
       `${backend} · ${sim.transport}\n` +
       `FPS ${fps}  frame ${frameMs.toFixed(1)} ms\n` +
@@ -222,7 +221,7 @@ export async function startGame(
       `supply ${supply}  entities ${cur[1]}\n` +
       `draws ${renderer.info.render.drawCalls} (units ${units.drawCalls})  remesh ${terrain.stats.ms.toFixed(2)} ms\n` +
       `selected ${input.selection.size}  select ${input.lastSelectMs.toFixed(3)} ms` +
-      (input.terraformDelta !== 0 ? `\nbrush: ${input.terraformDelta > 0 ? "raise" : "lower"}` : "");
+      (input.terraformActive ? `\nbrush: ${input.terraformMode}` : "");
   });
 
   return { backend };

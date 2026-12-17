@@ -51,12 +51,21 @@ export interface InputDeps {
 export class InputController {
   readonly selection = new Selection();
   readonly groups = new ControlGroups();
-  /** Armed terraform brush: +1 raise, -1 lower, 0 off. */
-  terraformDelta = 0;
+  /** Armed terraform brush mode: "off", "raise" (+1), "lower" (-1), or "ramp" (0). */
+  terraformMode: "off" | "raise" | "lower" | "ramp" = "off";
   /** Duration of the last selection query (projection + hit test), ms. */
   lastSelectMs = 0;
   /** Commands sent so far (for the HUD / tests). */
   ordersSent = 0;
+
+  /** Numeric delta for the armed terraform brush (+1 raise, -1 lower, 0 ramp/off). */
+  get terraformDelta(): number {
+    return this.terraformMode === "raise" ? 1 : this.terraformMode === "lower" ? -1 : 0;
+  }
+
+  get terraformActive(): boolean {
+    return this.terraformMode !== "off";
+  }
 
   private readonly d: InputDeps;
   private readonly overlay: SelectionOverlay;
@@ -244,8 +253,8 @@ export class InputController {
 
   private onPointerDown(e: PointerEvent): void {
     if (e.button === 2) {
-      if (this.terraformDelta !== 0) {
-        this.terraformDelta = 0;
+      if (this.terraformActive) {
+        this.terraformMode = "off";
         return;
       }
       const [x, y] = this.local(e);
@@ -254,7 +263,7 @@ export class InputController {
     }
     if (e.button !== 0) return;
     const [x, y] = this.local(e);
-    if (this.terraformDelta !== 0) {
+    if (this.terraformActive) {
       this.terraform(x, y);
       return;
     }
@@ -349,11 +358,13 @@ export class InputController {
       }
       case Action.TerraformRaise:
       case Action.TerraformLower:
+      case Action.TerraformRamp:
         if (e.ctrlKey || e.metaKey || e.altKey) return;
-        this.terraformDelta = action === Action.TerraformRaise ? 1 : -1;
+        this.terraformMode =
+          action === Action.TerraformRaise ? "raise" : action === Action.TerraformLower ? "lower" : "ramp";
         return;
       case Action.Cancel:
-        if (this.terraformDelta !== 0) this.terraformDelta = 0;
+        if (this.terraformActive) this.terraformMode = "off";
         else this.selection.clear();
         this.cancelDrag();
         return;

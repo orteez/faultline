@@ -33,6 +33,7 @@ export interface WorldInfo {
   chunksX: number;
   chunksY: number;
   simVersion: number;
+  dozerCost: number;
   shared: boolean;
 }
 
@@ -53,6 +54,7 @@ export class SimClient {
   baseHeights: Uint8Array = new Uint8Array(0);
   terrain: Uint8Array = new Uint8Array(0);
   flags: Uint8Array = new Uint8Array(0);
+  anchor: Uint8Array = new Uint8Array(0);
 
   /** Previous and current snapshot (for interpolation) and when `cur` arrived (ms). */
   prev = new Int32Array(SNAPSHOT_INTS);
@@ -143,12 +145,14 @@ export class SimClient {
           chunksX: msg.chunksX,
           chunksY: msg.chunksY,
           simVersion: msg.simVersion,
+          dozerCost: msg.dozerCost,
           shared: msg.shared,
         };
         this.heights = msg.heights;
-        this.baseHeights = msg.heights.slice();
+        this.baseHeights = msg.baseHeights;
         this.terrain = msg.terrain;
         this.flags = msg.flags;
+        this.anchor = msg.anchor;
         this.onReady(this.info);
         return;
       case "snapshot": {
@@ -181,6 +185,7 @@ export class SimClient {
             const src = i * CHUNK_CELLS + y * CHUNK;
             this.heights.set(msg.heights.subarray(src, src + CHUNK), dst);
             this.terrain.set(msg.terrain.subarray(src, src + CHUNK), dst);
+            this.flags.set(msg.flags.subarray(src, src + CHUNK), dst);
           }
         });
         this.onTerrain(chunks);

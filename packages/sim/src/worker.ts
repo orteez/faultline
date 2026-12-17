@@ -153,8 +153,11 @@ export class SimHost {
       chunksX: w.chunksX,
       chunksY: w.chunksY,
       heights: w.heights.slice(),
+      baseHeights: w.baseHeights.slice(),
       terrain: w.terrain.slice(),
       flags: w.flags.slice(),
+      anchor: w.anchor.slice(),
+      dozerCost: s.content.dozerCost,
       shared: this.sab !== undefined,
     });
     w.takeDirtyChunks();
@@ -252,7 +255,12 @@ export class SimHost {
     const dirty = s.world.takeDirtyChunks().sort((a, b) => a - b);
     if (dirty.length > 0) {
       const p = terrainPayload(s, dirty);
-      this.env.post({ type: "terrain", tick: s.tick, ...p }, [p.chunks.buffer, p.heights.buffer, p.terrain.buffer]);
+      this.env.post({ type: "terrain", tick: s.tick, ...p }, [
+        p.chunks.buffer,
+        p.heights.buffer,
+        p.terrain.buffer,
+        p.flags.buffer,
+      ]);
     }
     const hash = s.tick % HASH_INTERVAL_TICKS === 0 ? s.stateHash() : 0;
     const behind = this.behind;
@@ -272,6 +280,7 @@ function terrainPayload(s: Sim, chunks: number[]): TerrainPayload {
   const w = s.world;
   const heights = new Uint8Array(chunks.length * CHUNK_CELLS);
   const terrain = new Uint8Array(chunks.length * CHUNK_CELLS);
+  const flags = new Uint8Array(chunks.length * CHUNK_CELLS);
   chunks.forEach((ch, i) => {
     const x0 = (ch % w.chunksX) * CHUNK;
     const y0 = ((ch / w.chunksX) | 0) * CHUNK;
@@ -279,9 +288,10 @@ function terrainPayload(s: Sim, chunks: number[]): TerrainPayload {
       const src = (y0 + y) * w.width + x0;
       heights.set(w.heights.subarray(src, src + CHUNK), i * CHUNK_CELLS + y * CHUNK);
       terrain.set(w.terrain.subarray(src, src + CHUNK), i * CHUNK_CELLS + y * CHUNK);
+      flags.set(w.flags.subarray(src, src + CHUNK), i * CHUNK_CELLS + y * CHUNK);
     }
   });
-  return { chunks: Int32Array.from(chunks), heights, terrain };
+  return { chunks: Int32Array.from(chunks), heights, terrain, flags };
 }
 
 // ------------------------------------------------------------------ worker bootstrap

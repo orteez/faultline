@@ -3,7 +3,7 @@
   "name": "rejection",
   "description": "Terraform commands rejected for every reason (wall-in, anchor zone, bedrock, footprint, cost, no-change, out-of-bounds, foreign dozer) interleaved with accepted, charged edits.",
   "versions": {
-    "sim": 3,
+    "sim": 4,
     "protocol": 1,
     "content": 2229505867
   },
@@ -98,14 +98,14 @@
     }
   ],
   "checkpoints": [
-    { "tick": 0, "hash": 1980822219 },
-    { "tick": 50, "hash": 961594761 },
-    { "tick": 100, "hash": 2159495594 },
-    { "tick": 150, "hash": 1006168097 },
-    { "tick": 200, "hash": 3603610949 },
-    { "tick": 250, "hash": 3399398232 },
-    { "tick": 300, "hash": 3307639817 },
-    { "tick": 350, "hash": 1320096287 },
-    { "tick": 400, "hash": 277315165 }
+    { "tick": 0, "hash": 333487352 },
+    { "tick": 50, "hash": 1032352595 },
+    { "tick": 100, "hash": 798846405 },
+    { "tick": 150, "hash": 1248190322 },
+    { "tick": 200, "hash": 2290414592 },
+    { "tick": 250, "hash": 3935556362 },
+    { "tick": 300, "hash": 1444985647 },
+    { "tick": 350, "hash": 3324507081 },
+    { "tick": 400, "hash": 791041171 }
   ]
 }

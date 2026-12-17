@@ -13,6 +13,7 @@ import { length } from "@faultline/fixed";
 import {
   CELL_POS_SHIFT,
   CHUNK_SHIFT,
+  DOZER_INTERRUPT_TICKS,
   GRID_SHIFT,
   MAX_HEIGHT,
   NEUTRAL_PLAYER,
@@ -20,6 +21,7 @@ import {
   SLOTS_PER_HUB,
   STATUS_SLOTS,
   SUPPLY_CAP,
+  UNIT_RADIUS_Q16,
 } from "./constants.ts";
 import { EntityType, NO_ENTITY, Order, StatusSlot } from "./entities.ts";
 import { ArmorClass, TargetMask, UnitFlag } from "./game-content.ts";
@@ -418,13 +420,88 @@ function tryMove(sim: Sim, id: number, from: number, mx: number, my: number): bo
   return true;
 }
 
+/** Desired center-to-center distance between units (2r, Q16.16 m). */
+const SEP_DIST = UNIT_RADIUS_Q16 * 2;
+const SEP_DIST_SQ = SEP_DIST * SEP_DIST;
+/** Contact distance for settling against an already-arrived ally (2.5r, slightly > SEP_DIST). */
+const ARRIVE_CONTACT_DIST = SEP_DIST + (UNIT_RADIUS_Q16 >> 1);
+const ARRIVE_CONTACT_SQ = ARRIVE_CONTACT_DIST * ARRIVE_CONTACT_DIST;
+/** Max per-tick relaxation step for post-move separation (0.5 r, Q16.16 m). */
+const SEP_MAX_STEP = UNIT_RADIUS_Q16 >> 1;
+/** Crowded arrival threshold (stuck increments by 4 when pressed against settled allies). */
+const CROWD_ARRIVE_LIMIT = 20;
+
+// Reusable out-tuple for separation query (no per-unit allocations).
+let sepOutX = 0;
+let sepOutY = 0;
+let sepBlockedBySettled = false;
+
+/** Computes fixed-point separation push for unit `id` from neighbours in `sim.sepGrid`. */
+function computeSeparation(sim: Sim, id: number, flying: boolean, checkSettled: boolean): void {
+  const e = sim.world.entities;
+  const g = sim.sepGrid;
+  const uFlags = sim.content.uFlags;
+  const px = e.posX[id];
+  const py = e.posY[id];
+  const myTeam = e.team[id];
+  const myTx = e.targetX[id];
+  const myTy = e.targetY[id];
+  const bx = px >> 18; // SEP_GRID_SHIFT
+  const by = py >> 18;
+  const bx0 = bx > 0 ? bx - 1 : 0;
+  const by0 = by > 0 ? by - 1 : 0;
+  const bx1 = bx + 1 < g.bx ? bx + 1 : g.bx - 1;
+  const by1 = by + 1 < g.by ? by + 1 : g.by - 1;
+  let sumX = 0;
+  let sumY = 0;
+  let settled = false;
+  const scanDist = checkSettled ? ARRIVE_CONTACT_DIST : SEP_DIST;
+  const scanSq = checkSettled ? ARRIVE_CONTACT_SQ : SEP_DIST_SQ;
+  const myGoalDx = myTx - px;
+  const myGoalDy = myTy - py;
+  const myGoalD2 = checkSettled ? myGoalDx * myGoalDx + myGoalDy * myGoalDy : 0;
+  for (let cy = by0; cy <= by1; cy++) {
+    const row = cy * g.bx;
+    for (let cx = bx0; cx <= bx1; cx++) {
+      for (let j = g.head[row + cx]; j >= 0; j = g.next[j]) {
+        if (j === id || !e.alive[j]) continue;
+        if (((uFlags[e.def[j]] & UnitFlag.Flying) !== 0) !== flying) continue;
+        const dx = px - e.posX[j];
+        const dy = py - e.posY[j];
+        if (dx >= scanDist || dx <= -scanDist || dy >= scanDist || dy <= -scanDist) continue;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= scanSq) continue;
+        if (d2 < SEP_DIST_SQ) {
+          if (d2 === 0) {
+            const dir = (id + j) & 7;
+            const sign = id < j ? 1 : -1;
+            sumX += DIR_X[dir] * (UNIT_RADIUS_Q16 * sign);
+            sumY += DIR_Y[dir] * (UNIT_RADIUS_Q16 * sign);
+          } else {
+            const d = length(dx, dy);
+            const pen = SEP_DIST - d;
+            sumX += Math.trunc((dx * pen) / d);
+            sumY += Math.trunc((dy * pen) / d);
+          }
+        }
+        if (checkSettled && !settled && e.team[j] === myTeam && e.moving[j] === 0 && e.order[j] === Order.Idle) {
+          const jdx = myTx - e.posX[j];
+          const jdy = myTy - e.posY[j];
+          // Settle when touching an idle ally that is closer to (or at) our goal.
+          if (jdx * jdx + jdy * jdy <= myGoalD2) settled = true;
+        }
+      }
+    }
+  }
+  sepOutX = sumX;
+  sepOutY = sumY;
+  sepBlockedBySettled = settled;
+}
+
 /**
- * Ground steering (ADR-0009). The direction comes from the cached flow field of the unit's
- * (destination, chunk): the unit heads for the centre of the neighbour cell the field points to.
- * Straight-line steering toward (targetX, targetY) is used for aircraft, inside the goal's own
- * chunk region (same chunk and same connectivity region), on the goal cell, and whenever no field
- * is available yet. Obstacle sliding (major axis, then minor) and stuck detection are unchanged:
- * after STUCK_LIMIT blocked ticks the unit gives up.
+ * Ground steering (ADR-0009, FL-015). The direction comes from the cached flow field of the unit's
+ * (destination, chunk), blended with fixed-point separation from nearby units so groups spread
+ * naturally and settle cleanly around the goal without stacking.
  */
 function moveUnit(sim: Sim, id: number, flying: boolean, sp: number): void {
   const e = sim.world.entities;
@@ -433,20 +510,41 @@ function moveUnit(sim: Sim, id: number, flying: boolean, sp: number): void {
   const dx = e.targetX[id] - px;
   const dy = e.targetY[id] - py;
   const dist = length(dx, dy);
+  const o = e.order[id];
   if (dist <= sp || dist === 0) {
     e.posX[id] = e.targetX[id];
     e.posY[id] = e.targetY[id];
     e.moving[id] = 0;
     e.stuck[id] = 0;
-    const o = e.order[id];
     if (o === Order.Move || o === Order.AttackMove) e.order[id] = Order.Idle;
     return;
   }
+  const canCrowdSettle = o === Order.Move || o === Order.AttackMove;
+  computeSeparation(sim, id, flying, canCrowdSettle);
+  const sepX = sepOutX;
+  const sepY = sepOutY;
+  sim.sepGrid.tickDist[id] = dist;
+  sim.sepGrid.tickSettled[id] = canCrowdSettle && sepBlockedBySettled ? 1 : 0;
+
   if (flying) {
-    e.posX[id] = px + Math.trunc((dx * sp) / dist);
-    e.posY[id] = py + Math.trunc((dy * sp) / dist);
+    let vx = Math.trunc((dx * sp) / dist);
+    let vy = Math.trunc((dy * sp) / dist);
+    if ((sepX | sepY) !== 0) {
+      vx += sepX;
+      vy += sepY;
+      const vl = length(vx, vy);
+      if (vl > sp) {
+        vx = Math.trunc((vx * sp) / vl);
+        vy = Math.trunc((vy * sp) / vl);
+      }
+    }
+    const maxX = sim.world.width * 2 * 65536 - 1;
+    const maxY = sim.world.height * 2 * 65536 - 1;
+    e.posX[id] = Math.max(0, Math.min(maxX, px + vx));
+    e.posY[id] = Math.max(0, Math.min(maxY, py + vy));
     return;
   }
+
   const w = sim.world;
   const W = w.width;
   const fx = px >> CELL_POS_SHIFT;
@@ -474,8 +572,17 @@ function moveUnit(sim: Sim, id: number, flying: boolean, sp: number): void {
       md = length(mx, my);
     }
   }
-  const sx = Math.trunc((mx * sp) / md);
-  const sy = Math.trunc((my * sp) / md);
+  let sx = md > 0 ? Math.trunc((mx * sp) / md) : 0;
+  let sy = md > 0 ? Math.trunc((my * sp) / md) : 0;
+  if ((sepX | sepY) !== 0) {
+    sx += sepX;
+    sy += sepY;
+    const sl = length(sx, sy);
+    if (sl > sp) {
+      sx = Math.trunc((sx * sp) / sl);
+      sy = Math.trunc((sy * sp) / sl);
+    }
+  }
   let ok = tryMove(sim, id, from, sx, sy);
   if (!ok) {
     const ax = sx >= 0 ? sp : -sp;
@@ -486,7 +593,7 @@ function moveUnit(sim: Sim, id: number, flying: boolean, sp: number): void {
         : tryMove(sim, id, from, 0, ay) || tryMove(sim, id, from, ax, 0);
   }
   if (ok) {
-    e.stuck[id] = 0;
+    if (!sim.sepGrid.tickSettled[id] && e.stuck[id] > 0) e.stuck[id]--;
     return;
   }
   if (++e.stuck[id] >= STUCK_LIMIT) {
@@ -494,6 +601,71 @@ function moveUnit(sim: Sim, id: number, flying: boolean, sp: number): void {
     e.stuck[id] = 0;
     sim.pathing.stats.giveUps++;
     if (e.order[id] !== Order.Terraform) e.order[id] = Order.Idle;
+  }
+}
+
+/** Post-move separation pass: resolves residual overlap and checks whole-tick crowd arrival. */
+function separateUnits(sim: Sim): void {
+  const w = sim.world;
+  const e = w.entities;
+  const c = sim.content;
+  const sg = sim.sepGrid;
+  const W = w.width;
+  const maxX = W * 2 * 65536 - 1;
+  const maxY = w.height * 2 * 65536 - 1;
+  sg.rebuildUnits(e);
+  const hw = e.highWater;
+  for (let id = 0; id < hw; id++) {
+    if (!e.alive[id] || !e.isUnit(id)) continue;
+    // Keep actively terraforming Dozers planted on their job site.
+    if (e.order[id] === Order.Terraform && e.moving[id] === 0) {
+      sg.tickSettled[id] = 0;
+      continue;
+    }
+    const flying = (c.uFlags[e.def[id]] & UnitFlag.Flying) !== 0;
+    const checkSettled = e.moving[id] === 1 && (e.order[id] === Order.Move || e.order[id] === Order.AttackMove);
+    computeSeparation(sim, id, flying, checkSettled);
+    const touchedSettled = sg.tickSettled[id] !== 0 || (checkSettled && sepBlockedBySettled);
+    sg.tickSettled[id] = 0;
+    let sx = sepOutX;
+    let sy = sepOutY;
+    if ((sx | sy) !== 0) {
+      sx = Math.trunc(sx / 2);
+      sy = Math.trunc(sy / 2);
+      const sl = length(sx, sy);
+      if (sl > 0) {
+        if (sl > SEP_MAX_STEP) {
+          sx = Math.trunc((sx * SEP_MAX_STEP) / sl);
+          sy = Math.trunc((sy * SEP_MAX_STEP) / sl);
+        }
+        if (flying) {
+          e.posX[id] = Math.max(0, Math.min(maxX, e.posX[id] + sx));
+          e.posY[id] = Math.max(0, Math.min(maxY, e.posY[id] + sy));
+        } else {
+          const from = (e.posY[id] >> CELL_POS_SHIFT) * W + (e.posX[id] >> CELL_POS_SHIFT);
+          if (!tryMove(sim, id, from, sx, sy)) {
+            if (Math.abs(sx) >= Math.abs(sy)) {
+              if (!tryMove(sim, id, from, sx, 0)) tryMove(sim, id, from, 0, sy);
+            } else {
+              if (!tryMove(sim, id, from, 0, sy)) tryMove(sim, id, from, sx, 0);
+            }
+          }
+        }
+      }
+    }
+    if (checkSettled && touchedSettled) {
+      const distAfter = length(e.targetX[id] - e.posX[id], e.targetY[id] - e.posY[id]);
+      if (sg.tickDist[id] - distAfter < e.speed[id] >> 2) {
+        e.stuck[id] = Math.min(255, e.stuck[id] + 4);
+        if (e.stuck[id] >= CROWD_ARRIVE_LIMIT) {
+          e.moving[id] = 0;
+          e.stuck[id] = 0;
+          e.order[id] = Order.Idle;
+        }
+      } else if (e.stuck[id] > 0) {
+        e.stuck[id]--;
+      }
+    }
   }
 }
 
@@ -506,6 +678,7 @@ export function movementSystem(sim: Sim): void {
   const tick = sim.tick;
   const W = w.width;
   const everySecond = tick % 20 === 0;
+  sim.sepGrid.rebuildUnits(e);
   const hw = e.highWater;
   for (let id = 0; id < hw; id++) {
     if (!e.alive[id]) continue;
@@ -529,8 +702,8 @@ export function movementSystem(sim: Sim): void {
       const reach = c.tuning.dozerReachM * 65536;
       if (dx * dx + dy * dy <= reach * reach) {
         e.moving[id] = 0;
-        if (e.lastHit[id] >= tick - 1)
-          e.jobProgress[id] = 0; // can't work while taking damage (GDD)
+        if (e.lastHit[id] >= 0 && tick < e.lastHit[id] + DOZER_INTERRUPT_TICKS)
+          e.jobProgress[id] = 0; // review R50: taking damage interrupts for 2 s (40 ticks)
         else e.jobProgress[id]++;
         const bonus = leader >= 0 ? c.lTerraformSpeedPct[leader] : 0;
         if (e.jobProgress[id] >= Math.trunc((c.dozerTicks * 100) / (100 + bonus))) dozerEdit(sim, id);
@@ -554,6 +727,7 @@ export function movementSystem(sim: Sim): void {
     if (pct <= 0) continue;
     moveUnit(sim, id, flying, Math.trunc((e.speed[id] * pct) / 100));
   }
+  separateUnits(sim);
 }
 
 function dozerEdit(sim: Sim, id: number): void {

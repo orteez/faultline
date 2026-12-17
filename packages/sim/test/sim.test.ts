@@ -111,7 +111,7 @@ describe("Sim", () => {
     const h0 = sim.stateHash();
     // Stable across runs within this build:
     expect(new Sim({ seed: 1 }).stateHash()).toBe(h0);
-    expect(runReplay(1, script(sim), 120)).toMatchInlineSnapshot(`1839121408`);
+    expect(runReplay(1, script(sim), 120)).toMatchInlineSnapshot(`4001184515`);
   });
 
   it("ignores commands from invalid players and for units they don't own", () => {
