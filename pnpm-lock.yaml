@@ -26,6 +26,9 @@ importers:
 
   apps/client:
     dependencies:
+      '@faultline/art-tokens':
+        specifier: workspace:*
+        version: link:../../packages/art-tokens
       '@faultline/fixed':
         specifier: workspace:*
         version: link:../../packages/fixed

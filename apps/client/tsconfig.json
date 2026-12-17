@@ -9,6 +9,7 @@
   },
   "include": ["src", "test", "vite.config.ts"],
   "references": [
+    { "path": "../../packages/art-tokens" },
     { "path": "../../packages/fixed" },
     { "path": "../../packages/protocol" },
     { "path": "../../packages/sim" },
