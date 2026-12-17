@@ -1,0 +1,1126 @@
+{
+  "version": 1,
+  "generator": "@faultline/asset-tools",
+  "buildHash": "5a5f3260d7c8013e",
+  "packs": {
+    "shell": {
+      "order": 0,
+      "hash": "e3b0c44298fc1c14",
+      "bytes": 0,
+      "wireBytes": 0,
+      "files": []
+    },
+    "menu": {
+      "order": 1,
+      "hash": "d0091644c8f10f15",
+      "bytes": 463,
+      "wireBytes": 463,
+      "files": ["placeholders/ui/team_palettes.png"]
+    },
+    "first-match": {
+      "order": 2,
+      "hash": "22a23c71dac3f9bc",
+      "bytes": 1558402,
+      "wireBytes": 813508,
+      "files": [
+        "placeholders/atlas/neutral_atlas.png",
+        "placeholders/atlas/vanguard_atlas.png",
+        "placeholders/atlas/verdant_atlas.png",
+        "placeholders/buildings/vanguard_airpad_t1_lod0.glb",
+        "placeholders/buildings/vanguard_airpad_t1_lod1.glb",
+        "placeholders/buildings/vanguard_airpad_t1_lod2.glb",
+        "placeholders/buildings/vanguard_barracks_t1_lod0.glb",
+        "placeholders/buildings/vanguard_barracks_t1_lod1.glb",
+        "placeholders/buildings/vanguard_barracks_t1_lod2.glb",
+        "placeholders/buildings/vanguard_extractor_t1_lod0.glb",
+        "placeholders/buildings/vanguard_extractor_t1_lod1.glb",
+        "placeholders/buildings/vanguard_extractor_t1_lod2.glb",
+        "placeholders/buildings/vanguard_foundry_t1_lod0.glb",
+        "placeholders/buildings/vanguard_foundry_t1_lod1.glb",
+        "placeholders/buildings/vanguard_foundry_t1_lod2.glb",
+        "placeholders/buildings/vanguard_hub_t1_lod0.glb",
+        "placeholders/buildings/vanguard_hub_t1_lod1.glb",
+        "placeholders/buildings/vanguard_hub_t1_lod2.glb",
+        "placeholders/buildings/vanguard_leader-shrine_t1_lod0.glb",
+        "placeholders/buildings/vanguard_leader-shrine_t1_lod1.glb",
+        "placeholders/buildings/vanguard_leader-shrine_t1_lod2.glb",
+        "placeholders/buildings/vanguard_reactor_t1_lod0.glb",
+        "placeholders/buildings/vanguard_reactor_t1_lod1.glb",
+        "placeholders/buildings/vanguard_reactor_t1_lod2.glb",
+        "placeholders/buildings/vanguard_turret-air_t1_lod0.glb",
+        "placeholders/buildings/vanguard_turret-air_t1_lod1.glb",
+        "placeholders/buildings/vanguard_turret-air_t1_lod2.glb",
+        "placeholders/buildings/vanguard_turret-anchor_t1_lod0.glb",
+        "placeholders/buildings/vanguard_turret-anchor_t1_lod1.glb",
+        "placeholders/buildings/vanguard_turret-anchor_t1_lod2.glb",
+        "placeholders/buildings/vanguard_turret-ground_t1_lod0.glb",
+        "placeholders/buildings/vanguard_turret-ground_t1_lod1.glb",
+        "placeholders/buildings/vanguard_turret-ground_t1_lod2.glb",
+        "placeholders/catalog.json",
+        "placeholders/props/neutral_bridge_t0_lod0.glb",
+        "placeholders/props/neutral_bridge_t0_lod1.glb",
+        "placeholders/props/neutral_crystal-rock_t0_lod0.glb",
+        "placeholders/props/neutral_crystal-rock_t0_lod1.glb",
+        "placeholders/props/neutral_rock_t0_lod0.glb",
+        "placeholders/props/neutral_rock_t0_lod1.glb",
+        "placeholders/props/neutral_ruin_t0_lod0.glb",
+        "placeholders/props/neutral_ruin_t0_lod1.glb",
+        "placeholders/props/neutral_tree_t0_lod0.glb",
+        "placeholders/props/neutral_tree_t0_lod1.glb",
+        "placeholders/props/neutral_wall_t0_lod0.glb",
+        "placeholders/props/neutral_wall_t0_lod1.glb",
+        "placeholders/terrain/canyon_strata.png",
+        "placeholders/units/vanguard_aircraft_t2_lod0.glb",
+        "placeholders/units/vanguard_aircraft_t2_lod1.glb",
+        "placeholders/units/vanguard_aircraft_t2_lod2.glb",
+        "placeholders/units/vanguard_anti-air_t2_lod0.glb",
+        "placeholders/units/vanguard_anti-air_t2_lod1.glb",
+        "placeholders/units/vanguard_anti-air_t2_lod2.glb",
+        "placeholders/units/vanguard_anti-vehicle-infantry_t1_lod0.glb",
+        "placeholders/units/vanguard_anti-vehicle-infantry_t1_lod1.glb",
+        "placeholders/units/vanguard_anti-vehicle-infantry_t1_lod2.glb",
+        "placeholders/units/vanguard_artillery_t2_lod0.glb",
+        "placeholders/units/vanguard_artillery_t2_lod1.glb",
+        "placeholders/units/vanguard_artillery_t2_lod2.glb",
+        "placeholders/units/vanguard_main-tank_t2_lod0.glb",
+        "placeholders/units/vanguard_main-tank_t2_lod1.glb",
+        "placeholders/units/vanguard_main-tank_t2_lod2.glb",
+        "placeholders/units/vanguard_scout_t1_lod0.glb",
+        "placeholders/units/vanguard_scout_t1_lod1.glb",
+        "placeholders/units/vanguard_scout_t1_lod2.glb",
+        "placeholders/units/vanguard_starter-infantry_t1_lod0.glb",
+        "placeholders/units/vanguard_starter-infantry_t1_lod1.glb",
+        "placeholders/units/vanguard_starter-infantry_t1_lod2.glb",
+        "placeholders/units/vanguard_super_t3_lod0.glb",
+        "placeholders/units/vanguard_super_t3_lod1.glb",
+        "placeholders/units/vanguard_super_t3_lod2.glb",
+        "placeholders/units/vanguard_terraformer_t1_lod0.glb",
+        "placeholders/units/vanguard_terraformer_t1_lod1.glb",
+        "placeholders/units/vanguard_terraformer_t1_lod2.glb",
+        "placeholders/vfx/leader_swatches.png"
+      ]
+    },
+    "background": {
+      "order": 3,
+      "hash": "8a2e1a9a9469d7bc",
+      "bytes": 1115401,
+      "wireBytes": 698019,
+      "files": [
+        "placeholders/buildings/verdant_airpad_t1_lod0.glb",
+        "placeholders/buildings/verdant_airpad_t1_lod1.glb",
+        "placeholders/buildings/verdant_airpad_t1_lod2.glb",
+        "placeholders/buildings/verdant_barracks_t1_lod0.glb",
+        "placeholders/buildings/verdant_barracks_t1_lod1.glb",
+        "placeholders/buildings/verdant_barracks_t1_lod2.glb",
+        "placeholders/buildings/verdant_extractor_t1_lod0.glb",
+        "placeholders/buildings/verdant_extractor_t1_lod1.glb",
+        "placeholders/buildings/verdant_extractor_t1_lod2.glb",
+        "placeholders/buildings/verdant_foundry_t1_lod0.glb",
+        "placeholders/buildings/verdant_foundry_t1_lod1.glb",
+        "placeholders/buildings/verdant_foundry_t1_lod2.glb",
+        "placeholders/buildings/verdant_hub_t1_lod0.glb",
+        "placeholders/buildings/verdant_hub_t1_lod1.glb",
+        "placeholders/buildings/verdant_hub_t1_lod2.glb",
+        "placeholders/buildings/verdant_leader-shrine_t1_lod0.glb",
+        "placeholders/buildings/verdant_leader-shrine_t1_lod1.glb",
+        "placeholders/buildings/verdant_leader-shrine_t1_lod2.glb",
+        "placeholders/buildings/verdant_reactor_t1_lod0.glb",
+        "placeholders/buildings/verdant_reactor_t1_lod1.glb",
+        "placeholders/buildings/verdant_reactor_t1_lod2.glb",
+        "placeholders/buildings/verdant_turret-air_t1_lod0.glb",
+        "placeholders/buildings/verdant_turret-air_t1_lod1.glb",
+        "placeholders/buildings/verdant_turret-air_t1_lod2.glb",
+        "placeholders/buildings/verdant_turret-anchor_t1_lod0.glb",
+        "placeholders/buildings/verdant_turret-anchor_t1_lod1.glb",
+        "placeholders/buildings/verdant_turret-anchor_t1_lod2.glb",
+        "placeholders/buildings/verdant_turret-ground_t1_lod0.glb",
+        "placeholders/buildings/verdant_turret-ground_t1_lod1.glb",
+        "placeholders/buildings/verdant_turret-ground_t1_lod2.glb",
+        "placeholders/terrain/marsh_strata.png",
+        "placeholders/terrain/ruins_strata.png",
+        "placeholders/terrain/snow_strata.png",
+        "placeholders/units/verdant_aircraft_t2_lod0.glb",
+        "placeholders/units/verdant_aircraft_t2_lod1.glb",
+        "placeholders/units/verdant_aircraft_t2_lod2.glb",
+        "placeholders/units/verdant_anti-air_t2_lod0.glb",
+        "placeholders/units/verdant_anti-air_t2_lod1.glb",
+        "placeholders/units/verdant_anti-air_t2_lod2.glb",
+        "placeholders/units/verdant_anti-vehicle-infantry_t1_lod0.glb",
+        "placeholders/units/verdant_anti-vehicle-infantry_t1_lod1.glb",
+        "placeholders/units/verdant_anti-vehicle-infantry_t1_lod2.glb",
+        "placeholders/units/verdant_artillery_t2_lod0.glb",
+        "placeholders/units/verdant_artillery_t2_lod1.glb",
+        "placeholders/units/verdant_artillery_t2_lod2.glb",
+        "placeholders/units/verdant_main-tank_t2_lod0.glb",
+        "placeholders/units/verdant_main-tank_t2_lod1.glb",
+        "placeholders/units/verdant_main-tank_t2_lod2.glb",
+        "placeholders/units/verdant_scout_t1_lod0.glb",
+        "placeholders/units/verdant_scout_t1_lod1.glb",
+        "placeholders/units/verdant_scout_t1_lod2.glb",
+        "placeholders/units/verdant_starter-infantry_t1_lod0.glb",
+        "placeholders/units/verdant_starter-infantry_t1_lod1.glb",
+        "placeholders/units/verdant_starter-infantry_t1_lod2.glb",
+        "placeholders/units/verdant_super_t3_lod0.glb",
+        "placeholders/units/verdant_super_t3_lod1.glb",
+        "placeholders/units/verdant_super_t3_lod2.glb",
+        "placeholders/units/verdant_terraformer_t1_lod0.glb",
+        "placeholders/units/verdant_terraformer_t1_lod1.glb",
+        "placeholders/units/verdant_terraformer_t1_lod2.glb"
+      ]
+    }
+  },
+  "assets": {
+    "placeholders/atlas/neutral_atlas.png": {
+      "hash": "301d8181c3066aae",
+      "file": "placeholders/atlas/neutral_atlas.301d8181c3066aae.png",
+      "pack": "first-match",
+      "bytes": 4152,
+      "wireBytes": 4152
+    },
+    "placeholders/atlas/vanguard_atlas.png": {
+      "hash": "60e31819ff6f6ed7",
+      "file": "placeholders/atlas/vanguard_atlas.60e31819ff6f6ed7.png",
+      "pack": "first-match",
+      "bytes": 3361,
+      "wireBytes": 3361
+    },
+    "placeholders/atlas/verdant_atlas.png": {
+      "hash": "4be0533117b34d48",
+      "file": "placeholders/atlas/verdant_atlas.4be0533117b34d48.png",
+      "pack": "first-match",
+      "bytes": 3283,
+      "wireBytes": 3283
+    },
+    "placeholders/buildings/vanguard_airpad_t1_lod0.glb": {
+      "hash": "edaf82bbca84ccf9",
+      "file": "placeholders/buildings/vanguard_airpad_t1_lod0.edaf82bbca84ccf9.glb",
+      "pack": "first-match",
+      "bytes": 35844,
+      "wireBytes": 15021
+    },
+    "placeholders/buildings/vanguard_airpad_t1_lod1.glb": {
+      "hash": "41fd0141911e1c35",
+      "file": "placeholders/buildings/vanguard_airpad_t1_lod1.41fd0141911e1c35.glb",
+      "pack": "first-match",
+      "bytes": 16532,
+      "wireBytes": 8508
+    },
+    "placeholders/buildings/vanguard_airpad_t1_lod2.glb": {
+      "hash": "3ed3912816b9872e",
+      "file": "placeholders/buildings/vanguard_airpad_t1_lod2.3ed3912816b9872e.glb",
+      "pack": "first-match",
+      "bytes": 9440,
+      "wireBytes": 4408
+    },
+    "placeholders/buildings/vanguard_barracks_t1_lod0.glb": {
+      "hash": "ce9c20611f9c7d77",
+      "file": "placeholders/buildings/vanguard_barracks_t1_lod0.ce9c20611f9c7d77.glb",
+      "pack": "first-match",
+      "bytes": 39400,
+      "wireBytes": 18432
+    },
+    "placeholders/buildings/vanguard_barracks_t1_lod1.glb": {
+      "hash": "f8efe98ce9a2403b",
+      "file": "placeholders/buildings/vanguard_barracks_t1_lod1.f8efe98ce9a2403b.glb",
+      "pack": "first-match",
+      "bytes": 17420,
+      "wireBytes": 9541
+    },
+    "placeholders/buildings/vanguard_barracks_t1_lod2.glb": {
+      "hash": "1842c220db3705ca",
+      "file": "placeholders/buildings/vanguard_barracks_t1_lod2.1842c220db3705ca.glb",
+      "pack": "first-match",
+      "bytes": 12484,
+      "wireBytes": 6630
+    },
+    "placeholders/buildings/vanguard_extractor_t1_lod0.glb": {
+      "hash": "524dc1a2c4064e05",
+      "file": "placeholders/buildings/vanguard_extractor_t1_lod0.524dc1a2c4064e05.glb",
+      "pack": "first-match",
+      "bytes": 22620,
+      "wireBytes": 10021
+    },
+    "placeholders/buildings/vanguard_extractor_t1_lod1.glb": {
+      "hash": "f29c8080b09eae70",
+      "file": "placeholders/buildings/vanguard_extractor_t1_lod1.f29c8080b09eae70.glb",
+      "pack": "first-match",
+      "bytes": 14440,
+      "wireBytes": 7302
+    },
+    "placeholders/buildings/vanguard_extractor_t1_lod2.glb": {
+      "hash": "79c98288f4dd54ea",
+      "file": "placeholders/buildings/vanguard_extractor_t1_lod2.79c98288f4dd54ea.glb",
+      "pack": "first-match",
+      "bytes": 9160,
+      "wireBytes": 4865
+    },
+    "placeholders/buildings/vanguard_foundry_t1_lod0.glb": {
+      "hash": "690412a0aef9953c",
+      "file": "placeholders/buildings/vanguard_foundry_t1_lod0.690412a0aef9953c.glb",
+      "pack": "first-match",
+      "bytes": 30316,
+      "wireBytes": 14296
+    },
+    "placeholders/buildings/vanguard_foundry_t1_lod1.glb": {
+      "hash": "7b7a4f412bdaf73f",
+      "file": "placeholders/buildings/vanguard_foundry_t1_lod1.7b7a4f412bdaf73f.glb",
+      "pack": "first-match",
+      "bytes": 16884,
+      "wireBytes": 8651
+    },
+    "placeholders/buildings/vanguard_foundry_t1_lod2.glb": {
+      "hash": "207a5dfab6b8e205",
+      "file": "placeholders/buildings/vanguard_foundry_t1_lod2.207a5dfab6b8e205.glb",
+      "pack": "first-match",
+      "bytes": 11344,
+      "wireBytes": 5747
+    },
+    "placeholders/buildings/vanguard_hub_t1_lod0.glb": {
+      "hash": "5de33096b256a394",
+      "file": "placeholders/buildings/vanguard_hub_t1_lod0.5de33096b256a394.glb",
+      "pack": "first-match",
+      "bytes": 42304,
+      "wireBytes": 17565
+    },
+    "placeholders/buildings/vanguard_hub_t1_lod1.glb": {
+      "hash": "674a7cebde6cc48c",
+      "file": "placeholders/buildings/vanguard_hub_t1_lod1.674a7cebde6cc48c.glb",
+      "pack": "first-match",
+      "bytes": 22844,
+      "wireBytes": 10211
+    },
+    "placeholders/buildings/vanguard_hub_t1_lod2.glb": {
+      "hash": "5405c830da91dddd",
+      "file": "placeholders/buildings/vanguard_hub_t1_lod2.5405c830da91dddd.glb",
+      "pack": "first-match",
+      "bytes": 13448,
+      "wireBytes": 4555
+    },
+    "placeholders/buildings/vanguard_leader-shrine_t1_lod0.glb": {
+      "hash": "5433dd5b8552c8f1",
+      "file": "placeholders/buildings/vanguard_leader-shrine_t1_lod0.5433dd5b8552c8f1.glb",
+      "pack": "first-match",
+      "bytes": 39156,
+      "wireBytes": 16671
+    },
+    "placeholders/buildings/vanguard_leader-shrine_t1_lod1.glb": {
+      "hash": "e87567d622eeba3b",
+      "file": "placeholders/buildings/vanguard_leader-shrine_t1_lod1.e87567d622eeba3b.glb",
+      "pack": "first-match",
+      "bytes": 17256,
+      "wireBytes": 8994
+    },
+    "placeholders/buildings/vanguard_leader-shrine_t1_lod2.glb": {
+      "hash": "a185dbdc5f00c086",
+      "file": "placeholders/buildings/vanguard_leader-shrine_t1_lod2.a185dbdc5f00c086.glb",
+      "pack": "first-match",
+      "bytes": 10800,
+      "wireBytes": 5177
+    },
+    "placeholders/buildings/vanguard_reactor_t1_lod0.glb": {
+      "hash": "f6d9a5e8db52d044",
+      "file": "placeholders/buildings/vanguard_reactor_t1_lod0.f6d9a5e8db52d044.glb",
+      "pack": "first-match",
+      "bytes": 34104,
+      "wireBytes": 12325
+    },
+    "placeholders/buildings/vanguard_reactor_t1_lod1.glb": {
+      "hash": "acae67a3e033fba1",
+      "file": "placeholders/buildings/vanguard_reactor_t1_lod1.acae67a3e033fba1.glb",
+      "pack": "first-match",
+      "bytes": 19452,
+      "wireBytes": 7868
+    },
+    "placeholders/buildings/vanguard_reactor_t1_lod2.glb": {
+      "hash": "5d1c00ee69796ebc",
+      "file": "placeholders/buildings/vanguard_reactor_t1_lod2.5d1c00ee69796ebc.glb",
+      "pack": "first-match",
+      "bytes": 10336,
+      "wireBytes": 3381
+    },
+    "placeholders/buildings/vanguard_turret-air_t1_lod0.glb": {
+      "hash": "13ad63a2025f2545",
+      "file": "placeholders/buildings/vanguard_turret-air_t1_lod0.13ad63a2025f2545.glb",
+      "pack": "first-match",
+      "bytes": 36316,
+      "wireBytes": 15635
+    },
+    "placeholders/buildings/vanguard_turret-air_t1_lod1.glb": {
+      "hash": "e3fc8821c4cf8c0a",
+      "file": "placeholders/buildings/vanguard_turret-air_t1_lod1.e3fc8821c4cf8c0a.glb",
+      "pack": "first-match",
+      "bytes": 17376,
+      "wireBytes": 9523
+    },
+    "placeholders/buildings/vanguard_turret-air_t1_lod2.glb": {
+      "hash": "aa02baf88b386f07",
+      "file": "placeholders/buildings/vanguard_turret-air_t1_lod2.aa02baf88b386f07.glb",
+      "pack": "first-match",
+      "bytes": 11288,
+      "wireBytes": 5772
+    },
+    "placeholders/buildings/vanguard_turret-anchor_t1_lod0.glb": {
+      "hash": "acac9d46fdf7974e",
+      "file": "placeholders/buildings/vanguard_turret-anchor_t1_lod0.acac9d46fdf7974e.glb",
+      "pack": "first-match",
+      "bytes": 44536,
+      "wireBytes": 18744
+    },
+    "placeholders/buildings/vanguard_turret-anchor_t1_lod1.glb": {
+      "hash": "a87253a85fd1c728",
+      "file": "placeholders/buildings/vanguard_turret-anchor_t1_lod1.a87253a85fd1c728.glb",
+      "pack": "first-match",
+      "bytes": 19656,
+      "wireBytes": 9333
+    },
+    "placeholders/buildings/vanguard_turret-anchor_t1_lod2.glb": {
+      "hash": "d0f5f16d247f8b91",
+      "file": "placeholders/buildings/vanguard_turret-anchor_t1_lod2.d0f5f16d247f8b91.glb",
+      "pack": "first-match",
+      "bytes": 9700,
+      "wireBytes": 4403
+    },
+    "placeholders/buildings/vanguard_turret-ground_t1_lod0.glb": {
+      "hash": "39eb0e9e4e9e3f7e",
+      "file": "placeholders/buildings/vanguard_turret-ground_t1_lod0.39eb0e9e4e9e3f7e.glb",
+      "pack": "first-match",
+      "bytes": 35156,
+      "wireBytes": 15254
+    },
+    "placeholders/buildings/vanguard_turret-ground_t1_lod1.glb": {
+      "hash": "198b33dc2f2b0bb3",
+      "file": "placeholders/buildings/vanguard_turret-ground_t1_lod1.198b33dc2f2b0bb3.glb",
+      "pack": "first-match",
+      "bytes": 16572,
+      "wireBytes": 8813
+    },
+    "placeholders/buildings/vanguard_turret-ground_t1_lod2.glb": {
+      "hash": "975bdbea30dd2a1d",
+      "file": "placeholders/buildings/vanguard_turret-ground_t1_lod2.975bdbea30dd2a1d.glb",
+      "pack": "first-match",
+      "bytes": 10832,
+      "wireBytes": 5740
+    },
+    "placeholders/buildings/verdant_airpad_t1_lod0.glb": {
+      "hash": "6101a41e98f3accf",
+      "file": "placeholders/buildings/verdant_airpad_t1_lod0.6101a41e98f3accf.glb",
+      "pack": "background",
+      "bytes": 27312,
+      "wireBytes": 11338
+    },
+    "placeholders/buildings/verdant_airpad_t1_lod1.glb": {
+      "hash": "848cc6e37d914533",
+      "file": "placeholders/buildings/verdant_airpad_t1_lod1.848cc6e37d914533.glb",
+      "pack": "background",
+      "bytes": 12488,
+      "wireBytes": 6981
+    },
+    "placeholders/buildings/verdant_airpad_t1_lod2.glb": {
+      "hash": "5c2a14d937d41338",
+      "file": "placeholders/buildings/verdant_airpad_t1_lod2.5c2a14d937d41338.glb",
+      "pack": "background",
+      "bytes": 6740,
+      "wireBytes": 3335
+    },
+    "placeholders/buildings/verdant_barracks_t1_lod0.glb": {
+      "hash": "0f50007f24c731b3",
+      "file": "placeholders/buildings/verdant_barracks_t1_lod0.0f50007f24c731b3.glb",
+      "pack": "background",
+      "bytes": 29508,
+      "wireBytes": 15685
+    },
+    "placeholders/buildings/verdant_barracks_t1_lod1.glb": {
+      "hash": "56309d77d1ec4a3f",
+      "file": "placeholders/buildings/verdant_barracks_t1_lod1.56309d77d1ec4a3f.glb",
+      "pack": "background",
+      "bytes": 12688,
+      "wireBytes": 7798
+    },
+    "placeholders/buildings/verdant_barracks_t1_lod2.glb": {
+      "hash": "a0322f73f9a04686",
+      "file": "placeholders/buildings/verdant_barracks_t1_lod2.a0322f73f9a04686.glb",
+      "pack": "background",
+      "bytes": 6100,
+      "wireBytes": 3428
+    },
+    "placeholders/buildings/verdant_extractor_t1_lod0.glb": {
+      "hash": "7b732a5f0499b625",
+      "file": "placeholders/buildings/verdant_extractor_t1_lod0.7b732a5f0499b625.glb",
+      "pack": "background",
+      "bytes": 25348,
+      "wireBytes": 12936
+    },
+    "placeholders/buildings/verdant_extractor_t1_lod1.glb": {
+      "hash": "06b69a6734026423",
+      "file": "placeholders/buildings/verdant_extractor_t1_lod1.06b69a6734026423.glb",
+      "pack": "background",
+      "bytes": 11652,
+      "wireBytes": 6832
+    },
+    "placeholders/buildings/verdant_extractor_t1_lod2.glb": {
+      "hash": "b5b206a74a653375",
+      "file": "placeholders/buildings/verdant_extractor_t1_lod2.b5b206a74a653375.glb",
+      "pack": "background",
+      "bytes": 6660,
+      "wireBytes": 3682
+    },
+    "placeholders/buildings/verdant_foundry_t1_lod0.glb": {
+      "hash": "ed6fdaca9f09ef20",
+      "file": "placeholders/buildings/verdant_foundry_t1_lod0.ed6fdaca9f09ef20.glb",
+      "pack": "background",
+      "bytes": 33404,
+      "wireBytes": 19677
+    },
+    "placeholders/buildings/verdant_foundry_t1_lod1.glb": {
+      "hash": "9c9d429929ccb45d",
+      "file": "placeholders/buildings/verdant_foundry_t1_lod1.9c9d429929ccb45d.glb",
+      "pack": "background",
+      "bytes": 13628,
+      "wireBytes": 8810
+    },
+    "placeholders/buildings/verdant_foundry_t1_lod2.glb": {
+      "hash": "b82fd90a0dd1e1b0",
+      "file": "placeholders/buildings/verdant_foundry_t1_lod2.b82fd90a0dd1e1b0.glb",
+      "pack": "background",
+      "bytes": 7488,
+      "wireBytes": 4566
+    },
+    "placeholders/buildings/verdant_hub_t1_lod0.glb": {
+      "hash": "9b7b7f59011e0a21",
+      "file": "placeholders/buildings/verdant_hub_t1_lod0.9b7b7f59011e0a21.glb",
+      "pack": "background",
+      "bytes": 33584,
+      "wireBytes": 16384
+    },
+    "placeholders/buildings/verdant_hub_t1_lod1.glb": {
+      "hash": "118469faab369d80",
+      "file": "placeholders/buildings/verdant_hub_t1_lod1.118469faab369d80.glb",
+      "pack": "background",
+      "bytes": 15024,
+      "wireBytes": 8060
+    },
+    "placeholders/buildings/verdant_hub_t1_lod2.glb": {
+      "hash": "64cfcfd414adabdc",
+      "file": "placeholders/buildings/verdant_hub_t1_lod2.64cfcfd414adabdc.glb",
+      "pack": "background",
+      "bytes": 9448,
+      "wireBytes": 5065
+    },
+    "placeholders/buildings/verdant_leader-shrine_t1_lod0.glb": {
+      "hash": "1b0a42424c6c074f",
+      "file": "placeholders/buildings/verdant_leader-shrine_t1_lod0.1b0a42424c6c074f.glb",
+      "pack": "background",
+      "bytes": 34904,
+      "wireBytes": 14810
+    },
+    "placeholders/buildings/verdant_leader-shrine_t1_lod1.glb": {
+      "hash": "ba27fe45f5e61ce5",
+      "file": "placeholders/buildings/verdant_leader-shrine_t1_lod1.ba27fe45f5e61ce5.glb",
+      "pack": "background",
+      "bytes": 18032,
+      "wireBytes": 9170
+    },
+    "placeholders/buildings/verdant_leader-shrine_t1_lod2.glb": {
+      "hash": "0e3644ca18a72573",
+      "file": "placeholders/buildings/verdant_leader-shrine_t1_lod2.0e3644ca18a72573.glb",
+      "pack": "background",
+      "bytes": 9676,
+      "wireBytes": 5069
+    },
+    "placeholders/buildings/verdant_reactor_t1_lod0.glb": {
+      "hash": "1d06d87a62f2a913",
+      "file": "placeholders/buildings/verdant_reactor_t1_lod0.1d06d87a62f2a913.glb",
+      "pack": "background",
+      "bytes": 32132,
+      "wireBytes": 13812
+    },
+    "placeholders/buildings/verdant_reactor_t1_lod1.glb": {
+      "hash": "2191fd70adb495eb",
+      "file": "placeholders/buildings/verdant_reactor_t1_lod1.2191fd70adb495eb.glb",
+      "pack": "background",
+      "bytes": 15428,
+      "wireBytes": 7678
+    },
+    "placeholders/buildings/verdant_reactor_t1_lod2.glb": {
+      "hash": "70a0aba49435ad0a",
+      "file": "placeholders/buildings/verdant_reactor_t1_lod2.70a0aba49435ad0a.glb",
+      "pack": "background",
+      "bytes": 8748,
+      "wireBytes": 4100
+    },
+    "placeholders/buildings/verdant_turret-air_t1_lod0.glb": {
+      "hash": "a9f0bd1841d7e84b",
+      "file": "placeholders/buildings/verdant_turret-air_t1_lod0.a9f0bd1841d7e84b.glb",
+      "pack": "background",
+      "bytes": 26284,
+      "wireBytes": 14177
+    },
+    "placeholders/buildings/verdant_turret-air_t1_lod1.glb": {
+      "hash": "3ea459f0bef20f2a",
+      "file": "placeholders/buildings/verdant_turret-air_t1_lod1.3ea459f0bef20f2a.glb",
+      "pack": "background",
+      "bytes": 12116,
+      "wireBytes": 7320
+    },
+    "placeholders/buildings/verdant_turret-air_t1_lod2.glb": {
+      "hash": "0a187bb007e29f1d",
+      "file": "placeholders/buildings/verdant_turret-air_t1_lod2.0a187bb007e29f1d.glb",
+      "pack": "background",
+      "bytes": 6660,
+      "wireBytes": 3827
+    },
+    "placeholders/buildings/verdant_turret-anchor_t1_lod0.glb": {
+      "hash": "e2c87f0387187056",
+      "file": "placeholders/buildings/verdant_turret-anchor_t1_lod0.e2c87f0387187056.glb",
+      "pack": "background",
+      "bytes": 26132,
+      "wireBytes": 13022
+    },
+    "placeholders/buildings/verdant_turret-anchor_t1_lod1.glb": {
+      "hash": "8a872212ee3974f1",
+      "file": "placeholders/buildings/verdant_turret-anchor_t1_lod1.8a872212ee3974f1.glb",
+      "pack": "background",
+      "bytes": 11672,
+      "wireBytes": 6787
+    },
+    "placeholders/buildings/verdant_turret-anchor_t1_lod2.glb": {
+      "hash": "e55698e84f1258d4",
+      "file": "placeholders/buildings/verdant_turret-anchor_t1_lod2.e55698e84f1258d4.glb",
+      "pack": "background",
+      "bytes": 6684,
+      "wireBytes": 3584
+    },
+    "placeholders/buildings/verdant_turret-ground_t1_lod0.glb": {
+      "hash": "37fe5cbaf5192764",
+      "file": "placeholders/buildings/verdant_turret-ground_t1_lod0.37fe5cbaf5192764.glb",
+      "pack": "background",
+      "bytes": 23876,
+      "wireBytes": 12330
+    },
+    "placeholders/buildings/verdant_turret-ground_t1_lod1.glb": {
+      "hash": "f5693020438ec558",
+      "file": "placeholders/buildings/verdant_turret-ground_t1_lod1.f5693020438ec558.glb",
+      "pack": "background",
+      "bytes": 11188,
+      "wireBytes": 7189
+    },
+    "placeholders/buildings/verdant_turret-ground_t1_lod2.glb": {
+      "hash": "dde5a0444dd00257",
+      "file": "placeholders/buildings/verdant_turret-ground_t1_lod2.dde5a0444dd00257.glb",
+      "pack": "background",
+      "bytes": 6972,
+      "wireBytes": 4304
+    },
+    "placeholders/catalog.json": {
+      "hash": "d67d7a4202004b72",
+      "file": "placeholders/catalog.d67d7a4202004b72.json",
+      "pack": "first-match",
+      "bytes": 23498,
+      "wireBytes": 1876
+    },
+    "placeholders/props/neutral_bridge_t0_lod0.glb": {
+      "hash": "f22505abab254410",
+      "file": "placeholders/props/neutral_bridge_t0_lod0.f22505abab254410.glb",
+      "pack": "first-match",
+      "bytes": 6904,
+      "wireBytes": 2562
+    },
+    "placeholders/props/neutral_bridge_t0_lod1.glb": {
+      "hash": "c3734ebd7eb4487a",
+      "file": "placeholders/props/neutral_bridge_t0_lod1.c3734ebd7eb4487a.glb",
+      "pack": "first-match",
+      "bytes": 5280,
+      "wireBytes": 2149
+    },
+    "placeholders/props/neutral_crystal-rock_t0_lod0.glb": {
+      "hash": "6ea6ba0549c4e20f",
+      "file": "placeholders/props/neutral_crystal-rock_t0_lod0.6ea6ba0549c4e20f.glb",
+      "pack": "first-match",
+      "bytes": 24240,
+      "wireBytes": 17023
+    },
+    "placeholders/props/neutral_crystal-rock_t0_lod1.glb": {
+      "hash": "4853796abaee28be",
+      "file": "placeholders/props/neutral_crystal-rock_t0_lod1.4853796abaee28be.glb",
+      "pack": "first-match",
+      "bytes": 11592,
+      "wireBytes": 7944
+    },
+    "placeholders/props/neutral_rock_t0_lod0.glb": {
+      "hash": "7c702b6c816fcdcb",
+      "file": "placeholders/props/neutral_rock_t0_lod0.7c702b6c816fcdcb.glb",
+      "pack": "first-match",
+      "bytes": 30044,
+      "wireBytes": 24857
+    },
+    "placeholders/props/neutral_rock_t0_lod1.glb": {
+      "hash": "6b4fe07bb99d068b",
+      "file": "placeholders/props/neutral_rock_t0_lod1.6b4fe07bb99d068b.glb",
+      "pack": "first-match",
+      "bytes": 12144,
+      "wireBytes": 8938
+    },
+    "placeholders/props/neutral_ruin_t0_lod0.glb": {
+      "hash": "0c7ee25a9ed9af47",
+      "file": "placeholders/props/neutral_ruin_t0_lod0.0c7ee25a9ed9af47.glb",
+      "pack": "first-match",
+      "bytes": 24072,
+      "wireBytes": 16274
+    },
+    "placeholders/props/neutral_ruin_t0_lod1.glb": {
+      "hash": "c4156def77b4312c",
+      "file": "placeholders/props/neutral_ruin_t0_lod1.c4156def77b4312c.glb",
+      "pack": "first-match",
+      "bytes": 9268,
+      "wireBytes": 6271
+    },
+    "placeholders/props/neutral_tree_t0_lod0.glb": {
+      "hash": "51e9e849d79b15f1",
+      "file": "placeholders/props/neutral_tree_t0_lod0.51e9e849d79b15f1.glb",
+      "pack": "first-match",
+      "bytes": 24904,
+      "wireBytes": 17255
+    },
+    "placeholders/props/neutral_tree_t0_lod1.glb": {
+      "hash": "bd39dcad3f29ad04",
+      "file": "placeholders/props/neutral_tree_t0_lod1.bd39dcad3f29ad04.glb",
+      "pack": "first-match",
+      "bytes": 10528,
+      "wireBytes": 7091
+    },
+    "placeholders/props/neutral_wall_t0_lod0.glb": {
+      "hash": "f1715120b53c5a2b",
+      "file": "placeholders/props/neutral_wall_t0_lod0.f1715120b53c5a2b.glb",
+      "pack": "first-match",
+      "bytes": 12896,
+      "wireBytes": 5601
+    },
+    "placeholders/props/neutral_wall_t0_lod1.glb": {
+      "hash": "fcf1a106a65c68aa",
+      "file": "placeholders/props/neutral_wall_t0_lod1.fcf1a106a65c68aa.glb",
+      "pack": "first-match",
+      "bytes": 7072,
+      "wireBytes": 2788
+    },
+    "placeholders/terrain/canyon_strata.png": {
+      "hash": "902270f41012a6f2",
+      "file": "placeholders/terrain/canyon_strata.902270f41012a6f2.png",
+      "pack": "first-match",
+      "bytes": 83337,
+      "wireBytes": 83337
+    },
+    "placeholders/terrain/marsh_strata.png": {
+      "hash": "ef8f5c5dadd801e9",
+      "file": "placeholders/terrain/marsh_strata.ef8f5c5dadd801e9.png",
+      "pack": "background",
+      "bytes": 77188,
+      "wireBytes": 77188
+    },
+    "placeholders/terrain/ruins_strata.png": {
+      "hash": "29e45eb35dcd8aa5",
+      "file": "placeholders/terrain/ruins_strata.29e45eb35dcd8aa5.png",
+      "pack": "background",
+      "bytes": 78409,
+      "wireBytes": 78409
+    },
+    "placeholders/terrain/snow_strata.png": {
+      "hash": "2a505377e8b0cc96",
+      "file": "placeholders/terrain/snow_strata.2a505377e8b0cc96.png",
+      "pack": "background",
+      "bytes": 81576,
+      "wireBytes": 81576
+    },
+    "placeholders/ui/team_palettes.png": {
+      "hash": "8b959c469fa72b1e",
+      "file": "placeholders/ui/team_palettes.8b959c469fa72b1e.png",
+      "pack": "menu",
+      "bytes": 463,
+      "wireBytes": 463
+    },
+    "placeholders/units/vanguard_aircraft_t2_lod0.glb": {
+      "hash": "7c2d3393616d437f",
+      "file": "placeholders/units/vanguard_aircraft_t2_lod0.7c2d3393616d437f.glb",
+      "pack": "first-match",
+      "bytes": 25688,
+      "wireBytes": 12456
+    },
+    "placeholders/units/vanguard_aircraft_t2_lod1.glb": {
+      "hash": "d32bde9b658729e1",
+      "file": "placeholders/units/vanguard_aircraft_t2_lod1.d32bde9b658729e1.glb",
+      "pack": "first-match",
+      "bytes": 14916,
+      "wireBytes": 8170
+    },
+    "placeholders/units/vanguard_aircraft_t2_lod2.glb": {
+      "hash": "77a88eeb9c35ed4d",
+      "file": "placeholders/units/vanguard_aircraft_t2_lod2.77a88eeb9c35ed4d.glb",
+      "pack": "first-match",
+      "bytes": 8976,
+      "wireBytes": 4845
+    },
+    "placeholders/units/vanguard_anti-air_t2_lod0.glb": {
+      "hash": "b7fdc4a3c23a0e5a",
+      "file": "placeholders/units/vanguard_anti-air_t2_lod0.b7fdc4a3c23a0e5a.glb",
+      "pack": "first-match",
+      "bytes": 41872,
+      "wireBytes": 19634
+    },
+    "placeholders/units/vanguard_anti-air_t2_lod1.glb": {
+      "hash": "6004a69973fd45f9",
+      "file": "placeholders/units/vanguard_anti-air_t2_lod1.6004a69973fd45f9.glb",
+      "pack": "first-match",
+      "bytes": 17460,
+      "wireBytes": 10526
+    },
+    "placeholders/units/vanguard_anti-air_t2_lod2.glb": {
+      "hash": "31e6e950cd1e8146",
+      "file": "placeholders/units/vanguard_anti-air_t2_lod2.31e6e950cd1e8146.glb",
+      "pack": "first-match",
+      "bytes": 10148,
+      "wireBytes": 6003
+    },
+    "placeholders/units/vanguard_anti-vehicle-infantry_t1_lod0.glb": {
+      "hash": "caf19e0473c8f3a0",
+      "file": "placeholders/units/vanguard_anti-vehicle-infantry_t1_lod0.caf19e0473c8f3a0.glb",
+      "pack": "first-match",
+      "bytes": 38992,
+      "wireBytes": 15091
+    },
+    "placeholders/units/vanguard_anti-vehicle-infantry_t1_lod1.glb": {
+      "hash": "83f71d5fd1472654",
+      "file": "placeholders/units/vanguard_anti-vehicle-infantry_t1_lod1.83f71d5fd1472654.glb",
+      "pack": "first-match",
+      "bytes": 24564,
+      "wireBytes": 10684
+    },
+    "placeholders/units/vanguard_anti-vehicle-infantry_t1_lod2.glb": {
+      "hash": "fc5b862946ef95a8",
+      "file": "placeholders/units/vanguard_anti-vehicle-infantry_t1_lod2.fc5b862946ef95a8.glb",
+      "pack": "first-match",
+      "bytes": 10128,
+      "wireBytes": 3384
+    },
+    "placeholders/units/vanguard_artillery_t2_lod0.glb": {
+      "hash": "08ab36f6a9ea58c0",
+      "file": "placeholders/units/vanguard_artillery_t2_lod0.08ab36f6a9ea58c0.glb",
+      "pack": "first-match",
+      "bytes": 36956,
+      "wireBytes": 17603
+    },
+    "placeholders/units/vanguard_artillery_t2_lod1.glb": {
+      "hash": "70c4a420df30a89a",
+      "file": "placeholders/units/vanguard_artillery_t2_lod1.70c4a420df30a89a.glb",
+      "pack": "first-match",
+      "bytes": 17912,
+      "wireBytes": 10108
+    },
+    "placeholders/units/vanguard_artillery_t2_lod2.glb": {
+      "hash": "82364c1d0153828f",
+      "file": "placeholders/units/vanguard_artillery_t2_lod2.82364c1d0153828f.glb",
+      "pack": "first-match",
+      "bytes": 9704,
+      "wireBytes": 4787
+    },
+    "placeholders/units/vanguard_main-tank_t2_lod0.glb": {
+      "hash": "9448dfab0247da96",
+      "file": "placeholders/units/vanguard_main-tank_t2_lod0.9448dfab0247da96.glb",
+      "pack": "first-match",
+      "bytes": 35288,
+      "wireBytes": 17516
+    },
+    "placeholders/units/vanguard_main-tank_t2_lod1.glb": {
+      "hash": "3e07b02438ee3bb1",
+      "file": "placeholders/units/vanguard_main-tank_t2_lod1.3e07b02438ee3bb1.glb",
+      "pack": "first-match",
+      "bytes": 18924,
+      "wireBytes": 10113
+    },
+    "placeholders/units/vanguard_main-tank_t2_lod2.glb": {
+      "hash": "d42b6b5bd3444a76",
+      "file": "placeholders/units/vanguard_main-tank_t2_lod2.d42b6b5bd3444a76.glb",
+      "pack": "first-match",
+      "bytes": 8832,
+      "wireBytes": 4562
+    },
+    "placeholders/units/vanguard_scout_t1_lod0.glb": {
+      "hash": "f30ca31e1120e6b9",
+      "file": "placeholders/units/vanguard_scout_t1_lod0.f30ca31e1120e6b9.glb",
+      "pack": "first-match",
+      "bytes": 26608,
+      "wireBytes": 13957
+    },
+    "placeholders/units/vanguard_scout_t1_lod1.glb": {
+      "hash": "3fbae3478137b1ab",
+      "file": "placeholders/units/vanguard_scout_t1_lod1.3fbae3478137b1ab.glb",
+      "pack": "first-match",
+      "bytes": 15596,
+      "wireBytes": 8527
+    },
+    "placeholders/units/vanguard_scout_t1_lod2.glb": {
+      "hash": "d765d43384635d5d",
+      "file": "placeholders/units/vanguard_scout_t1_lod2.d765d43384635d5d.glb",
+      "pack": "first-match",
+      "bytes": 8612,
+      "wireBytes": 4471
+    },
+    "placeholders/units/vanguard_starter-infantry_t1_lod0.glb": {
+      "hash": "47d728ca54a3169a",
+      "file": "placeholders/units/vanguard_starter-infantry_t1_lod0.47d728ca54a3169a.glb",
+      "pack": "first-match",
+      "bytes": 40428,
+      "wireBytes": 8470
+    },
+    "placeholders/units/vanguard_starter-infantry_t1_lod1.glb": {
+      "hash": "8041354349781ce0",
+      "file": "placeholders/units/vanguard_starter-infantry_t1_lod1.8041354349781ce0.glb",
+      "pack": "first-match",
+      "bytes": 24628,
+      "wireBytes": 8085
+    },
+    "placeholders/units/vanguard_starter-infantry_t1_lod2.glb": {
+      "hash": "6c26c1481c02dfb1",
+      "file": "placeholders/units/vanguard_starter-infantry_t1_lod2.6c26c1481c02dfb1.glb",
+      "pack": "first-match",
+      "bytes": 12192,
+      "wireBytes": 4410
+    },
+    "placeholders/units/vanguard_super_t3_lod0.glb": {
+      "hash": "f093254a3f64740a",
+      "file": "placeholders/units/vanguard_super_t3_lod0.f093254a3f64740a.glb",
+      "pack": "first-match",
+      "bytes": 42716,
+      "wireBytes": 24344
+    },
+    "placeholders/units/vanguard_super_t3_lod1.glb": {
+      "hash": "71c1013d2f9c88f1",
+      "file": "placeholders/units/vanguard_super_t3_lod1.71c1013d2f9c88f1.glb",
+      "pack": "first-match",
+      "bytes": 22628,
+      "wireBytes": 13043
+    },
+    "placeholders/units/vanguard_super_t3_lod2.glb": {
+      "hash": "2b35a54b35695e91",
+      "file": "placeholders/units/vanguard_super_t3_lod2.2b35a54b35695e91.glb",
+      "pack": "first-match",
+      "bytes": 11292,
+      "wireBytes": 6371
+    },
+    "placeholders/units/vanguard_terraformer_t1_lod0.glb": {
+      "hash": "35a6b1c829b3b649",
+      "file": "placeholders/units/vanguard_terraformer_t1_lod0.35a6b1c829b3b649.glb",
+      "pack": "first-match",
+      "bytes": 36220,
+      "wireBytes": 19233
+    },
+    "placeholders/units/vanguard_terraformer_t1_lod1.glb": {
+      "hash": "1ebc4a874485ea01",
+      "file": "placeholders/units/vanguard_terraformer_t1_lod1.1ebc4a874485ea01.glb",
+      "pack": "first-match",
+      "bytes": 22168,
+      "wireBytes": 12281
+    },
+    "placeholders/units/vanguard_terraformer_t1_lod2.glb": {
+      "hash": "9c9a577116f42832",
+      "file": "placeholders/units/vanguard_terraformer_t1_lod2.9c9a577116f42832.glb",
+      "pack": "first-match",
+      "bytes": 10284,
+      "wireBytes": 5607
+    },
+    "placeholders/units/verdant_aircraft_t2_lod0.glb": {
+      "hash": "0c82918bb9193697",
+      "file": "placeholders/units/verdant_aircraft_t2_lod0.0c82918bb9193697.glb",
+      "pack": "background",
+      "bytes": 20376,
+      "wireBytes": 12184
+    },
+    "placeholders/units/verdant_aircraft_t2_lod1.glb": {
+      "hash": "07a88fc0ab3ae68e",
+      "file": "placeholders/units/verdant_aircraft_t2_lod1.07a88fc0ab3ae68e.glb",
+      "pack": "background",
+      "bytes": 10848,
+      "wireBytes": 7258
+    },
+    "placeholders/units/verdant_aircraft_t2_lod2.glb": {
+      "hash": "5f7ebe6d13e84542",
+      "file": "placeholders/units/verdant_aircraft_t2_lod2.5f7ebe6d13e84542.glb",
+      "pack": "background",
+      "bytes": 5260,
+      "wireBytes": 3120
+    },
+    "placeholders/units/verdant_anti-air_t2_lod0.glb": {
+      "hash": "6c6e489dfc9999dd",
+      "file": "placeholders/units/verdant_anti-air_t2_lod0.6c6e489dfc9999dd.glb",
+      "pack": "background",
+      "bytes": 22136,
+      "wireBytes": 12096
+    },
+    "placeholders/units/verdant_anti-air_t2_lod1.glb": {
+      "hash": "b219949ab78f13f4",
+      "file": "placeholders/units/verdant_anti-air_t2_lod1.b219949ab78f13f4.glb",
+      "pack": "background",
+      "bytes": 11436,
+      "wireBytes": 6681
+    },
+    "placeholders/units/verdant_anti-air_t2_lod2.glb": {
+      "hash": "48243997e91e079d",
+      "file": "placeholders/units/verdant_anti-air_t2_lod2.48243997e91e079d.glb",
+      "pack": "background",
+      "bytes": 5928,
+      "wireBytes": 3439
+    },
+    "placeholders/units/verdant_anti-vehicle-infantry_t1_lod0.glb": {
+      "hash": "67c0fd310f324b9e",
+      "file": "placeholders/units/verdant_anti-vehicle-infantry_t1_lod0.67c0fd310f324b9e.glb",
+      "pack": "background",
+      "bytes": 22784,
+      "wireBytes": 9202
+    },
+    "placeholders/units/verdant_anti-vehicle-infantry_t1_lod1.glb": {
+      "hash": "aa9ba76b75171e8c",
+      "file": "placeholders/units/verdant_anti-vehicle-infantry_t1_lod1.aa9ba76b75171e8c.glb",
+      "pack": "background",
+      "bytes": 12116,
+      "wireBytes": 5133
+    },
+    "placeholders/units/verdant_anti-vehicle-infantry_t1_lod2.glb": {
+      "hash": "ebc445b729a03c10",
+      "file": "placeholders/units/verdant_anti-vehicle-infantry_t1_lod2.ebc445b729a03c10.glb",
+      "pack": "background",
+      "bytes": 6124,
+      "wireBytes": 2462
+    },
+    "placeholders/units/verdant_artillery_t2_lod0.glb": {
+      "hash": "debc7e10d9be0294",
+      "file": "placeholders/units/verdant_artillery_t2_lod0.debc7e10d9be0294.glb",
+      "pack": "background",
+      "bytes": 21320,
+      "wireBytes": 11711
+    },
+    "placeholders/units/verdant_artillery_t2_lod1.glb": {
+      "hash": "b359cd4cdc102116",
+      "file": "placeholders/units/verdant_artillery_t2_lod1.b359cd4cdc102116.glb",
+      "pack": "background",
+      "bytes": 12340,
+      "wireBytes": 8035
+    },
+    "placeholders/units/verdant_artillery_t2_lod2.glb": {
+      "hash": "16c623a716eef887",
+      "file": "placeholders/units/verdant_artillery_t2_lod2.16c623a716eef887.glb",
+      "pack": "background",
+      "bytes": 6024,
+      "wireBytes": 3654
+    },
+    "placeholders/units/verdant_main-tank_t2_lod0.glb": {
+      "hash": "dcaeaac9291be74e",
+      "file": "placeholders/units/verdant_main-tank_t2_lod0.dcaeaac9291be74e.glb",
+      "pack": "background",
+      "bytes": 23820,
+      "wireBytes": 14181
+    },
+    "placeholders/units/verdant_main-tank_t2_lod1.glb": {
+      "hash": "6342df023c08a8e9",
+      "file": "placeholders/units/verdant_main-tank_t2_lod1.6342df023c08a8e9.glb",
+      "pack": "background",
+      "bytes": 13132,
+      "wireBytes": 8463
+    },
+    "placeholders/units/verdant_main-tank_t2_lod2.glb": {
+      "hash": "399dbded85cf19ed",
+      "file": "placeholders/units/verdant_main-tank_t2_lod2.399dbded85cf19ed.glb",
+      "pack": "background",
+      "bytes": 6100,
+      "wireBytes": 3733
+    },
+    "placeholders/units/verdant_scout_t1_lod0.glb": {
+      "hash": "4b4365bc7d0700b6",
+      "file": "placeholders/units/verdant_scout_t1_lod0.4b4365bc7d0700b6.glb",
+      "pack": "background",
+      "bytes": 20688,
+      "wireBytes": 9876
+    },
+    "placeholders/units/verdant_scout_t1_lod1.glb": {
+      "hash": "9a62192157b8f4fa",
+      "file": "placeholders/units/verdant_scout_t1_lod1.9a62192157b8f4fa.glb",
+      "pack": "background",
+      "bytes": 10888,
+      "wireBytes": 6921
+    },
+    "placeholders/units/verdant_scout_t1_lod2.glb": {
+      "hash": "c39c4a62e283aff9",
+      "file": "placeholders/units/verdant_scout_t1_lod2.c39c4a62e283aff9.glb",
+      "pack": "background",
+      "bytes": 6380,
+      "wireBytes": 3757
+    },
+    "placeholders/units/verdant_starter-infantry_t1_lod0.glb": {
+      "hash": "ad5f4798ec114f6b",
+      "file": "placeholders/units/verdant_starter-infantry_t1_lod0.ad5f4798ec114f6b.glb",
+      "pack": "background",
+      "bytes": 32600,
+      "wireBytes": 11007
+    },
+    "placeholders/units/verdant_starter-infantry_t1_lod1.glb": {
+      "hash": "47b353a2778cce12",
+      "file": "placeholders/units/verdant_starter-infantry_t1_lod1.47b353a2778cce12.glb",
+      "pack": "background",
+      "bytes": 17364,
+      "wireBytes": 5447
+    },
+    "placeholders/units/verdant_starter-infantry_t1_lod2.glb": {
+      "hash": "e6e2ee89983456df",
+      "file": "placeholders/units/verdant_starter-infantry_t1_lod2.e6e2ee89983456df.glb",
+      "pack": "background",
+      "bytes": 7984,
+      "wireBytes": 3131
+    },
+    "placeholders/units/verdant_super_t3_lod0.glb": {
+      "hash": "0ec3edd74bad280c",
+      "file": "placeholders/units/verdant_super_t3_lod0.0ec3edd74bad280c.glb",
+      "pack": "background",
+      "bytes": 24820,
+      "wireBytes": 14125
+    },
+    "placeholders/units/verdant_super_t3_lod1.glb": {
+      "hash": "cfcadb70fdb5ac7d",
+      "file": "placeholders/units/verdant_super_t3_lod1.cfcadb70fdb5ac7d.glb",
+      "pack": "background",
+      "bytes": 12168,
+      "wireBytes": 6803
+    },
+    "placeholders/units/verdant_super_t3_lod2.glb": {
+      "hash": "5481a0a9d3499a5e",
+      "file": "placeholders/units/verdant_super_t3_lod2.5481a0a9d3499a5e.glb",
+      "pack": "background",
+      "bytes": 5956,
+      "wireBytes": 3468
+    },
+    "placeholders/units/verdant_terraformer_t1_lod0.glb": {
+      "hash": "bb59fac4cd17761e",
+      "file": "placeholders/units/verdant_terraformer_t1_lod0.bb59fac4cd17761e.glb",
+      "pack": "background",
+      "bytes": 21580,
+      "wireBytes": 12500
+    },
+    "placeholders/units/verdant_terraformer_t1_lod1.glb": {
+      "hash": "3a28e216c1a8e70b",
+      "file": "placeholders/units/verdant_terraformer_t1_lod1.3a28e216c1a8e70b.glb",
+      "pack": "background",
+      "bytes": 11016,
+      "wireBytes": 7303
+    },
+    "placeholders/units/verdant_terraformer_t1_lod2.glb": {
+      "hash": "5702c9a34eb0a0e1",
+      "file": "placeholders/units/verdant_terraformer_t1_lod2.5702c9a34eb0a0e1.glb",
+      "pack": "background",
+      "bytes": 5464,
+      "wireBytes": 3400
+    },
+    "placeholders/vfx/leader_swatches.png": {
+      "hash": "6aea274305a4e4d5",
+      "file": "placeholders/vfx/leader_swatches.6aea274305a4e4d5.png",
+      "pack": "first-match",
+      "bytes": 21079,
+      "wireBytes": 21079
+    }
+  }
+}

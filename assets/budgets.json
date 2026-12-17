@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "exclude": ["README.md", "budgets.json", "manifest.json", "**/*.md", "**/preview/**"],
+  "categories": [
+    {
+      "id": "unit",
+      "pattern": "(^|/)units/[a-z0-9-]+_[a-z0-9-]+_t[0-9]_lod[0-9]+\\.glb$",
+      "lods": 3,
+      "triangles": [{ "min": 1500, "max": 3000 }, { "max": 1200 }, { "max": 400 }],
+      "maxFileKB": 400,
+      "maxMaterials": 1,
+      "teamMaskMin": 0.3,
+      "maxTextureDim": 512
+    },
+    {
+      "id": "building",
+      "pattern": "(^|/)buildings/[a-z0-9-]+_[a-z0-9-]+_t[0-9]_lod[0-9]+\\.glb$",
+      "lods": 3,
+      "triangles": [{ "max": 6000 }, { "max": 1500 }, { "max": 600 }],
+      "maxFileKB": 400,
+      "maxMaterials": 1,
+      "teamMaskMin": 0.3,
+      "maxTextureDim": 512
+    },
+    {
+      "id": "prop",
+      "pattern": "(^|/)props/[a-z0-9-]+_[a-z0-9-]+_t[0-9]_lod[0-9]+\\.glb$",
+      "lods": 2,
+      "triangles": [{ "max": 1500 }, { "max": 400 }],
+      "maxFileKB": 200,
+      "maxMaterials": 1,
+      "maxTextureDim": 512
+    },
+    { "id": "atlas", "pattern": "(^|/)atlas/[a-z0-9-]+_atlas\\.(png|ktx2)$", "maxTextureDim": 512, "maxFileKB": 400 },
+    { "id": "terrain", "pattern": "(^|/)terrain/.*\\.(png|ktx2|webp)$", "maxTextureDim": 1024, "maxFileKB": 1000 },
+    { "id": "vfx", "pattern": "(^|/)vfx/.*\\.(png|ktx2|webp)$", "maxTextureDim": 1024, "maxFileKB": 600 },
+    { "id": "ui", "pattern": "(^|/)ui/.*\\.(png|ktx2|webp|svg)$", "maxTextureDim": 1024, "maxFileKB": 200 },
+    { "id": "model", "pattern": "\\.(glb|gltf)$", "maxFileKB": 400 }
+  ],
+  "packs": [
+    { "id": "shell", "maxMB": 0.2, "include": ["shell/**"] },
+    { "id": "menu", "maxMB": 1.5, "include": ["menu/**", "**/ui/**"] },
+    {
+      "id": "first-match",
+      "maxMB": 7,
+      "include": [
+        "**/catalog.json",
+        "**/atlas/**",
+        "**/units/vanguard_*",
+        "**/buildings/vanguard_*",
+        "**/props/**",
+        "**/terrain/canyon_*",
+        "**/vfx/**"
+      ]
+    },
+    { "id": "background", "maxMB": null, "include": ["**"] }
+  ],
+  "totals": {
+    "firstMatchPacks": ["shell", "menu", "first-match"],
+    "engineReserveMB": 1.4,
+    "firstMatchMB": 10,
+    "totalMB": 40
+  }
+}

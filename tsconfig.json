@@ -32,6 +32,18 @@
       "path": "packages/map/test"
     },
     {
+      "path": "packages/art-tokens"
+    },
+    {
+      "path": "packages/art-tokens/test"
+    },
+    {
+      "path": "packages/asset-tools"
+    },
+    {
+      "path": "packages/asset-tools/test"
+    },
+    {
       "path": "apps/client"
     },
     {

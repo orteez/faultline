@@ -35,6 +35,12 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - name: Asset budgets (ADR-0015/0016)
+        run: pnpm assets:budget
+      - name: Asset manifest up to date
+        run: node packages/asset-tools/bin/fl-assets.mjs manifest --check
+      - name: Starter maps regenerate byte-identically
+        run: pnpm maps:validate
       - name: Upload client dist
         uses: actions/upload-artifact@v4
         with:

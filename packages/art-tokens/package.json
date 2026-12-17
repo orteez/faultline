@@ -1,0 +1,21 @@
+{
+  "name": "@faultline/art-tokens",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Faultline art direction as code: palettes, team colors (colorblind-safe), toon ramps, strata, VFX tokens, atlas layout.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./tokens.css": "./generated/tokens.css",
+    "./tokens.json": "./generated/tokens.json"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "gen": "node --experimental-strip-types scripts/gen.ts",
+    "test": "vitest run"
+  }
+}
