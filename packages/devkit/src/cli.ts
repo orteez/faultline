@@ -19,7 +19,14 @@ import { resolveRef } from "./git.ts";
 import { paths } from "./paths.ts";
 import { encodeFlr } from "./replay/flr.ts";
 import { stringifyReplayDoc } from "./replay/format.ts";
-import { checkGolden, createGolden, listGoldens, updateGolden } from "./replay/golden.ts";
+import {
+  checkGolden,
+  createGolden,
+  listGoldenScripts,
+  listGoldens,
+  loadGoldenSource,
+  updateGolden,
+} from "./replay/golden.ts";
 import { loadReplayFile } from "./replay/load.ts";
 import { record } from "./replay/record.ts";
 import { runDoc } from "./replay/run.ts";
@@ -34,6 +41,11 @@ export interface Io {
 }
 
 const consoleIo: Io = { out: (s) => console.info(s), err: (s) => console.error(s) };
+
+/** Built-in scenarios plus the checked-in scripts in packages/devkit/golden/scripts. */
+function goldenSourceNames(): string[] {
+  return [...Object.keys(SCENARIOS), ...listGoldenScripts(paths.goldenScriptDir)];
+}
 
 export const USAGE = `fl — Faultline developer CLI
 
@@ -50,7 +62,8 @@ export const USAGE = `fl — Faultline developer CLI
 
   fl golden check [--json]              Re-run packages/devkit/golden/*.json and compare hashes.
   fl golden update [--force]            Re-record expected hashes (after a SIM_VERSION bump).
-  fl golden create <scenario|script.json> [--name X] [--force]   (scenarios: ${Object.keys(SCENARIOS).join(", ")})
+  fl golden create <name|script.json> [--name X] [--force]
+      Record a golden from a built-in scenario or golden/scripts/<name>.json (${goldenSourceNames().join(", ")}).
 
   fl versions [--json]                  SIM / PROTOCOL / CONTENT versions + package versions.
   fl versions check --base <ref> [--require-changesets]
@@ -319,9 +332,8 @@ function cmdGolden(a: ParsedArgs, io: Io): number {
     }
     case "create": {
       if (!arg)
-        throw new UsageError(`usage: fl golden create <${Object.keys(SCENARIOS).join("|")}|script.json> [--name X]`);
-      const builtin = SCENARIOS[arg];
-      const script = builtin ? builtin() : parseScript(JSON.parse(readFileSync(arg, "utf8")));
+        throw new UsageError(`usage: fl golden create <${goldenSourceNames().join("|")}|script.json> [--name X]`);
+      const script = loadGoldenSource(arg, paths.goldenScriptDir);
       const name = flagStr(a, "name") ?? script.name ?? arg.replace(/\.json$/, "");
       const path = createGolden(dir, script, name, flagBool(a, "force"));
       io.out(`created ${path}`);
