@@ -42,6 +42,15 @@ export class RegionGraph {
   private readonly queue: Int32Array;
   /** BFS node visits in the last connectivity query (perf telemetry/tests). */
   lastVisited = 0;
+  /** Edits whose connectivity check was skipped via the local homomorphism fast path. */
+  fastSkips = 0;
+  /** Full region-graph BFS connectivity checks performed. */
+  fullChecks = 0;
+
+  private readonly scratchOldRegions = new Uint16Array(CHUNK_CELLS * 16);
+  private readonly scratchMap = new Uint16Array(CHUNK_CELLS * 16);
+  private readonly edgeSet: Uint8Array;
+  private readonly touchedIdx: Int32Array;
 
   constructor(g: TerrainArrays) {
     this.g = g;
@@ -53,6 +62,8 @@ export class RegionGraph {
     this.stack = new Int32Array(CHUNK_CELLS);
     this.visitStamp = new Uint32Array(chunks * NODE_STRIDE);
     this.queue = new Int32Array(chunks * NODE_STRIDE);
+    this.edgeSet = new Uint8Array(chunks);
+    this.touchedIdx = new Int32Array(chunks).fill(-1);
   }
 
   rebuildAll(): void {
@@ -61,11 +72,43 @@ export class RegionGraph {
     for (let c = 0; c < chunks; c++) this.buildEdges(c);
   }
 
-  /** Relabels `chunks` and refreshes edges of them and their neighbours. */
-  rebuildChunks(chunks: readonly number[]): void {
-    const { chunksX, chunksY } = this.g;
-    const edgeSet = new Uint8Array(chunksX * chunksY);
-    for (const c of chunks) {
+  /**
+   * Relabels `chunks` and refreshes edges of them and their neighbours.
+   *
+   * When `checkShrink` is true, compares each touched chunk's old and new local regions and
+   * border edges and returns `false` if every old intra-chunk region and every old border edge
+   * maps homomorphically into the new graph (connectivity could only have stayed the same or
+   * grown, so callers may skip the global BFS). Returns `true` otherwise.
+   */
+  rebuildChunks(chunks: readonly number[], checkShrink = false): boolean {
+    const { width, chunksX, chunksY } = this.g;
+    const n = chunks.length;
+    let oldRegions: Uint16Array | null = null;
+    let oldToNew: Uint16Array | null = null;
+    let oldEdges: Int32Array[] | null = null;
+    const touchedIdx = this.touchedIdx;
+    if (checkShrink && n > 0) {
+      oldRegions = n <= 16 ? this.scratchOldRegions : new Uint16Array(n * CHUNK_CELLS);
+      oldToNew = n <= 16 ? this.scratchMap : new Uint16Array(n * CHUNK_CELLS);
+      oldEdges = new Array<Int32Array>(n);
+      for (let i = 0; i < n; i++) {
+        const c = chunks[i];
+        touchedIdx[c] = i;
+        oldEdges[i] = this.chunkEdges[c];
+        const x0 = (c % chunksX) * CHUNK;
+        const y0 = ((c / chunksX) | 0) * CHUNK;
+        let o = i * CHUNK_CELLS;
+        for (let y = y0; y < y0 + CHUNK; y++) {
+          const row = y * width + x0;
+          for (let x = 0; x < CHUNK; x++) oldRegions[o++] = this.cellRegion[row + x];
+        }
+      }
+    }
+
+    const edgeSet = this.edgeSet;
+    edgeSet.fill(0);
+    for (let i = 0; i < n; i++) {
+      const c = chunks[i];
       this.labelChunk(c);
       edgeSet[c] = 1;
       const cx = c % chunksX;
@@ -76,6 +119,67 @@ export class RegionGraph {
       if (cy < chunksY - 1) edgeSet[c + chunksX] = 1;
     }
     for (let c = 0; c < edgeSet.length; c++) if (edgeSet[c]) this.buildEdges(c);
+
+    if (!checkShrink || n === 0 || !oldRegions || !oldToNew || !oldEdges) return true;
+
+    let mayHaveShrunk = false;
+
+    // 1. Check no old intra-chunk region split or lost passable cells.
+    oldToNew.fill(NO_REGION, 0, n * CHUNK_CELLS);
+    for (let i = 0; i < n && !mayHaveShrunk; i++) {
+      const c = chunks[i];
+      const x0 = (c % chunksX) * CHUNK;
+      const y0 = ((c / chunksX) | 0) * CHUNK;
+      const base = i * CHUNK_CELLS;
+      let o = base;
+      for (let y = y0; y < y0 + CHUNK && !mayHaveShrunk; y++) {
+        const row = y * width + x0;
+        for (let x = 0; x < CHUNK; x++) {
+          const rOld = oldRegions[o++];
+          if (rOld === NO_REGION) continue;
+          const rNew = this.cellRegion[row + x];
+          if (rNew === NO_REGION) {
+            mayHaveShrunk = true;
+            break;
+          }
+          const mapped = oldToNew[base + rOld];
+          if (mapped === NO_REGION) oldToNew[base + rOld] = rNew;
+          else if (mapped !== rNew) {
+            mayHaveShrunk = true;
+            break;
+          }
+        }
+      }
+    }
+
+    // 2. Check every old border edge incident to a touched chunk maps to a surviving new edge.
+    for (let i = 0; i < n && !mayHaveShrunk; i++) {
+      const c = chunks[i];
+      const base = i * CHUNK_CELLS;
+      const prev = oldEdges[i];
+      const next = this.chunkEdges[c];
+      for (let e = 0; e < prev.length; e += 2) {
+        const rOldA = prev[e];
+        const nbNode = prev[e + 1];
+        const rNewA = oldToNew[base + rOldA];
+        const nbChunk = (nbNode / NODE_STRIDE) | 0;
+        const rOldB = nbNode - nbChunk * NODE_STRIDE;
+        const nbIdx = touchedIdx[nbChunk];
+        const rNewB = nbIdx >= 0 ? oldToNew[nbIdx * CHUNK_CELLS + rOldB] : rOldB;
+        const targetNode = nbChunk * NODE_STRIDE + rNewB;
+        if (!hasEdge(next, rNewA, targetNode)) {
+          mayHaveShrunk = true;
+          break;
+        }
+      }
+    }
+
+    for (let i = 0; i < n; i++) touchedIdx[chunks[i]] = -1;
+    if (!mayHaveShrunk) {
+      this.fastSkips++;
+      this.lastVisited = 0;
+    }
+    return mayHaveShrunk;
   }
 
   /** Graph node of a cell, or -1 if the cell is blocked. */
@@ -94,6 +198,7 @@ export class RegionGraph {
    * source that reached it. Returns, per source, its component index.
    */
   componentsOf(sourceCells: readonly number[]): Int32Array {
+    this.fullChecks++;
     const comp = new Int32Array(sourceCells.length).fill(-1);
     const nodeComp = new Map<number, number>(); // lookup only, never iterated
     this.lastVisited = 0;
@@ -221,4 +326,23 @@ export class RegionGraph {
     }
     this.chunkEdges[chunk] = Int32Array.from(out);
   }
+}
+
+/** True if sorted [localRegion, neighbourNode] pairs contain `(local, targetNode)`. */
+function hasEdge(edges: Int32Array, local: number, targetNode: number): boolean {
+  let lo = 0;
+  let hi = (edges.length >> 1) - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const a = edges[mid << 1];
+    if (a < local) lo = mid + 1;
+    else if (a > local) hi = mid - 1;
+    else {
+      const b = edges[(mid << 1) + 1];
+      if (b < targetNode) lo = mid + 1;
+      else if (b > targetNode) hi = mid - 1;
+      else return true;
+    }
+  }
+  return false;
 }

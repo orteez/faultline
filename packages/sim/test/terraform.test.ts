@@ -1,7 +1,9 @@
 import { Rng } from "@faultline/fixed";
 import { describe, expect, it } from "vitest";
+import { TERRAFORM_RAMP_DELTA, UNIT_RADIUS_Q16 } from "../src/constants.ts";
+import { EntityType } from "../src/entities.ts";
 import { cellIndex, cellsInSquare } from "../src/heightfield.ts";
-import { applyTerraform, levelCostHalves, terraformCost } from "../src/terraform.ts";
+import { applyTerraform, levelCostHalves, previewTerraform, terraformCost } from "../src/terraform.ts";
 import { CellFlag, TerrainType } from "../src/terrain.ts";
 import { bfsConnected, flatWorld } from "./helpers.ts";
 
@@ -180,5 +182,111 @@ describe("region graph", () => {
         }
       }
     }
+  });
+
+  it("FL-019: rejects edits that wall in an allied hub (review R24)", () => {
+    const w = flatWorld(32, 32, [
+      [4, 4],
+      [27, 27],
+    ]);
+    // Add a second hub owned by player 0 (ally/expansion) at (4, 27).
+    w.entities.create(EntityType.Hub, 0, (4 * 2 + 1) << 16, (27 * 2 + 1) << 16, 1000);
+    // Wall off corner (0..8, 22..31) leaving a single 2-cell gap at (8, 30..31).
+    const wall: number[] = [];
+    for (let x = 0; x <= 9; x++) wall.push(cellIndex(w, x, 21), cellIndex(w, x, 22));
+    for (let y = 23; y <= 29; y++) wall.push(cellIndex(w, 8, y), cellIndex(w, 9, y));
+    expect(applyTerraform(w, wall, 2, { skipConnectivity: true }).ok).toBe(true);
+    // Closing the gap walls in the expansion hub even though hub 0 and hub 1 still reach each other.
+    const gap = [cellIndex(w, 8, 30), cellIndex(w, 9, 30), cellIndex(w, 8, 31), cellIndex(w, 9, 31)];
+    expect(applyTerraform(w, gap, 2, { player: 0 }).reason).toBe("walls_in_hub");
+  });
+
+  it("FL-019: skips global region-graph BFS when local regions and border edges do not shrink", () => {
+    const w = flatWorld(64, 64, [
+      [4, 4],
+      [59, 59],
+    ]);
+    const skips0 = w.regions.fastSkips;
+    const checks0 = w.regions.fullChecks;
+    // Raising by +1 on flat ground keeps every edge passable (|Δh| ≤ 1) → fast-path skip.
+    expect(applyTerraform(w, cellsInSquare(w, 20, 20, 1), 1, { player: 0 }).ok).toBe(true);
+    expect(w.regions.fastSkips).toBe(skips0 + 1);
+    expect(w.regions.fullChecks).toBe(checks0);
+    expect(w.regions.lastVisited).toBe(0);
+
+    // Raising the same 3x3 again to +2 creates a cliff split → triggers full region-graph BFS.
+    expect(applyTerraform(w, cellsInSquare(w, 20, 20, 1), 1, { player: 0 }).ok).toBe(true);
+    expect(w.regions.fullChecks).toBe(checks0 + 1);
+    expect(w.regions.lastVisited).toBeGreaterThan(0);
+
+    // Adding a ramp merges the cliff back into the surrounding region → fast-path skip.
+    const skips1 = w.regions.fastSkips;
+    const checks1 = w.regions.fullChecks;
+    expect(applyTerraform(w, cellsInSquare(w, 20, 20, 1), TERRAFORM_RAMP_DELTA, { player: 0 }).ok).toBe(true);
+    expect(w.regions.fastSkips).toBe(skips1 + 1);
+    expect(w.regions.fullChecks).toBe(checks1);
+  });
+
+  it("FL-021: ramp mode (delta=0) sets CellFlag.Ramp, charges 1x supply, and bridges 2-level cliffs", () => {
+    const w = flatWorld(32, 32, [
+      [2, 2],
+      [29, 29],
+    ]);
+    w.supply[0] = 100 << 16;
+    const cells = cellsInSquare(w, 10, 10, 1);
+    const res = applyTerraform(w, cells, TERRAFORM_RAMP_DELTA, { player: 0, charge: true });
+    expect(res).toMatchObject({ ok: true, reason: "ok", cost: 30, changed: 9 });
+    for (const c of cells) expect(w.flags[c] & CellFlag.Ramp).toBe(CellFlag.Ramp);
+    // Ramping the same area again is a no-op.
+    expect(applyTerraform(w, cells, TERRAFORM_RAMP_DELTA, { player: 0, charge: true }).reason).toBe("no_change");
+  });
+
+  it("FL-031: previewTerraform matches applyTerraform 100% across 500 random edits without mutating world", () => {
+    const rng = new Rng(20261217);
+    const w = flatWorld(64, 64, [
+      [6, 6],
+      [57, 57],
+    ]);
+    // Sprinkle bedrock, footprints, and anchor zones to exercise every rejection reason.
+    w.addAnchorZone(6, 6, 6, 0);
+    w.addAnchorZone(57, 57, 6, 1);
+    for (let x = 28; x <= 32; x++) w.flags[cellIndex(w, x, 30)] |= CellFlag.Bedrock;
+    for (let y = 10; y <= 14; y++) w.flags[cellIndex(w, 14, y)] |= CellFlag.Footprint;
+    w.supply[0] = 2000 << 16;
+    w.supply[1] = 2000 << 16;
+
+    const deltas = [-1, 0, 1, 2];
+    for (let i = 0; i < 500; i++) {
+      const player = i & 1;
+      const cx = rng.nextRange(0, 64);
+      const cy = rng.nextRange(0, 64);
+      const r = rng.nextRange(0, 2);
+      const delta = deltas[rng.nextRange(0, deltas.length)];
+      const cells = cellsInSquare(w, cx, cy, r);
+      const opts = { player, charge: true };
+
+      const hBefore = w.heights.slice();
+      const fBefore = w.flags.slice();
+      const sBefore = w.supply.slice();
+      const revBefore = w.chunkRevision.slice();
+      const regBefore = w.regions.cellRegion.slice();
+      const prev = previewTerraform(w, cells, delta, opts);
+      // Preview must leave world completely unchanged.
+      expect(w.heights).toEqual(hBefore);
+      expect(w.flags).toEqual(fBefore);
+      expect(w.supply).toEqual(sBefore);
+      expect(w.chunkRevision).toEqual(revBefore);
+      expect(w.regions.cellRegion).toEqual(regBefore);
+
+      const applied = applyTerraform(w, cells, delta, opts);
+      expect({
+        ok: prev.ok,
+        reason: prev.reason,
+        cost: prev.cost,
+        changed: prev.changed,
+        cell: prev.cell,
+      }).toEqual(applied);
+    }
+    expect(UNIT_RADIUS_Q16).toBeGreaterThan(0);
   });
 });

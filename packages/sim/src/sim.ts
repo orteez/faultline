@@ -39,7 +39,7 @@ import { generateTerrain, type MapLayout, proceduralLayout } from "./mapgen.ts";
 import { loadMapIntoWorld, type SimMap } from "./mapload.ts";
 import { Pathing } from "./pathing/pathing.ts";
 import { PlayerTable } from "./players.ts";
-import { SpatialGrid } from "./spatial.ts";
+import { SeparationGrid, SpatialGrid } from "./spatial.ts";
 import { MatchStats } from "./stats.ts";
 import {
   combatSystem,
@@ -159,6 +159,7 @@ export class Sim {
   readonly players: PlayerTable;
   readonly stats: MatchStats;
   readonly grid: SpatialGrid;
+  readonly sepGrid: SeparationGrid;
   /** Hierarchical pathfinding: portal graphs, destinations, flow-field cache (ADR-0009). */
   readonly pathing: Pathing;
   readonly modeCap: number;
@@ -224,6 +225,7 @@ export class Sim {
     this.players = new PlayerTable();
     this.stats = new MatchStats(n, content.units.length, content.source.buildings.length, content.powers.length);
     this.grid = new SpatialGrid(this.config.width, this.config.height);
+    this.sepGrid = new SeparationGrid(this.config.width, this.config.height);
     this.sockets = new Uint16Array(MAX_ENTITIES * SLOTS_PER_HUB).fill(NO_ENTITY);
     this.cellStamp = new Uint32Array(this.world.cellCount);
     this.peTick = new Int32Array(MAX_PENDING_EFFECTS);
@@ -682,6 +684,7 @@ export class Sim {
         const res = applyTerraform(this.world, cellsInSquare(this.world, cx, cy, r), d, {
           player: p,
           charge: this.config.chargeTerraform,
+          baseCost: this.content.dozerCost,
         });
         ev.ok = res.ok;
         ev.reason = res.reason;
@@ -709,12 +712,12 @@ export class Sim {
       });
       return;
     }
-    if (!inBounds(this.world, cx, cy) || delta === 0) return;
-    // Dozer job: walk to the cell, work dozerActionTicks, then edit 3x3 by ±1 (GDD).
+    if (!inBounds(this.world, cx, cy)) return;
+    // Dozer job: walk to the cell, work dozerActionTicks, then edit 3x3 by ±1 or place ramp when delta = 0 (FL-021).
     e.order[unit] = Order.Terraform;
     e.jobX[unit] = cx;
     e.jobY[unit] = cy;
-    e.jobDelta[unit] = delta > 0 ? 1 : -1;
+    e.jobDelta[unit] = delta > 0 ? 1 : delta < 0 ? -1 : 0;
     e.jobRadius[unit] = Math.min(1, radius);
     e.jobProgress[unit] = 0;
     e.targetX[unit] = cx * 2 * 65536 + 65536;

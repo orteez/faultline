@@ -59,6 +59,7 @@ export interface TerrainPayload {
   /** CHUNK_CELLS heights per chunk, row-major within the chunk. */
   heights: Uint8Array<ArrayBuffer>;
   terrain: Uint8Array<ArrayBuffer>;
+  flags: Uint8Array<ArrayBuffer>;
 }
 
 export type FromWorker =
@@ -70,8 +71,11 @@ export type FromWorker =
       chunksX: number;
       chunksY: number;
       heights: Uint8Array;
+      baseHeights: Uint8Array;
       terrain: Uint8Array;
       flags: Uint8Array;
+      anchor: Uint8Array;
+      dozerCost: number;
       shared: boolean;
     }
   /**

@@ -12,7 +12,8 @@ export const Action = {
   Stop: 3,
   TerraformRaise: 4,
   TerraformLower: 5,
-  Cancel: 6,
+  TerraformRamp: 6,
+  Cancel: 7,
 } as const;
 export type Action = (typeof Action)[keyof typeof Action];
 
@@ -27,6 +28,7 @@ export const DEFAULT_KEYBINDS: Readonly<Record<string, Action>> = {
   KeyH: Action.Stop,
   KeyR: Action.TerraformRaise,
   KeyL: Action.TerraformLower,
+  KeyT: Action.TerraformRamp,
   Escape: Action.Cancel,
 };
 

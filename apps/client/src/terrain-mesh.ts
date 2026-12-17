@@ -18,6 +18,8 @@ export const MAX_LEVEL = 7;
 
 /** World flag bit for bedrock lanes (sim CellFlag.Bedrock). */
 const FLAG_BEDROCK = 1;
+/** World flag bit for ramps (sim CellFlag.Ramp). */
+const FLAG_RAMP = 2;
 
 export interface TerrainView {
   width: number;
@@ -44,6 +46,8 @@ export interface TerrainPalette {
   readonly dugTops: readonly Rgb[];
   /** Same layout, for bedrock-lane cells. */
   readonly laneTops: readonly Rgb[];
+  /** Same layout, for player-built ramp cells (CellFlag.Ramp). */
+  readonly rampTops: readonly Rgb[];
   /** Wall colour for the band between level i and i + 1 (strata, sampled by world height). */
   readonly strata: readonly Rgb[];
   /** Fresh-dirt tint target (linear), mixed in by the material while an edit is fresh. */
@@ -60,6 +64,8 @@ const STRATA_TOP_MIX = 0.22;
 /** Permanent tint for ground that no longer has its starting height. */
 const DUG_TOP_MIX = 0.35;
 const LANE_MIX = 0.3;
+const RAMP_MIX = 0.45;
+const RAMP_COLOR: Rgb = [0.68, 0.56, 0.34];
 
 const lin = (hex: string): Rgb => toLinear(hexToRgb(hex));
 const linMix = (a: string, b: string, t: number): Rgb => toLinear(mixHex(a, b, t));
@@ -70,6 +76,7 @@ export function makeTerrainPalette(biomeId: BiomeId = "canyon"): TerrainPalette 
   const tops: Rgb[] = [];
   const dugTops: Rgb[] = [];
   const laneTops: Rgb[] = [];
+  const rampTops: Rgb[] = [];
   for (let t = 0; t < TERRAIN_TYPE_COUNT; t++) {
     const base = b.terrain[TERRAIN_KEYS[t] as (typeof TERRAIN_KEYS)[number]];
     for (let h = 0; h < LEVELS; h++) {
@@ -81,6 +88,7 @@ export function makeTerrainPalette(biomeId: BiomeId = "canyon"): TerrainPalette 
       tops.push(top);
       dugTops.push(mixLinear(top, lin(b.dugEarth), DUG_TOP_MIX));
       laneTops.push(mixLinear(top, lin(b.terrain.bedrock), LANE_MIX));
+      rampTops.push(mixLinear(top, RAMP_COLOR, RAMP_MIX));
     }
   }
   return {
@@ -88,6 +96,7 @@ export function makeTerrainPalette(biomeId: BiomeId = "canyon"): TerrainPalette 
     tops,
     dugTops,
     laneTops,
+    rampTops,
     strata: b.strata.map(lin),
     dugEarth: lin(b.dugEarth),
   };
@@ -103,11 +112,12 @@ export function defaultTerrainPalette(): TerrainPalette {
   return defaultPalette;
 }
 
-/** Top colour of one cell: terrain type × height level, plus lane / dug variants. */
+/** Top colour of one cell: terrain type × height level, plus ramp / lane / dug variants. */
 export function topColor(view: TerrainView, cell: number, palette = defaultTerrainPalette()): Rgb {
   const h = Math.min(MAX_LEVEL, view.heights[cell] as number);
   const t = Math.min(TERRAIN_TYPE_COUNT - 1, view.terrain[cell] as number);
   const i = t * LEVELS + h;
+  if (((view.flags[cell] as number) & FLAG_RAMP) !== 0) return palette.rampTops[i] as Rgb;
   if (h !== view.baseHeights[cell]) return palette.dugTops[i] as Rgb;
   if (t === 0 && ((view.flags[cell] as number) & FLAG_BEDROCK) !== 0) return palette.laneTops[i] as Rgb;
   return palette.tops[i] as Rgb;

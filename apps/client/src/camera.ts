@@ -103,6 +103,18 @@ export interface CameraSettings {
   rotateSnaps: boolean;
   /** Last zoom level (0..2). */
   zoomLevel: number;
+  /** Disables camera nudge / screen shake (FL-036, EXPERIENCE §5). */
+  reducedMotion: boolean;
+}
+
+export function prefersReducedMotion(): boolean {
+  try {
+    return (
+      typeof globalThis.matchMedia === "function" && globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  } catch {
+    return false;
+  }
 }
 
 export const DEFAULT_CAMERA_SETTINGS: Readonly<CameraSettings> = {
@@ -111,6 +123,7 @@ export const DEFAULT_CAMERA_SETTINGS: Readonly<CameraSettings> = {
   edgeMargin: 12,
   rotateSnaps: false,
   zoomLevel: DEFAULT_ZOOM_LEVEL,
+  reducedMotion: false,
 };
 export const CAMERA_SETTINGS_KEY = "faultline.camera.v1";
 
@@ -134,6 +147,7 @@ export function sanitizeCameraSettings(raw: unknown): CameraSettings {
     edgeMargin: Math.round(num(r.edgeMargin, 2, 64, d.edgeMargin)),
     rotateSnaps: typeof r.rotateSnaps === "boolean" ? r.rotateSnaps : d.rotateSnaps,
     zoomLevel: clampZoomLevel(num(r.zoomLevel, 0, ZOOM_LEVELS.length - 1, d.zoomLevel)),
+    reducedMotion: typeof r.reducedMotion === "boolean" ? r.reducedMotion : prefersReducedMotion(),
   };
 }
 
@@ -142,7 +156,7 @@ export function loadCameraSettings(store: KeyValueStore | undefined): CameraSett
     const s = store?.getItem(CAMERA_SETTINGS_KEY);
     return sanitizeCameraSettings(s ? JSON.parse(s) : {});
   } catch {
-    return { ...DEFAULT_CAMERA_SETTINGS };
+    return sanitizeCameraSettings({});
   }
 }
 
@@ -159,6 +173,44 @@ function defaultStore(): KeyValueStore | undefined {
     return globalThis.localStorage;
   } catch {
     return undefined;
+  }
+}
+
+/** Pure damped camera nudge state (FL-036); disabled when reducedMotion is true. */
+export class CameraNudge {
+  offsetX = 0;
+  offsetY = 0;
+  offsetZ = 0;
+  private phase = 0;
+  private amp = 0;
+  private dirX = 0;
+  private dirZ = 0;
+
+  /** Trigger a short damped camera kick (metres). Ignored when `reducedMotion` is true. */
+  trigger(intensity: number, reducedMotion: boolean, dirX = 0, dirZ = 0): void {
+    if (reducedMotion || intensity <= 0) return;
+    this.amp = Math.min(2.0, Math.max(this.amp, intensity));
+    this.phase = 0;
+    const len = Math.hypot(dirX, dirZ);
+    this.dirX = len > 1e-4 ? dirX / len : 0;
+    this.dirZ = len > 1e-4 ? dirZ / len : 0;
+  }
+
+  /** Advance the damped impulse by `dt` seconds. */
+  update(dt: number, reducedMotion: boolean): void {
+    if (reducedMotion || this.amp < 1e-3) {
+      this.amp = 0;
+      this.offsetX = 0;
+      this.offsetY = 0;
+      this.offsetZ = 0;
+      return;
+    }
+    this.phase += dt * 42;
+    this.amp *= Math.exp(-14 * dt);
+    const wave = Math.sin(this.phase);
+    this.offsetY = -this.amp * Math.cos(this.phase * 0.5);
+    this.offsetX = this.amp * 0.45 * wave * (this.dirX || 0.7);
+    this.offsetZ = this.amp * 0.45 * wave * (this.dirZ || 0.7);
   }
 }
 
@@ -183,6 +235,7 @@ export class RtsCamera {
   zoom: number;
   zoomTarget: number;
   settings: CameraSettings;
+  readonly nudgeState = new CameraNudge();
   private yawTarget = 0;
   private readonly keys = new Set<string>();
   private mouseX = -1;
@@ -275,6 +328,13 @@ export class RtsCamera {
     saveCameraSettings(this.store, this.settings);
   }
 
+  /** Trigger a short camera nudge (disabled automatically when `settings.reducedMotion` is true). */
+  nudge(intensity: number, worldX?: number, worldZ?: number): void {
+    const dx = worldX !== undefined ? worldX - this.targetX : 0;
+    const dz = worldZ !== undefined ? worldZ - this.targetZ : 0;
+    this.nudgeState.trigger(intensity, this.settings.reducedMotion, dx, dz);
+  }
+
   /** Centre the camera on a world point (clamped to the map). */
   centerOn(x: number, z: number): void {
     [this.targetX, this.targetZ] = clampTarget(x, z, this.bounds.w, this.bounds.h);
@@ -310,10 +370,14 @@ export class RtsCamera {
     fz = Math.sign(fz);
     this.zoom = ease(this.zoom, this.zoomTarget, dt);
     this.yaw = ease(this.yaw, this.yawTarget, dt);
+    this.nudgeState.update(dt, this.settings.reducedMotion);
     const [dx, dz] = panDelta(fx, fz, this.yaw, panSpeed(this.distance, this.settings.panSpeed), dt);
     if (dx !== 0 || dz !== 0) this.moveTarget(dx, dz);
     const [px, py, pz] = cameraPosition(this.targetX, this.targetZ, this.yaw, zoomPose(this.zoom));
-    this.camera.position.set(px, py, pz);
-    this.camera.lookAt(this.targetX, 4, this.targetZ);
+    const nx = this.nudgeState.offsetX;
+    const ny = this.nudgeState.offsetY;
+    const nz = this.nudgeState.offsetZ;
+    this.camera.position.set(px + nx, py + ny, pz + nz);
+    this.camera.lookAt(this.targetX + nx * 0.5, 4 + ny * 0.5, this.targetZ + nz * 0.5);
   }
 }

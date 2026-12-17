@@ -4,7 +4,7 @@
  */
 
 /** Bump on any determinism-affecting change (logic, constants, LUTs, iteration order). */
-export const SIM_VERSION = 3;
+export const SIM_VERSION = 4;
 
 /** Fixed simulation rate. */
 export const TICK_HZ = 20;
@@ -32,6 +32,15 @@ export const MAX_TERRAFORM_CELLS = 4096;
 
 /** Supply cost of a 3x3 Dozer action at 1x (GDD: 30 Supply). */
 export const TERRAFORM_BASE_COST = 30;
+/** Terraform command `delta` that builds a ramp (`CellFlag.Ramp`) instead of raising/lowering. */
+export const TERRAFORM_RAMP_DELTA = 0;
+/** Damage interrupt duration for Dozer terraform jobs: 2 s at 20 Hz (review R50). */
+export const DOZER_INTERRUPT_TICKS = 40;
+
+/** Unit collision / separation radius: 0.75 m in Q16.16 (diameter 1.5 m, FL-015). */
+export const UNIT_RADIUS_Q16 = 49152;
+/** Separation spatial hash bucket edge: 4 m (Q16.16 shift 18). */
+export const SEP_GRID_SHIFT = 18;
 
 /** Entity capacity (perf target is ~400 sim entities; leave headroom). */
 export const MAX_ENTITIES = 4096;
