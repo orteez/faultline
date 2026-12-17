@@ -2,39 +2,270 @@
  * Web Worker host for the simulation.
  *
  * NOTE: this file is the *host*, not the deterministic core. It is allowed to read
- * wall-clock time (to pace ticks and measure step cost) and is excluded from the
+ * wall-clock time (to pace turns and measure step cost) and is excluded from the
  * banned-API scan. It must never feed clock values into the Sim.
+ *
+ * Turn-driven (FL-023, ADR-0003): the Sim only ever advances by consuming a `Turn` for its
+ * current tick. In lockstep mode turns come from the network relay; in local mode they come
+ * from an in-worker `LoopbackRelay` that stamps them at 20 Hz. There is no other input path
+ * (no `Sim.enqueue` shortcut), so single-player and multiplayer share one code path.
+ *
+ * Worker clock (FL-035, ADR-0006): pacing comes from worker timers, never
+ * `requestAnimationFrame`. After a stall (hidden tab throttling the worker, a slow device)
+ * the backlog of turns is simulated at up to `maxTicksPerWake` ticks per wake, yielding
+ * between wakes so input and buffer releases still get through, and posting one snapshot per
+ * wake. Since turns are numbered, a caught-up run has the same hash as an uninterrupted one.
+ * While the page is hidden the worker emits an "away" heartbeat from its own clock.
+ *
+ * `SimHost` holds all of this behind an injected clock/timer/post environment so tests can
+ * drive it deterministically; the bottom of the file binds it to the real worker globals.
  */
 import type { Command } from "@faultline/protocol";
 import { CHUNK, CHUNK_CELLS, HASH_INTERVAL_TICKS, TICK_MS } from "./constants.ts";
+import { LoopbackRelay } from "./loopback.ts";
 import { Sim } from "./sim.ts";
 import { initShared, publishShared, SNAPSHOT_BYTES, writeSnapshot } from "./snapshot.ts";
 import type { FromWorker, TerrainPayload, ToWorker, WorkerMode } from "./worker-protocol.ts";
 
-// Minimal, module-scoped declarations of the worker globals we use. The sim project
-// deliberately has no DOM/WebWorker lib so the deterministic core can't touch them.
-type Transferable = ArrayBuffer;
-interface WorkerScope {
-  postMessage(msg: FromWorker, transfer?: Transferable[]): void;
-  onmessage: ((ev: { data: ToWorker }) => void) | null;
+/** Everything the host needs from its environment. Tests pass a fake clock here. */
+export interface HostEnv {
+  /** Monotonic milliseconds. */
+  now(): number;
+  /** One-shot timer; returns a handle for `cancel`. */
+  wake(fn: () => void, ms: number): unknown;
+  cancel(handle: unknown): void;
+  post(msg: FromWorker, transfer?: ArrayBuffer[]): void;
 }
-declare const self: WorkerScope;
-declare const performance: { now(): number };
-declare function setTimeout(fn: () => void, ms: number): number;
-declare function clearTimeout(id: number | undefined): void;
 
-let sim: Sim | null = null;
-let mode: WorkerMode = "local";
-let inputDelay = 3;
-let sab: SharedArrayBuffer | undefined;
-let running = true;
-const pool: ArrayBuffer[] = [];
-const turns = new Map<number, Command[]>(); // lockstep: tick → commands (lookup only)
-let nextTickAt = 0;
-let timer: number | undefined;
+export const HOST_DEFAULTS = {
+  /** ADR-0003: catch up at up to 8 ticks per slice. */
+  maxTicksPerWake: 8,
+  heartbeatMs: 1000,
+  inputDelayTicks: 3,
+} as const;
 
-function post(msg: FromWorker, transfer: Transferable[] = []): void {
-  self.postMessage(msg, transfer);
+export class SimHost {
+  private simRef: Sim | null = null;
+  private mode: WorkerMode = "local";
+  private localPlayer = 0;
+  private delay: number = HOST_DEFAULTS.inputDelayTicks;
+  private maxTicksPerWake: number = HOST_DEFAULTS.maxTicksPerWake;
+  private heartbeatMs: number = HOST_DEFAULTS.heartbeatMs;
+  private sab: SharedArrayBuffer | undefined;
+  private running = true;
+  private hidden = false;
+  private nextHeartbeatAt = 0;
+  private readonly pool: ArrayBuffer[] = [];
+  /** tick → commands, from the loopback or the network relay (lookup only, never iterated). */
+  private readonly turns = new Map<number, Command[]>();
+  private relayRef: LoopbackRelay | null = null;
+  private timer: unknown;
+  private timerAt = Number.POSITIVE_INFINITY;
+
+  private readonly env: HostEnv;
+
+  constructor(env: HostEnv) {
+    this.env = env;
+  }
+
+  get sim(): Sim | null {
+    return this.simRef;
+  }
+
+  /** The loopback relay (local mode only). */
+  get relay(): LoopbackRelay | null {
+    return this.relayRef;
+  }
+
+  get inputDelayTicks(): number {
+    return this.delay;
+  }
+
+  /** Turns received but not yet simulated. */
+  get behind(): number {
+    const s = this.simRef;
+    if (!s) return 0;
+    let n = 0;
+    while (this.turns.has(s.tick + n)) n++;
+    return n;
+  }
+
+  handle(msg: ToWorker): void {
+    try {
+      this.dispatch(msg);
+    } catch (err) {
+      this.env.post({ type: "error", message: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  private dispatch(msg: ToWorker): void {
+    switch (msg.type) {
+      case "init":
+        this.init(msg);
+        return;
+      case "commands": {
+        const s = this.simRef;
+        const relay = this.relayRef;
+        if (!s || !relay) return; // lockstep: the network layer sends SUBMIT
+        const r = relay.submit(this.localPlayer, s.tick + this.delay, msg.commands, this.env.now());
+        if (!r.ok) this.env.post({ type: "rejected", reason: r.reason, commands: msg.commands.length });
+        return;
+      }
+      case "turn":
+        if (this.mode !== "lockstep") return;
+        this.turns.set(msg.tick, msg.commands);
+        this.schedule(0);
+        return;
+      case "inputDelay":
+        this.delay = Math.max(0, msg.ticks | 0);
+        return;
+      case "visibility":
+        this.setHidden(msg.hidden);
+        return;
+      case "release":
+        if (msg.buffer.byteLength === SNAPSHOT_BYTES && this.pool.length < 2) this.pool.push(msg.buffer);
+        return;
+      case "setRunning":
+        this.setRunning(msg.running);
+        return;
+    }
+  }
+
+  private init(msg: Extract<ToWorker, { type: "init" }>): void {
+    const s = new Sim(msg.config);
+    this.simRef = s;
+    this.mode = msg.mode;
+    this.localPlayer = msg.localPlayer;
+    this.delay = Math.max(0, msg.inputDelayTicks | 0);
+    this.maxTicksPerWake = Math.max(1, msg.host?.maxTicksPerWake ?? HOST_DEFAULTS.maxTicksPerWake);
+    this.heartbeatMs = Math.max(1, msg.host?.heartbeatMs ?? HOST_DEFAULTS.heartbeatMs);
+    this.sab = msg.sab;
+    this.turns.clear();
+    this.pool.length = 0;
+    if (this.sab) initShared(this.sab);
+    else this.pool.push(new ArrayBuffer(SNAPSHOT_BYTES), new ArrayBuffer(SNAPSHOT_BYTES));
+    const w = s.world;
+    this.env.post({
+      type: "ready",
+      simVersion: s.version,
+      width: w.width,
+      height: w.height,
+      chunksX: w.chunksX,
+      chunksY: w.chunksY,
+      heights: w.heights.slice(),
+      terrain: w.terrain.slice(),
+      flags: w.flags.slice(),
+      shared: this.sab !== undefined,
+    });
+    w.takeDirtyChunks();
+    this.relayRef =
+      this.mode === "local" ? new LoopbackRelay({ tickMs: TICK_MS, maxBacklogTicks: msg.host?.maxBacklogTicks }) : null;
+    this.relayRef?.start(this.env.now(), s.tick);
+    if (!this.running) this.relayRef?.pause();
+    this.schedule(0);
+  }
+
+  private setRunning(running: boolean): void {
+    if (running === this.running) return;
+    this.running = running;
+    const relay = this.relayRef;
+    if (relay) {
+      if (running) relay.resume(this.env.now());
+      else relay.pause();
+    }
+    if (running) this.schedule(0);
+  }
+
+  private setHidden(hidden: boolean): void {
+    if (hidden === this.hidden) return;
+    this.hidden = hidden;
+    const now = this.env.now();
+    this.heartbeat(now);
+    if (hidden) {
+      this.nextHeartbeatAt = now + this.heartbeatMs;
+      this.schedule(this.heartbeatMs);
+    }
+  }
+
+  private heartbeat(now: number): void {
+    const s = this.simRef;
+    this.relayRef?.touch(this.localPlayer, now, this.hidden);
+    this.env.post({ type: "heartbeat", tick: s ? s.tick : 0, away: this.hidden, behind: this.behind });
+  }
+
+  /** Arms the wake timer for `ms` from now unless an earlier wake is already armed. */
+  private schedule(ms: number): void {
+    const at = this.env.now() + Math.max(0, ms);
+    if (this.timer !== undefined && this.timerAt <= at) return;
+    if (this.timer !== undefined) this.env.cancel(this.timer);
+    this.timerAt = at;
+    this.timer = this.env.wake(() => this.pump(), Math.max(0, ms));
+  }
+
+  /** One worker wake: pull due loopback turns, simulate up to the budget, publish, re-arm. */
+  private pump(): void {
+    this.timer = undefined;
+    this.timerAt = Number.POSITIVE_INFINITY;
+    const s = this.simRef;
+    if (!s) return;
+    const now = this.env.now();
+    const relay = this.relayRef;
+    if (relay && this.running) for (const t of relay.advance(now)) this.turns.set(t.tick, t.commands);
+
+    let stepped = 0;
+    let stepMs = 0;
+    if (this.running) {
+      while (stepped < this.maxTicksPerWake) {
+        const cmds = this.turns.get(s.tick);
+        if (!cmds) break; // lockstep stall: waiting for the relay
+        this.turns.delete(s.tick);
+        const t0 = this.env.now();
+        s.step(cmds);
+        stepMs = this.env.now() - t0;
+        this.publishTick(s);
+        stepped++;
+      }
+    }
+    if (stepped > 0) this.publishFrame(s, stepMs);
+
+    if (this.hidden && now >= this.nextHeartbeatAt) {
+      this.heartbeat(now);
+      this.nextHeartbeatAt = now + this.heartbeatMs;
+    }
+
+    // Re-arm: immediately while a backlog remains (yield first), else at the next due turn.
+    let next = Number.POSITIVE_INFINITY;
+    if (this.running && this.turns.has(s.tick)) next = 0;
+    else if (relay && this.running) next = relay.nextTurnAt - this.env.now();
+    if (this.hidden) next = Math.min(next, this.nextHeartbeatAt - this.env.now());
+    if (next !== Number.POSITIVE_INFINITY) this.schedule(next);
+  }
+
+  /** Per-tick outputs: checkpoint hash and events (the network and UI need every one). */
+  private publishTick(s: Sim): void {
+    if (s.tick % HASH_INTERVAL_TICKS === 0) this.env.post({ type: "hash", tick: s.tick, hash: s.stateHash() });
+    if (s.events.length > 0) this.env.post({ type: "events", tick: s.tick, events: s.events });
+  }
+
+  /** Per-wake outputs: dirty terrain since the last wake and the newest render snapshot. */
+  private publishFrame(s: Sim, stepMs: number): void {
+    const dirty = s.world.takeDirtyChunks().sort((a, b) => a - b);
+    if (dirty.length > 0) {
+      const p = terrainPayload(s, dirty);
+      this.env.post({ type: "terrain", tick: s.tick, ...p }, [p.chunks.buffer, p.heights.buffer, p.terrain.buffer]);
+    }
+    const hash = s.tick % HASH_INTERVAL_TICKS === 0 ? s.stateHash() : 0;
+    const behind = this.behind;
+    if (this.sab) {
+      publishShared(s, this.sab, hash);
+      this.env.post({ type: "snapshot", tick: s.tick, stepMs, behind });
+      return;
+    }
+    const buffer = this.pool.pop();
+    if (!buffer) return; // main thread still holds both buffers; it keeps the latest one
+    writeSnapshot(s, new Int32Array(buffer), hash);
+    this.env.post({ type: "snapshot", tick: s.tick, buffer, stepMs, behind }, [buffer]);
+  }
 }
 
 function terrainPayload(s: Sim, chunks: number[]): TerrainPayload {
@@ -53,103 +284,27 @@ function terrainPayload(s: Sim, chunks: number[]): TerrainPayload {
   return { chunks: Int32Array.from(chunks), heights, terrain };
 }
 
-function publish(s: Sim, stepMs: number): void {
-  const hash = s.tick % HASH_INTERVAL_TICKS === 0 ? s.stateHash() : 0;
-  if (hash !== 0) post({ type: "hash", tick: s.tick, hash });
-  if (s.events.length > 0) post({ type: "events", tick: s.tick, events: s.events });
-  const dirty = s.world.takeDirtyChunks().sort((a, b) => a - b);
-  if (dirty.length > 0) {
-    const p = terrainPayload(s, dirty);
-    post({ type: "terrain", tick: s.tick, ...p }, [p.chunks.buffer, p.heights.buffer, p.terrain.buffer]);
-  }
-  if (sab) {
-    publishShared(s, sab, hash);
-    post({ type: "snapshot", tick: s.tick, stepMs });
-    return;
-  }
-  const buffer = pool.pop();
-  if (!buffer) return; // main thread still holds both buffers; it keeps the latest one
-  writeSnapshot(s, new Int32Array(buffer), hash);
-  post({ type: "snapshot", tick: s.tick, buffer, stepMs }, [buffer]);
-}
+// ------------------------------------------------------------------ worker bootstrap
 
-function stepOnce(s: Sim): boolean {
-  let cmds: Command[] | undefined;
-  if (mode === "lockstep") {
-    cmds = turns.get(s.tick);
-    if (!cmds) return false; // stall: waiting for the relay
-    turns.delete(s.tick);
-  }
-  const t0 = performance.now();
-  s.step(cmds);
-  publish(s, performance.now() - t0);
-  return true;
+// Minimal, module-scoped declarations of the worker globals we use. The sim project
+// deliberately has no DOM/WebWorker lib so the deterministic core can't touch them.
+interface WorkerScope {
+  postMessage(msg: FromWorker, transfer?: ArrayBuffer[]): void;
+  onmessage: ((ev: { data: ToWorker }) => void) | null;
 }
+declare const self: WorkerScope | undefined;
+declare const performance: { now(): number };
+declare function setTimeout(fn: () => void, ms: number): number;
+declare function clearTimeout(id: number | undefined): void;
 
-function loop(): void {
-  timer = undefined;
-  const s = sim;
-  if (!s || !running) return;
-  const now = performance.now();
-  // Catch up at most 5 ticks per wake (e.g. after a hidden-tab throttle).
-  let budget = 5;
-  while (now >= nextTickAt && budget-- > 0) {
-    if (!stepOnce(s)) break;
-    nextTickAt += TICK_MS;
-  }
-  if (now - nextTickAt > TICK_MS * 20) nextTickAt = now; // too far behind: resync clock
-  timer = setTimeout(loop, Math.max(0, nextTickAt - performance.now()));
+// Only bind when actually running as a worker (tests import `SimHost` in Node).
+if (typeof self !== "undefined" && self && typeof self.postMessage === "function") {
+  const scope = self;
+  const host = new SimHost({
+    now: () => performance.now(),
+    wake: (fn, ms) => setTimeout(fn, ms),
+    cancel: (h) => clearTimeout(h as number),
+    post: (msg, transfer = []) => scope.postMessage(msg, transfer),
+  });
+  scope.onmessage = (ev) => host.handle(ev.data);
 }
-
-function start(): void {
-  if (timer !== undefined) clearTimeout(timer);
-  nextTickAt = performance.now();
-  loop();
-}
-
-self.onmessage = (ev: { data: ToWorker }) => {
-  const msg = ev.data;
-  try {
-    switch (msg.type) {
-      case "init": {
-        sim = new Sim(msg.config);
-        mode = msg.mode;
-        inputDelay = msg.inputDelayTicks;
-        sab = msg.sab;
-        if (sab) initShared(sab);
-        else pool.push(new ArrayBuffer(SNAPSHOT_BYTES), new ArrayBuffer(SNAPSHOT_BYTES));
-        const w = sim.world;
-        post({
-          type: "ready",
-          simVersion: sim.version,
-          width: w.width,
-          height: w.height,
-          chunksX: w.chunksX,
-          chunksY: w.chunksY,
-          heights: w.heights.slice(),
-          terrain: w.terrain.slice(),
-          flags: w.flags.slice(),
-          shared: sab !== undefined,
-        });
-        w.takeDirtyChunks();
-        start();
-        return;
-      }
-      case "commands":
-        if (sim && mode === "local") sim.enqueue(sim.tick + inputDelay, msg.commands);
-        return;
-      case "turn":
-        turns.set(msg.tick, msg.commands);
-        return;
-      case "release":
-        if (msg.buffer.byteLength === SNAPSHOT_BYTES && pool.length < 2) pool.push(msg.buffer);
-        return;
-      case "setRunning":
-        running = msg.running;
-        if (running) start();
-        return;
-    }
-  } catch (err) {
-    post({ type: "error", message: err instanceof Error ? err.message : String(err) });
-  }
-};

@@ -1,12 +1,18 @@
 /**
  * Main-thread bridge to the sim worker. Never blocks: all input is posted, all
  * state arrives as snapshots (SAB when crossOriginIsolated, transferable buffers otherwise).
+ *
+ * Single-player runs through the worker's loopback relay (FL-023): `send` submits commands
+ * for `tick + inputDelayTicks`, exactly like a SUBMIT to the network relay. The tab's
+ * visibility is forwarded to the worker (FL-035): the sim keeps running while hidden,
+ * catches up on return, and the worker emits an "away" heartbeat from its own clock.
  */
 import type { Command } from "@faultline/protocol";
 import {
   CHUNK,
   CHUNK_CELLS,
   type FromWorker,
+  type HostOptions,
   initShared,
   readShared,
   SHARED_SNAPSHOT_BYTES,
@@ -16,7 +22,10 @@ import {
   SNAPSHOT_INTS,
   SNAPSHOT_STRIDE,
   type ToWorker,
+  type WorkerMode,
 } from "@faultline/sim";
+
+const DEFAULT_INPUT_DELAY_TICKS = 3;
 
 export interface WorldInfo {
   width: number;
@@ -25,6 +34,15 @@ export interface WorldInfo {
   chunksY: number;
   simVersion: number;
   shared: boolean;
+}
+
+export interface SimClientOptions {
+  /** Input delay in ticks (default 3 = 150 ms, ADR-0003). */
+  inputDelayTicks?: number;
+  /** "local" (loopback relay, default) or "lockstep" (turns from the network relay). */
+  mode?: WorkerMode;
+  /** Worker clock tuning (catch-up slice, heartbeat interval). */
+  host?: HostOptions;
 }
 
 export class SimClient {
@@ -42,21 +60,40 @@ export class SimClient {
   curTime = 0;
   lastStepMs = 0;
   hasSnapshot = false;
+  /** Turns received but not yet simulated; > 0 while catching up (e.g. after a hidden tab). */
+  behindTicks = 0;
+  inputDelayTicks: number;
 
   onTerrain: (chunks: number[]) => void = () => {};
   onEvents: (events: SimEvent[]) => void = () => {};
   onReady: (info: WorldInfo) => void = () => {};
+  /** Worker heartbeat: every `heartbeatMs` while hidden (`away`), once more on return. */
+  onHeartbeat: (beat: { tick: number; away: boolean; behind: number }) => void = () => {};
 
   private readonly sab: SharedArrayBuffer | undefined;
   private lastSeq = -1;
   private readonly scratch = new Int32Array(SNAPSHOT_INTS);
 
-  constructor(config: SimConfig, localPlayer: number) {
+  constructor(config: SimConfig, localPlayer: number, opts: SimClientOptions = {}) {
     this.worker = new Worker(new URL("./sim.worker.ts", import.meta.url), { type: "module", name: "faultline-sim" });
     this.sab = globalThis.crossOriginIsolated ? new SharedArrayBuffer(SHARED_SNAPSHOT_BYTES) : undefined;
     if (this.sab) initShared(this.sab);
+    this.inputDelayTicks = opts.inputDelayTicks ?? DEFAULT_INPUT_DELAY_TICKS;
     this.worker.onmessage = (ev: MessageEvent<FromWorker>) => this.handle(ev.data);
-    this.post({ type: "init", config, mode: "local", localPlayer, inputDelayTicks: 3, sab: this.sab });
+    this.post({
+      type: "init",
+      config,
+      mode: opts.mode ?? "local",
+      localPlayer,
+      inputDelayTicks: this.inputDelayTicks,
+      sab: this.sab,
+      host: opts.host,
+    });
+    if (typeof document !== "undefined") {
+      const sync = () => this.post({ type: "visibility", hidden: document.visibilityState === "hidden" });
+      document.addEventListener("visibilitychange", sync);
+      if (document.visibilityState === "hidden") sync();
+    }
   }
 
   get transport(): "SharedArrayBuffer" | "transfer" {
@@ -67,6 +104,18 @@ export class SimClient {
     this.post({ type: "commands", commands });
   }
 
+  /** Input delay for later submits (settings, or the relay's adaptive hint). */
+  setInputDelay(ticks: number): void {
+    this.inputDelayTicks = ticks;
+    this.post({ type: "inputDelay", ticks });
+  }
+
+  /** Lockstep mode: hand a relay TURN to the worker. */
+  turn(tick: number, commands: Command[]): void {
+    this.post({ type: "turn", tick, commands });
+  }
+
+  /** Explicit pause (menu). Hiding the tab does NOT pause: the sim keeps running (FL-035). */
   setRunning(running: boolean): void {
     this.post({ type: "setRunning", running });
   }
@@ -104,6 +153,7 @@ export class SimClient {
         return;
       case "snapshot": {
         this.lastStepMs = msg.stepMs;
+        this.behindTicks = msg.behind;
         const buffer = msg.buffer;
         if (buffer) {
           const src = new Int32Array(buffer);
@@ -140,6 +190,12 @@ export class SimClient {
         this.onEvents(msg.events);
         return;
       case "hash":
+        return;
+      case "heartbeat":
+        this.onHeartbeat({ tick: msg.tick, away: msg.away, behind: msg.behind });
+        return;
+      case "rejected":
+        console.warn("[sim] input rejected by relay:", msg.reason, `(${msg.commands} commands)`);
         return;
       case "error":
         console.error("[sim worker]", msg.message);
