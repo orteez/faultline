@@ -1,0 +1,164 @@
+/**
+ * Terrain chunk meshes (FL-026, ADR-0007): one mesh per 16×16 chunk, remeshed only when
+ * dirty, with strata colouring by height level and a fading fresh-dirt tint.
+ *
+ * - `onTerrain` diffs the worker's touched chunks against what we meshed (`DirtyChunks`) and
+ *   queues only chunks whose geometry changes; changed cells start a fresh-dirt fade.
+ * - `update` remeshes queued chunks within a per-frame budget (≤ 4 chunks, ≤ 2 ms after the
+ *   first) and re-uploads the 1-byte-per-cell fresh-dirt texture while anything is fading.
+ * - The material mixes vertex colour toward the biome's `dugEarth` by the sampled freshness,
+ *   so the fade costs no remeshing.
+ */
+
+import { attribute, color, mix, normalWorld, positionWorld, texture, vec2 } from "three/tsl";
+import {
+  BufferAttribute,
+  BufferGeometry,
+  DataTexture,
+  Mesh,
+  MeshToonNodeMaterial,
+  NearestFilter,
+  type Object3D,
+  RedFormat,
+  UnsignedByteType,
+} from "three/webgpu";
+import {
+  buildChunkGeometry,
+  CELL_SIZE,
+  defaultTerrainPalette,
+  type TerrainPalette,
+  type TerrainView,
+} from "../terrain-mesh.ts";
+import { DirtyChunks } from "./dirty-chunks.ts";
+import { FreshDirtField } from "./fresh-dirt.ts";
+
+/** Peak mix toward fresh earth for a just-edited cell. */
+const FRESH_TINT_STRENGTH = 0.7;
+
+export interface TerrainRendererOptions {
+  chunk: number;
+  chunksX: number;
+  chunksY: number;
+  palette?: TerrainPalette;
+  /** Max chunks remeshed per frame (ADR-0007: ≤ 4 uploads per frame). */
+  maxChunksPerFrame?: number;
+  /** Stop remeshing for this frame once this much main-thread time is spent (ms). */
+  frameBudgetMs?: number;
+}
+
+export interface RemeshStats {
+  /** Chunks rebuilt by the most recent `update` that rebuilt anything. */
+  chunks: number;
+  /** Main-thread ms spent by that update (mesh build + geometry swap). */
+  ms: number;
+  /** Worst `ms` seen so far. */
+  maxMs: number;
+  /** Total chunks rebuilt since start (excluding the initial build). */
+  total: number;
+}
+
+export class TerrainRenderer {
+  readonly meshes: Mesh[] = [];
+  readonly dirty: DirtyChunks;
+  readonly fresh: FreshDirtField;
+  readonly stats: RemeshStats = { chunks: 0, ms: 0, maxMs: 0, total: 0 };
+  private readonly material: MeshToonNodeMaterial;
+  private readonly freshTex: DataTexture;
+  private readonly palette: TerrainPalette;
+  private readonly maxChunksPerFrame: number;
+  private readonly frameBudgetMs: number;
+
+  private readonly parent: Object3D;
+  private readonly view: TerrainView;
+  private readonly opts: TerrainRendererOptions;
+
+  constructor(parent: Object3D, view: TerrainView, opts: TerrainRendererOptions) {
+    this.parent = parent;
+    this.view = view;
+    this.opts = opts;
+    this.palette = opts.palette ?? defaultTerrainPalette();
+    this.maxChunksPerFrame = opts.maxChunksPerFrame ?? 4;
+    this.frameBudgetMs = opts.frameBudgetMs ?? 2;
+    this.dirty = new DirtyChunks(
+      { width: view.width, height: view.height, chunk: opts.chunk, chunksX: opts.chunksX, chunksY: opts.chunksY },
+      view.heights,
+      view.terrain,
+    );
+    this.fresh = new FreshDirtField(view.width, view.height);
+
+    this.freshTex = new DataTexture(this.fresh.data, view.width, view.height, RedFormat, UnsignedByteType);
+    this.freshTex.magFilter = NearestFilter;
+    this.freshTex.minFilter = NearestFilter;
+    this.freshTex.generateMipmaps = false;
+    this.freshTex.needsUpdate = true;
+
+    // Sample the cell that owns the fragment: nudge walls (which lie on cell borders) back
+    // into the higher cell they belong to.
+    const cellPos = positionWorld.xz.sub(normalWorld.xz.mul(0.05));
+    const uv = cellPos.div(vec2(view.width * CELL_SIZE, view.height * CELL_SIZE));
+    const freshAmount = texture(this.freshTex, uv).r.mul(FRESH_TINT_STRENGTH);
+    const dug = this.palette.dugEarth;
+    this.material = new MeshToonNodeMaterial();
+    this.material.colorNode = mix(attribute("color", "vec3"), color(dug[0], dug[1], dug[2]), freshAmount);
+
+    for (let ch = 0; ch < opts.chunksX * opts.chunksY; ch++) this.buildChunk(ch);
+  }
+
+  /** Worker reported touched chunks (heights/terrain arrays already updated in place). */
+  onTerrain(chunks: Iterable<number>, nowMs: number): void {
+    const changed = this.dirty.ingest(chunks, this.view.heights, this.view.terrain);
+    if (changed.length > 0) this.fresh.mark(changed, nowMs);
+  }
+
+  /** Per-frame: remesh within budget and advance the fresh-dirt fade. */
+  update(nowMs: number): void {
+    if (this.dirty.pending > 0) {
+      const t0 = performance.now();
+      let built = 0;
+      while (built < this.maxChunksPerFrame) {
+        if (built > 0 && performance.now() - t0 >= this.frameBudgetMs) break;
+        const ch = this.dirty.next();
+        if (ch < 0) break;
+        this.buildChunk(ch);
+        built++;
+      }
+      const ms = performance.now() - t0;
+      this.stats.chunks = built;
+      this.stats.ms = ms;
+      this.stats.maxMs = Math.max(this.stats.maxMs, ms);
+      this.stats.total += built;
+    }
+    if (this.fresh.update(nowMs)) this.freshTex.needsUpdate = true;
+  }
+
+  private buildChunk(ch: number): void {
+    const { chunksX, chunk } = this.opts;
+    const g = buildChunkGeometry(this.view, ch % chunksX, Math.floor(ch / chunksX), chunk, this.palette);
+    const geo = new BufferGeometry();
+    geo.setAttribute("position", new BufferAttribute(g.positions, 3));
+    geo.setAttribute("normal", new BufferAttribute(g.normals, 3));
+    geo.setAttribute("color", new BufferAttribute(g.colors, 3));
+    geo.setIndex(new BufferAttribute(g.indices, 1));
+    geo.computeBoundingSphere();
+    const old = this.meshes[ch];
+    if (old) {
+      old.geometry.dispose();
+      old.geometry = geo;
+    } else {
+      const mesh = new Mesh(geo, this.material);
+      mesh.userData.chunk = ch;
+      mesh.name = `terrain:${ch}`;
+      this.meshes[ch] = mesh;
+      this.parent.add(mesh);
+    }
+  }
+
+  dispose(): void {
+    for (const m of this.meshes) {
+      m.removeFromParent();
+      m.geometry.dispose();
+    }
+    this.material.dispose();
+    this.freshTex.dispose();
+  }
+}
