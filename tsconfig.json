@@ -33,6 +33,12 @@
     },
     {
       "path": "apps/client"
+    },
+    {
+      "path": "apps/editor"
+    },
+    {
+      "path": "apps/editor/test"
     }
   ]
 }
