@@ -63,14 +63,14 @@ export function currentTriple() {
 // ------------------------------------------------------------------ check
 
 /**
- * Files whose code decides simulation results. `snapshot.ts` (render layout) and the worker host are excluded.
+ * Files whose code decides simulation results. `snapshot.ts` (render layout) and the worker host (incl. the loopback relay) are excluded.
  * Content DATA is not listed: it is versioned by CONTENT_VERSION (a hash, ADR-0012/0013), which replays and
  * goldens record alongside SIM_VERSION, so a balance tweak needs no SIM_VERSION bump.
  */
 export function isSimSource(f: string): boolean {
   if (/^packages\/fixed\/src\/.+\.ts$/.test(f)) return true;
   if (/^packages\/sim\/src\/.+\.ts$/.test(f))
-    return !/^packages\/sim\/src\/(worker|worker-protocol|snapshot)\.ts$/.test(f);
+    return !/^packages\/sim\/src\/(worker|worker-protocol|loopback|snapshot)\.ts$/.test(f);
   return false;
 }
 

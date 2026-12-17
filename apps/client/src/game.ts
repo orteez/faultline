@@ -229,10 +229,6 @@ export async function startGame(
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight, false);
   });
-  document.addEventListener("visibilitychange", () => {
-    // Single-player: pause the sim with the tab. (Lockstep keeps running; ADR 0004.)
-    sim.setRunning(document.visibilityState === "visible");
-  });
 
   // ---------------------------------------------------------------- frame loop
   let last = performance.now();

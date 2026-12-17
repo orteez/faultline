@@ -26,6 +26,7 @@ describe("file classification", () => {
     expect(isSimSource("packages/fixed/src/lut.generated.ts")).toBe(true);
     expect(isSimSource("packages/sim/src/worker.ts")).toBe(false);
     expect(isSimSource("packages/sim/src/snapshot.ts")).toBe(false);
+    expect(isSimSource("packages/sim/src/loopback.ts")).toBe(false);
     expect(isSimSource("packages/sim/test/sim.test.ts")).toBe(false);
     expect(isSimSource("packages/content/src/units.ts")).toBe(false);
   });
