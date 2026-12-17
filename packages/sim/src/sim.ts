@@ -7,7 +7,8 @@
  *   3. structures  — expiry, construction, extractor income + depletion, production queues
  *   4. economy     — base income per surviving player, ascending player order
  *   5. combat      — spatial hash rebuild, target acquisition, firing, deaths
- *   6. movement    — straight-line + obstacle sliding, Dozer jobs, ascending id order
+ *   6. movement    — pathing update (graph patch, queued re-routes, field builds within quota), then
+ *                    flow-field steering + obstacle sliding, Dozer jobs, ascending id order
  *   7. objectives  — CE / LP, tier upgrades, control points, elimination, win / tick cap
  *   8. tick++
  *
@@ -36,6 +37,7 @@ import { fnv1aInt, fnv1aView } from "./hash.ts";
 import { cellsInSquare, inBounds } from "./heightfield.ts";
 import { generateTerrain, type MapLayout, proceduralLayout } from "./mapgen.ts";
 import { loadMapIntoWorld, type SimMap } from "./mapload.ts";
+import { Pathing } from "./pathing/pathing.ts";
 import { PlayerTable } from "./players.ts";
 import { SpatialGrid } from "./spatial.ts";
 import { MatchStats } from "./stats.ts";
@@ -157,6 +159,8 @@ export class Sim {
   readonly players: PlayerTable;
   readonly stats: MatchStats;
   readonly grid: SpatialGrid;
+  /** Hierarchical pathfinding: portal graphs, destinations, flow-field cache (ADR-0009). */
+  readonly pathing: Pathing;
   readonly modeCap: number;
   /** Hub id → occupant per slot (SLOTS_PER_HUB per hub), NO_ENTITY when free. */
   readonly sockets: Uint16Array;
@@ -234,6 +238,8 @@ export class Sim {
       generateTerrain(this.world, this.rngs.map);
       layout = proceduralLayout(this.world, content.tuning.nodesPerPad);
     }
+
+    this.pathing = new Pathing(this.world, content.waterSlowPct, content.mudSlowPct);
 
     const np = layout.pads.length;
     this.padX = Int16Array.from(layout.pads.map((p) => p.x));
@@ -389,6 +395,7 @@ export class Sim {
       h = fnv1aInt(r.tick, h);
       h = fnv1aView(r.cells, h);
     }
+    h = this.pathing.hashInto(h, e.highWater);
     h = fnv1aInt(this.outcome ? this.outcome.winnerTeam + 1 : 0, h);
     for (const r of [this.rng, this.rngs.map, this.rngs.disasters, this.rngs.combat])
       for (const s of r.getState()) h = fnv1aInt(s, h);

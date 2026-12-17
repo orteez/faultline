@@ -5,6 +5,7 @@ export * from "./hash.ts";
 export * from "./heightfield.ts";
 export * from "./mapgen.ts";
 export * from "./mapload.ts";
+export * from "./pathing/index.ts";
 export * from "./players.ts";
 export * from "./regions.ts";
 export * from "./shapes.ts";
