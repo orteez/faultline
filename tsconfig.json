@@ -26,6 +26,12 @@
       "path": "packages/sim/test"
     },
     {
+      "path": "packages/map"
+    },
+    {
+      "path": "packages/map/test"
+    },
+    {
       "path": "apps/client"
     }
   ]
