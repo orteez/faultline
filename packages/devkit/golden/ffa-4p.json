@@ -1,0 +1,316 @@
+{
+  "format": "faultline-golden@1",
+  "name": "ffa-4p",
+  "description": "Four players on a 192×192 map: moves toward neighbours plus terraform edits (multi-player ordering).",
+  "versions": {
+    "sim": 2,
+    "protocol": 1,
+    "content": 2229505867
+  },
+  "seed": 3003,
+  "mode": "ffa4",
+  "config": {
+    "width": 192,
+    "height": 192,
+    "players": 4
+  },
+  "ticks": 600,
+  "hashInterval": 50,
+  "commands": [
+    {
+      "tick": 3,
+      "commands": [
+        { "kind": 1, "player": 0, "flags": 0, "units": [1, 2], "x": 22085632, "y": 12648448 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 36, "cy": 108, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 12,
+      "commands": [
+        { "kind": 1, "player": 1, "flags": 0, "units": [8, 9, 10], "x": 12648448, "y": 3211264 },
+        { "kind": 5, "player": 1, "unit": 65535, "cx": 181, "cy": 107, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 21,
+      "commands": [
+        { "kind": 1, "player": 2, "flags": 0, "units": [15, 16, 17, 18], "x": 12648448, "y": 22085632 },
+        { "kind": 5, "player": 2, "unit": 65535, "cx": 110, "cy": 34, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 30,
+      "commands": [
+        { "kind": 1, "player": 3, "flags": 0, "units": [22, 23, 24, 25, 26], "x": 3211264, "y": 12648448 },
+        { "kind": 5, "player": 3, "unit": 65535, "cx": 111, "cy": 177, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 39,
+      "commands": [
+        { "kind": 1, "player": 0, "flags": 0, "units": [1, 2], "x": 22085632, "y": 12648448 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 40, "cy": 104, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 48,
+      "commands": [
+        { "kind": 1, "player": 1, "flags": 0, "units": [8, 9, 10], "x": 12648448, "y": 3211264 },
+        { "kind": 5, "player": 1, "unit": 65535, "cx": 180, "cy": 103, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 57,
+      "commands": [
+        { "kind": 1, "player": 2, "flags": 0, "units": [15, 16, 17, 18], "x": 12648448, "y": 22085632 },
+        { "kind": 5, "player": 2, "unit": 65535, "cx": 109, "cy": 30, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 66,
+      "commands": [
+        { "kind": 1, "player": 3, "flags": 0, "units": [22, 23, 24, 25, 26], "x": 3211264, "y": 12648448 },
+        { "kind": 5, "player": 3, "unit": 65535, "cx": 110, "cy": 173, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 75,
+      "commands": [
+        { "kind": 1, "player": 0, "flags": 0, "units": [1, 2], "x": 22085632, "y": 12648448 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 39, "cy": 100, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 84,
+      "commands": [
+        { "kind": 1, "player": 1, "flags": 0, "units": [8, 9, 10], "x": 12648448, "y": 3211264 },
+        { "kind": 5, "player": 1, "unit": 65535, "cx": 184, "cy": 108, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 93,
+      "commands": [
+        { "kind": 1, "player": 2, "flags": 0, "units": [15, 16, 17, 18], "x": 12648448, "y": 22085632 },
+        { "kind": 5, "player": 2, "unit": 65535, "cx": 108, "cy": 35, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 102,
+      "commands": [
+        { "kind": 1, "player": 3, "flags": 0, "units": [22, 23, 24, 25, 26], "x": 3211264, "y": 12648448 },
+        { "kind": 5, "player": 3, "unit": 65535, "cx": 109, "cy": 178, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 111,
+      "commands": [
+        { "kind": 1, "player": 0, "flags": 0, "units": [1, 2], "x": 22085632, "y": 12648448 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 38, "cy": 105, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 120,
+      "commands": [
+        { "kind": 1, "player": 1, "flags": 0, "units": [8, 9, 10], "x": 12648448, "y": 3211264 },
+        { "kind": 5, "player": 1, "unit": 65535, "cx": 183, "cy": 104, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 129,
+      "commands": [
+        { "kind": 1, "player": 2, "flags": 0, "units": [15, 16, 17, 18], "x": 12648448, "y": 22085632 },
+        { "kind": 5, "player": 2, "unit": 65535, "cx": 112, "cy": 31, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 138,
+      "commands": [
+        { "kind": 1, "player": 3, "flags": 0, "units": [22, 23, 24, 25, 26], "x": 3211264, "y": 12648448 },
+        { "kind": 5, "player": 3, "unit": 65535, "cx": 108, "cy": 174, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 147,
+      "commands": [
+        { "kind": 1, "player": 0, "flags": 0, "units": [1, 2], "x": 22085632, "y": 12648448 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 37, "cy": 101, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 156,
+      "commands": [
+        { "kind": 1, "player": 1, "flags": 0, "units": [8, 9, 10], "x": 12648448, "y": 3211264 },
+        { "kind": 5, "player": 1, "unit": 65535, "cx": 182, "cy": 100, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 165,
+      "commands": [
+        { "kind": 1, "player": 2, "flags": 0, "units": [15, 16, 17, 18], "x": 12648448, "y": 22085632 },
+        { "kind": 5, "player": 2, "unit": 65535, "cx": 111, "cy": 36, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 174,
+      "commands": [
+        { "kind": 1, "player": 3, "flags": 0, "units": [22, 23, 24, 25, 26], "x": 3211264, "y": 12648448 },
+        { "kind": 5, "player": 3, "unit": 65535, "cx": 112, "cy": 179, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 183,
+      "commands": [
+        { "kind": 1, "player": 0, "flags": 0, "units": [1, 2], "x": 22085632, "y": 12648448 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 36, "cy": 106, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 192,
+      "commands": [
+        { "kind": 1, "player": 1, "flags": 0, "units": [8, 9, 10], "x": 12648448, "y": 3211264 },
+        { "kind": 5, "player": 1, "unit": 65535, "cx": 181, "cy": 105, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 201,
+      "commands": [
+        { "kind": 1, "player": 2, "flags": 0, "units": [15, 16, 17, 18], "x": 12648448, "y": 22085632 },
+        { "kind": 5, "player": 2, "unit": 65535, "cx": 110, "cy": 32, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 210,
+      "commands": [
+        { "kind": 1, "player": 3, "flags": 0, "units": [22, 23, 24, 25, 26], "x": 3211264, "y": 12648448 },
+        { "kind": 5, "player": 3, "unit": 65535, "cx": 111, "cy": 175, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 219,
+      "commands": [
+        { "kind": 1, "player": 0, "flags": 0, "units": [1, 2], "x": 22085632, "y": 12648448 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 40, "cy": 102, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 228,
+      "commands": [
+        { "kind": 1, "player": 1, "flags": 0, "units": [8, 9, 10], "x": 12648448, "y": 3211264 },
+        { "kind": 5, "player": 1, "unit": 65535, "cx": 180, "cy": 101, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 237,
+      "commands": [
+        { "kind": 1, "player": 2, "flags": 0, "units": [15, 16, 17, 18], "x": 12648448, "y": 22085632 },
+        { "kind": 5, "player": 2, "unit": 65535, "cx": 109, "cy": 28, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 246,
+      "commands": [
+        { "kind": 1, "player": 3, "flags": 0, "units": [22, 23, 24, 25, 26], "x": 3211264, "y": 12648448 },
+        { "kind": 5, "player": 3, "unit": 65535, "cx": 110, "cy": 180, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 255,
+      "commands": [
+        { "kind": 1, "player": 0, "flags": 0, "units": [1, 2], "x": 22085632, "y": 12648448 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 39, "cy": 107, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 264,
+      "commands": [
+        { "kind": 1, "player": 1, "flags": 0, "units": [8, 9, 10], "x": 12648448, "y": 3211264 },
+        { "kind": 5, "player": 1, "unit": 65535, "cx": 184, "cy": 106, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 273,
+      "commands": [
+        { "kind": 1, "player": 2, "flags": 0, "units": [15, 16, 17, 18], "x": 12648448, "y": 22085632 },
+        { "kind": 5, "player": 2, "unit": 65535, "cx": 108, "cy": 33, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 282,
+      "commands": [
+        { "kind": 1, "player": 3, "flags": 0, "units": [22, 23, 24, 25, 26], "x": 3211264, "y": 12648448 },
+        { "kind": 5, "player": 3, "unit": 65535, "cx": 109, "cy": 176, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 291,
+      "commands": [
+        { "kind": 1, "player": 0, "flags": 0, "units": [1, 2], "x": 22085632, "y": 12648448 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 38, "cy": 103, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 300,
+      "commands": [
+        { "kind": 1, "player": 1, "flags": 0, "units": [8, 9, 10], "x": 12648448, "y": 3211264 },
+        { "kind": 5, "player": 1, "unit": 65535, "cx": 183, "cy": 102, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 309,
+      "commands": [
+        { "kind": 1, "player": 2, "flags": 0, "units": [15, 16, 17, 18], "x": 12648448, "y": 22085632 },
+        { "kind": 5, "player": 2, "unit": 65535, "cx": 112, "cy": 29, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 318,
+      "commands": [
+        { "kind": 1, "player": 3, "flags": 0, "units": [22, 23, 24, 25, 26], "x": 3211264, "y": 12648448 },
+        { "kind": 5, "player": 3, "unit": 65535, "cx": 108, "cy": 172, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 327,
+      "commands": [
+        { "kind": 1, "player": 0, "flags": 0, "units": [1, 2], "x": 22085632, "y": 12648448 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 37, "cy": 108, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 336,
+      "commands": [
+        { "kind": 1, "player": 1, "flags": 0, "units": [8, 9, 10], "x": 12648448, "y": 3211264 },
+        { "kind": 5, "player": 1, "unit": 65535, "cx": 182, "cy": 107, "radius": 2, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 345,
+      "commands": [
+        { "kind": 1, "player": 2, "flags": 0, "units": [15, 16, 17, 18], "x": 12648448, "y": 22085632 },
+        { "kind": 5, "player": 2, "unit": 65535, "cx": 111, "cy": 34, "radius": 2, "delta": -1 }
+      ]
+    },
+    {
+      "tick": 354,
+      "commands": [
+        { "kind": 1, "player": 3, "flags": 0, "units": [22, 23, 24, 25, 26], "x": 3211264, "y": 12648448 },
+        { "kind": 5, "player": 3, "unit": 65535, "cx": 112, "cy": 177, "radius": 2, "delta": 1 }
+      ]
+    }
+  ],
+  "checkpoints": [
+    { "tick": 0, "hash": 463087872 },
+    { "tick": 50, "hash": 2350366154 },
+    { "tick": 100, "hash": 3493283778 },
+    { "tick": 150, "hash": 912552888 },
+    { "tick": 200, "hash": 1688970892 },
+    { "tick": 250, "hash": 4181412738 },
+    { "tick": 300, "hash": 1416064178 },
+    { "tick": 350, "hash": 2513974895 },
+    { "tick": 400, "hash": 1586881630 },
+    { "tick": 450, "hash": 293645382 },
+    { "tick": 500, "hash": 3190580950 },
+    { "tick": 550, "hash": 3502109148 },
+    { "tick": 600, "hash": 3848772232 }
+  ]
+}

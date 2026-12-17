@@ -1,0 +1,23 @@
+{
+  "name": "@faultline/editor",
+  "version": "0.1.0-alpha.0",
+  "private": true,
+  "description": "Faultline Map Builder: browser level editor for FMAP maps (Vite + three.js).",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc -b test"
+  },
+  "dependencies": {
+    "@faultline/map": "workspace:*",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  }
+}

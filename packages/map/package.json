@@ -1,0 +1,29 @@
+{
+  "name": "@faultline/map",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Faultline map format (FMAP v1): codec, validator, fairness, symmetry, brushes, seeded generator and map CLI.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "bin": {
+    "faultline-map": "./src/cli.ts"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "test": "vitest run --root . --dir test",
+    "map": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/cli.ts",
+    "maps:build": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/cli.ts build-starters --out ../../maps"
+  },
+  "dependencies": {
+    "@faultline/fixed": "workspace:*"
+  },
+  "devDependencies": {
+    "@faultline/sim": "workspace:*"
+  }
+}

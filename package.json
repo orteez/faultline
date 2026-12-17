@@ -17,7 +17,11 @@
     "dev": "pnpm --filter @faultline/client dev",
     "gen:lut": "pnpm --filter @faultline/fixed gen:lut",
     "changeset": "changeset",
-    "version-packages": "changeset version"
+    "version-packages": "changeset version",
+    "assets:budget": "node packages/asset-tools/bin/fl-assets.mjs budget",
+    "maps:validate": "pnpm --filter @faultline/map maps:build && git diff --exit-code maps",
+    "fl": "node packages/devkit/bin/fl.mjs",
+    "sim": "node packages/arena/bin/fl-sim.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",

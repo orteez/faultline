@@ -25,6 +25,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # fl versions check diffs against the base branch
       - uses: pnpm/action-setup@v4 # version comes from package.json "packageManager"
       - uses: actions/setup-node@v4
         with:
@@ -35,6 +37,17 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - name: Version bumps match changes (ADR-0013)
+        if: github.event_name == 'pull_request'
+        run: pnpm fl versions check --base origin/${{ github.base_ref }}
+      - name: Golden replays (determinism)
+        run: pnpm fl golden check
+      - name: Asset budgets (ADR-0015/0016)
+        run: pnpm assets:budget
+      - name: Asset manifest up to date
+        run: node packages/asset-tools/bin/fl-assets.mjs manifest --check
+      - name: Starter maps regenerate byte-identically
+        run: pnpm maps:validate
       - name: Upload client dist
         uses: actions/upload-artifact@v4
         with:
@@ -89,6 +102,29 @@ jobs:
       - run: go vet ./...
       - run: go test -race -count=1 ./...
       - run: go build ./cmd/...
+
+  arena-smoke:
+    name: arena smoke (headless matches, slot fairness)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: 20-seed batch; fail on errors or slot bias outside 35-65% (ADR-0019)
+        shell: bash
+        run: |
+          pnpm -s fl sim batch --seeds 20 --json > batch.json
+          node -e '
+            const a = JSON.parse(require("fs").readFileSync("batch.json","utf8")).aggregate;
+            const p = a.bySlot.slot0.p;
+            console.log(`matches=${a.matches} slot0 winrate=${p} medianSec=${a.durationSec.median}`);
+            if (a.matches === 0 || p < 0.35 || p > 0.65) process.exit(1);
+          '
 
   determinism:
     name: determinism (sim golden replays)

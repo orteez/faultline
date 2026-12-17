@@ -1,0 +1,29 @@
+{
+  "name": "@faultline/asset-tools",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Faultline asset pipeline CLI (fl-assets): optimize, budget, manifest, atlas, placeholders.",
+  "type": "module",
+  "bin": {
+    "fl-assets": "./bin/fl-assets.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "fl-assets": "node --experimental-strip-types src/cli.ts",
+    "budget": "node --experimental-strip-types src/cli.ts budget",
+    "placeholders": "node --experimental-strip-types src/cli.ts placeholders"
+  },
+  "dependencies": {
+    "@faultline/art-tokens": "workspace:*",
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "meshoptimizer": "^1.3.0"
+  }
+}

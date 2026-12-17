@@ -25,6 +25,7 @@ are defined in [ADR-0001](0001-record-architecture-decisions.md). New ADRs start
 | [0016](0016-asset-pipeline-progressive-loading.md) | Asset pipeline and progressive loading | Accepted | 2026-12-16 |
 | [0017](0017-anti-cheat-ranked-integrity.md) | Anti-cheat and ranked integrity | Accepted | 2026-12-16 |
 | [0018](0018-telemetry-privacy-balance.md) | Telemetry, privacy and balance data | Accepted | 2026-12-16 |
+| [0019](0019-headless-arena-simulation.md) | Headless arena simulation for fast gameplay iteration | Accepted | 2026-12-17 |
 
 ## Reading order
 

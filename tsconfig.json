@@ -26,7 +26,43 @@
       "path": "packages/sim/test"
     },
     {
+      "path": "packages/map"
+    },
+    {
+      "path": "packages/map/test"
+    },
+    {
+      "path": "packages/art-tokens"
+    },
+    {
+      "path": "packages/art-tokens/test"
+    },
+    {
+      "path": "packages/asset-tools"
+    },
+    {
+      "path": "packages/asset-tools/test"
+    },
+    {
+      "path": "packages/devkit"
+    },
+    {
+      "path": "packages/devkit/test"
+    },
+    {
+      "path": "packages/arena"
+    },
+    {
+      "path": "packages/arena/test"
+    },
+    {
       "path": "apps/client"
+    },
+    {
+      "path": "apps/editor"
+    },
+    {
+      "path": "apps/editor/test"
     }
   ]
 }

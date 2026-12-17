@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@faultline/fixed": "workspace:*",
+    "@faultline/map": "workspace:*",
     "@faultline/protocol": "workspace:*",
     "@faultline/sim": "workspace:*",
     "three": "^0.187.0"

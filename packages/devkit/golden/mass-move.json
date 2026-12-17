@@ -1,0 +1,94 @@
+{
+  "format": "faultline-golden@1",
+  "name": "mass-move",
+  "description": "All units cross the map repeatedly with stop orders interleaved (movement + arrival).",
+  "versions": {
+    "sim": 2,
+    "protocol": 1,
+    "content": 2229505867
+  },
+  "seed": 2002,
+  "mode": "1v1",
+  "config": {
+    "width": 128,
+    "height": 128,
+    "players": 2
+  },
+  "ticks": 500,
+  "hashInterval": 50,
+  "commands": [
+    {
+      "tick": 1,
+      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 14221312, "y": 8454144 }]
+    },
+    { "tick": 21, "commands": [{ "kind": 7, "player": 1, "units": [8, 9, 10] }] },
+    {
+      "tick": 41,
+      "commands": [{ "kind": 1, "player": 1, "flags": 0, "units": [8, 9, 10, 11, 12, 13], "x": 2752512, "y": 8519680 }]
+    },
+    { "tick": 61, "commands": [{ "kind": 7, "player": 0, "units": [1, 2, 3] }] },
+    {
+      "tick": 81,
+      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 15400960, "y": 8585216 }]
+    },
+    { "tick": 101, "commands": [{ "kind": 7, "player": 1, "units": [8, 9, 10] }] },
+    {
+      "tick": 121,
+      "commands": [{ "kind": 1, "player": 1, "flags": 0, "units": [8, 9, 10, 11, 12, 13], "x": 1441792, "y": 8650752 }]
+    },
+    { "tick": 141, "commands": [{ "kind": 7, "player": 0, "units": [1, 2, 3] }] },
+    {
+      "tick": 161,
+      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 15532032, "y": 8716288 }]
+    },
+    { "tick": 181, "commands": [{ "kind": 7, "player": 1, "units": [8, 9, 10] }] },
+    {
+      "tick": 201,
+      "commands": [{ "kind": 1, "player": 1, "flags": 0, "units": [8, 9, 10, 11, 12, 13], "x": 3014656, "y": 8781824 }]
+    },
+    { "tick": 221, "commands": [{ "kind": 7, "player": 0, "units": [1, 2, 3] }] },
+    {
+      "tick": 241,
+      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 13828096, "y": 8847360 }]
+    },
+    { "tick": 261, "commands": [{ "kind": 7, "player": 1, "units": [8, 9, 10] }] },
+    {
+      "tick": 281,
+      "commands": [{ "kind": 1, "player": 1, "flags": 0, "units": [8, 9, 10, 11, 12, 13], "x": 3145728, "y": 8912896 }]
+    },
+    { "tick": 301, "commands": [{ "kind": 7, "player": 0, "units": [1, 2, 3] }] },
+    {
+      "tick": 321,
+      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 15794176, "y": 8978432 }]
+    },
+    { "tick": 341, "commands": [{ "kind": 7, "player": 1, "units": [8, 9, 10] }] },
+    {
+      "tick": 361,
+      "commands": [{ "kind": 1, "player": 1, "flags": 0, "units": [8, 9, 10, 11, 12, 13], "x": 1048576, "y": 9043968 }]
+    },
+    { "tick": 381, "commands": [{ "kind": 7, "player": 0, "units": [1, 2, 3] }] },
+    {
+      "tick": 401,
+      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 15925248, "y": 9109504 }]
+    },
+    { "tick": 421, "commands": [{ "kind": 7, "player": 1, "units": [8, 9, 10] }] },
+    {
+      "tick": 441,
+      "commands": [{ "kind": 1, "player": 1, "flags": 0, "units": [8, 9, 10, 11, 12, 13], "x": 3407872, "y": 9175040 }]
+    },
+    { "tick": 461, "commands": [{ "kind": 7, "player": 0, "units": [1, 2, 3] }] }
+  ],
+  "checkpoints": [
+    { "tick": 0, "hash": 100936358 },
+    { "tick": 50, "hash": 449418367 },
+    { "tick": 100, "hash": 706788012 },
+    { "tick": 150, "hash": 3072162081 },
+    { "tick": 200, "hash": 3751971173 },
+    { "tick": 250, "hash": 3723158462 },
+    { "tick": 300, "hash": 3243182229 },
+    { "tick": 350, "hash": 2489421659 },
+    { "tick": 400, "hash": 592321413 },
+    { "tick": 450, "hash": 3194578615 },
+    { "tick": 500, "hash": 3415967129 }
+  ]
+}

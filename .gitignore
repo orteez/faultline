@@ -13,3 +13,5 @@ server/bin/
 dist-test/
 dist-types/
 .swarm/
+dist-types/
+dist-test/
