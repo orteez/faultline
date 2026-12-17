@@ -1,0 +1,19 @@
+{
+  "name": "Faultline",
+  "image": "mcr.microsoft.com/devcontainers/typescript-node:22",
+  "features": {
+    "ghcr.io/devcontainers/features/go:1": { "version": "1.24" }
+  },
+  "postCreateCommand": "corepack enable && corepack prepare --activate && pnpm install && (cd server && go mod download)",
+  "forwardPorts": [5173, 5174, 8080],
+  "portsAttributes": {
+    "5173": { "label": "client" },
+    "5174": { "label": "map editor" },
+    "8080": { "label": "relay" }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": ["biomejs.biome", "vitest.explorer", "golang.go"]
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "../dist-test",
+    "tsBuildInfoFile": "../dist-test/tsconfig.tsbuildinfo",
+    "types": ["node"],
+    "noEmit": false
+  },
+  "include": ["."],
+  "references": [
+    {
+      "path": ".."
+    },
+    {
+      "path": "../../fixed"
+    },
+    {
+      "path": "../../protocol"
+    },
+    {
+      "path": "../../content"
+    },
+    {
+      "path": "../../sim"
+    }
+  ]
+}

@@ -25,6 +25,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # fl versions check diffs against the base branch
       - uses: pnpm/action-setup@v4 # version comes from package.json "packageManager"
       - uses: actions/setup-node@v4
         with:
@@ -35,6 +37,11 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - name: Version bumps match changes (ADR-0013)
+        if: github.event_name == 'pull_request'
+        run: pnpm fl versions check --base origin/${{ github.base_ref }}
+      - name: Golden replays (determinism)
+        run: pnpm fl golden check
       - name: Asset budgets (ADR-0015/0016)
         run: pnpm assets:budget
       - name: Asset manifest up to date

@@ -44,6 +44,12 @@
       "path": "packages/asset-tools/test"
     },
     {
+      "path": "packages/devkit"
+    },
+    {
+      "path": "packages/devkit/test"
+    },
+    {
       "path": "apps/client"
     },
     {
