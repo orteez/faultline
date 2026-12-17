@@ -13,12 +13,6 @@ const goldens = listGoldens(paths.goldenDir);
 const scripts = listGoldenScripts(paths.goldenScriptDir);
 /** Every durable golden source: built-in scenarios plus checked-in scripts. */
 const sources = [...Object.keys(SCENARIOS), ...scripts];
-/**
- * Recorded before SIM_VERSION 2 moved the start layout: their stored commands still replay
- * deterministically, but no longer equal a fresh resolve of their scenario's sugar. Remove an entry
- * once that golden is re-created (`pnpm fl golden create <name> --force`) in a sim-change PR.
- */
-const DRIFTED = new Set(["terraform-spam", "mass-move", "ffa-4p"]);
 
 /** FL-032 acceptance: the corpus covers these scenarios. */
 const REQUIRED = ["combat", "ffa-4p", "mass-move", "rebuild-storm", "rejection", "terraform-spam"];
@@ -46,7 +40,7 @@ describe("golden sources (scenarios.ts + packages/devkit/golden/scripts)", () =>
 
   // A source and its golden must agree, so `pnpm fl golden create <name> --force` re-records the same
   // replay. If this fails, the script was edited without re-recording (or the starting layout moved).
-  it.each(sources.filter((n) => !DRIFTED.has(n)))("source %s matches its golden", (name) => {
+  it.each(sources)("source %s matches its golden", (name) => {
     const g = goldens.find((x) => x.file === `${name}.json`);
     if (!g) throw new Error(`no golden for source ${name}: run \`pnpm fl golden create ${name}\``);
     const fresh = record(loadGoldenSource(name, paths.goldenScriptDir), { name });

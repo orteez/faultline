@@ -1,6 +1,6 @@
 ---
-
-## "@faultline/sim": minor
+"@faultline/sim": minor
+---
 
 Hierarchical pathfinding (FL-016, FL-017, FL-018; ADR-0009), `SIM_VERSION` 3. Ground units now steer by cached
 per-(destination, chunk) flow fields over a chunk portal graph (HPA*) per movement class, instead of straight lines.

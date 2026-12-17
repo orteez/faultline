@@ -11,6 +11,7 @@
       "!**/*.generated.ts",
       "!server",
       "!docs",
+      "!.changeset",
       "!.github",
       "!pnpm-lock.yaml"
     ]

@@ -1,5 +1,4 @@
 ---
-
 "@faultline/fixed": minor
 "@faultline/sim": patch
 ---

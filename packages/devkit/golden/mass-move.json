@@ -19,7 +19,7 @@
   "commands": [
     {
       "tick": 1,
-      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 14221312, "y": 8454144 }]
+      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 14090240, "y": 8323072 }]
     },
     { "tick": 21, "commands": [{ "kind": 7, "player": 1, "units": [8, 9, 10] }] },
     {
@@ -29,7 +29,7 @@
     { "tick": 61, "commands": [{ "kind": 7, "player": 0, "units": [1, 2, 3] }] },
     {
       "tick": 81,
-      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 15400960, "y": 8585216 }]
+      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 15269888, "y": 8454144 }]
     },
     { "tick": 101, "commands": [{ "kind": 7, "player": 1, "units": [8, 9, 10] }] },
     {
@@ -39,7 +39,7 @@
     { "tick": 141, "commands": [{ "kind": 7, "player": 0, "units": [1, 2, 3] }] },
     {
       "tick": 161,
-      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 15532032, "y": 8716288 }]
+      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 15400960, "y": 8585216 }]
     },
     { "tick": 181, "commands": [{ "kind": 7, "player": 1, "units": [8, 9, 10] }] },
     {
@@ -49,7 +49,7 @@
     { "tick": 221, "commands": [{ "kind": 7, "player": 0, "units": [1, 2, 3] }] },
     {
       "tick": 241,
-      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 13828096, "y": 8847360 }]
+      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 13697024, "y": 8716288 }]
     },
     { "tick": 261, "commands": [{ "kind": 7, "player": 1, "units": [8, 9, 10] }] },
     {
@@ -59,7 +59,7 @@
     { "tick": 301, "commands": [{ "kind": 7, "player": 0, "units": [1, 2, 3] }] },
     {
       "tick": 321,
-      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 15794176, "y": 8978432 }]
+      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 15663104, "y": 8847360 }]
     },
     { "tick": 341, "commands": [{ "kind": 7, "player": 1, "units": [8, 9, 10] }] },
     {
@@ -69,7 +69,7 @@
     { "tick": 381, "commands": [{ "kind": 7, "player": 0, "units": [1, 2, 3] }] },
     {
       "tick": 401,
-      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 15925248, "y": 9109504 }]
+      "commands": [{ "kind": 1, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "x": 15794176, "y": 8978432 }]
     },
     { "tick": 421, "commands": [{ "kind": 7, "player": 1, "units": [8, 9, 10] }] },
     {
@@ -80,15 +80,15 @@
   ],
   "checkpoints": [
     { "tick": 0, "hash": 4234899059 },
-    { "tick": 50, "hash": 3478355036 },
-    { "tick": 100, "hash": 2015755894 },
-    { "tick": 150, "hash": 503777442 },
-    { "tick": 200, "hash": 4080189666 },
-    { "tick": 250, "hash": 1776633365 },
-    { "tick": 300, "hash": 2421986441 },
-    { "tick": 350, "hash": 692064914 },
-    { "tick": 400, "hash": 1523500598 },
-    { "tick": 450, "hash": 1611586907 },
-    { "tick": 500, "hash": 3909255217 }
+    { "tick": 50, "hash": 4083014663 },
+    { "tick": 100, "hash": 2389098109 },
+    { "tick": 150, "hash": 3627733292 },
+    { "tick": 200, "hash": 3788357960 },
+    { "tick": 250, "hash": 28580384 },
+    { "tick": 300, "hash": 3030424957 },
+    { "tick": 350, "hash": 3885173131 },
+    { "tick": 400, "hash": 2981723672 },
+    { "tick": 450, "hash": 2333542918 },
+    { "tick": 500, "hash": 4249078967 }
   ]
 }
