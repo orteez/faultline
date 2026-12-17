@@ -1,0 +1,91 @@
+{
+  "name": "combat",
+  "description": "Two armies meet: player 0 raises a stepped hill and holds it, player 1 attack-moves into it (high-ground range bonus and damage reduction), then focus-fire and a counter-push.",
+  "seed": 5005,
+  "ticks": 1600,
+  "mode": "1v1",
+  "config": {
+    "width": 128,
+    "height": 128,
+    "players": 2,
+    "startingSupply": 1500
+  },
+  "commands": [
+    {
+      "tick": 1,
+      "commands": [
+        { "kind": "build", "player": 0, "hub": 0, "socket": 0, "buildingType": 3 },
+        { "kind": "build", "player": 1, "hub": 7, "socket": 0, "buildingType": 3 }
+      ]
+    },
+    {
+      "tick": 2,
+      "commands": [
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "none",
+          "cx": "hub0.x+24",
+          "cy": "hub0.y-8",
+          "radius": 4,
+          "delta": 1
+        },
+        { "kind": "move", "player": 0, "flags": 2, "units": "p0", "x": "hub0.x+48m", "y": "hub0.y-16m" },
+        { "kind": "move", "player": 1, "flags": 2, "units": "p1", "x": "hub0.x+48m", "y": "hub0.y-16m" }
+      ]
+    },
+    {
+      "tick": 4,
+      "commands": [
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "none",
+          "cx": "hub0.x+24",
+          "cy": "hub0.y-8",
+          "radius": 2,
+          "delta": 1
+        }
+      ]
+    },
+    {
+      "tick": 6,
+      "commands": [
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "none",
+          "cx": "hub0.x+24",
+          "cy": "hub0.y-8",
+          "radius": 0,
+          "delta": 1
+        }
+      ]
+    },
+    {
+      "tick": 320,
+      "commands": [
+        { "kind": "train", "player": 0, "building": 14, "unitType": 0, "count": 5 },
+        { "kind": "train", "player": 1, "building": 15, "unitType": 9, "count": 5 }
+      ]
+    },
+    {
+      "tick": 940,
+      "commands": [
+        { "kind": "move", "player": 0, "flags": 2, "units": [16, 18, 20, 22], "x": "hub0.x+48m", "y": "hub0.y-16m" },
+        {
+          "kind": "move",
+          "player": 1,
+          "flags": 2,
+          "units": [8, 9, 10, 11, 17, 19, 21, 23, 24],
+          "x": "hub0.x+48m",
+          "y": "hub0.y-16m"
+        }
+      ]
+    },
+    {
+      "tick": 1100,
+      "commands": [{ "kind": "attack", "player": 1, "units": [13, 17, 19, 21, 23, 24], "target": 18 }]
+    }
+  ]
+}

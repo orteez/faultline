@@ -13,7 +13,8 @@ import { repoRoot } from "../paths.ts";
 import { parseReplayDoc, type ReplayDoc, stringifyReplayDoc } from "./format.ts";
 import { currentVersions, record } from "./record.ts";
 import { type CheckpointMismatch, compareCheckpoints, runDoc } from "./run.ts";
-import type { Script } from "./script.ts";
+import { SCENARIOS } from "./scenarios.ts";
+import { parseScript, type Script } from "./script.ts";
 
 export const DETERMINISM_CHANGED = "determinism changed: bump SIM_VERSION and run `pnpm fl golden update`";
 
@@ -134,4 +135,25 @@ export function createGolden(dir: string, script: Script, name: string, force = 
   if (existsSync(path) && !force) throw new Error(`${path} already exists (use --force to overwrite)`);
   writeGoldenFile(path, record(script, { name }));
   return path;
+}
+
+/** Names of the checked-in golden command scripts (`<scriptDir>/<name>.json`), sorted. */
+export function listGoldenScripts(scriptDir: string): string[] {
+  if (!existsSync(scriptDir)) return [];
+  return readdirSync(scriptDir)
+    .filter((f) => f.endsWith(".json"))
+    .map((f) => f.slice(0, -".json".length))
+    .sort();
+}
+
+/**
+ * Resolves the source of `fl golden create <arg>`: a built-in scenario, a checked-in golden
+ * script (`<scriptDir>/<arg>.json`), or a path to any script file.
+ */
+export function loadGoldenSource(arg: string, scriptDir: string): Script {
+  const builtin = SCENARIOS[arg];
+  if (builtin) return builtin();
+  const checkedIn = join(scriptDir, `${arg}.json`);
+  const path = existsSync(checkedIn) ? checkedIn : arg;
+  return parseScript(JSON.parse(readFileSync(path, "utf8")));
 }

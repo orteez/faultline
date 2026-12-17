@@ -25,4 +25,8 @@ export const paths = {
   get goldenDir() {
     return join(repoRoot(), "packages/devkit/golden");
   },
+  /** Checked-in command scripts the JSON goldens are recorded from (`fl golden create <name>`). */
+  get goldenScriptDir() {
+    return join(repoRoot(), "packages/devkit/golden/scripts");
+  },
 };

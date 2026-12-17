@@ -1,0 +1,269 @@
+{
+  "name": "rejection",
+  "description": "Terraform commands rejected for every reason (wall-in, anchor zone, bedrock, footprint, cost, no-change, out-of-bounds, foreign dozer) interleaved with accepted, charged edits.",
+  "seed": 4004,
+  "ticks": 400,
+  "mode": "1v1",
+  "config": {
+    "width": 128,
+    "height": 128,
+    "players": 2,
+    "startingSupply": 1500
+  },
+  "commands": [
+    {
+      "tick": 2,
+      "commands": [
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "p0.dozer",
+          "cx": "hub0.x+10",
+          "cy": "hub0.y+0",
+          "radius": 1,
+          "delta": 1
+        },
+        { "kind": "move", "player": 1, "units": "p1[0:3]", "x": "hub1.x-30m", "y": "hub1.y+0m" }
+      ]
+    },
+    {
+      "tick": 5,
+      "commands": [
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "none",
+          "cx": "hub0.x-3",
+          "cy": "hub0.y-3",
+          "radius": 1,
+          "delta": 2
+        },
+        {
+          "kind": "terraform",
+          "player": 1,
+          "unit": "none",
+          "cx": "hub0.x-2",
+          "cy": "hub0.y+3",
+          "radius": 1,
+          "delta": 1
+        }
+      ]
+    },
+    {
+      "tick": 10,
+      "commands": [
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "none",
+          "cx": "hub0.x+0",
+          "cy": "hub0.y-3",
+          "radius": 1,
+          "delta": 2
+        },
+        {
+          "kind": "terraform",
+          "player": 1,
+          "unit": "none",
+          "cx": "hub1.x+0",
+          "cy": "hub1.y+0",
+          "radius": 1,
+          "delta": 1
+        }
+      ]
+    },
+    {
+      "tick": 15,
+      "commands": [
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "none",
+          "cx": "hub0.x+3",
+          "cy": "hub0.y-3",
+          "radius": 1,
+          "delta": 2
+        },
+        {
+          "kind": "terraform",
+          "player": 1,
+          "unit": "none",
+          "cx": "hub1.x-20",
+          "cy": "hub1.y-20",
+          "radius": 8,
+          "delta": 7
+        }
+      ]
+    },
+    {
+      "tick": 20,
+      "commands": [
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "none",
+          "cx": "hub0.x+3",
+          "cy": "hub0.y+0",
+          "radius": 1,
+          "delta": 2
+        },
+        {
+          "kind": "terraform",
+          "player": 1,
+          "unit": "none",
+          "cx": "hub1.x+40",
+          "cy": "hub1.y+0",
+          "radius": 1,
+          "delta": 1
+        }
+      ]
+    },
+    {
+      "tick": 25,
+      "commands": [
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "none",
+          "cx": "hub0.x+3",
+          "cy": "hub0.y+3",
+          "radius": 1,
+          "delta": 2
+        },
+        {
+          "kind": "terraform",
+          "player": 1,
+          "unit": "p0.dozer",
+          "cx": "hub1.x-12",
+          "cy": "hub1.y+12",
+          "radius": 1,
+          "delta": 1
+        }
+      ]
+    },
+    {
+      "tick": 30,
+      "commands": [
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "none",
+          "cx": "hub0.x+0",
+          "cy": "hub0.y+3",
+          "radius": 1,
+          "delta": 2
+        },
+        {
+          "kind": "terraform",
+          "player": 1,
+          "unit": "none",
+          "cx": "hub1.x-12",
+          "cy": "hub1.y+12",
+          "radius": 1,
+          "delta": -7
+        }
+      ]
+    },
+    {
+      "tick": 35,
+      "commands": [
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "none",
+          "cx": "hub0.x-3",
+          "cy": "hub0.y+3",
+          "radius": 1,
+          "delta": 2
+        },
+        {
+          "kind": "terraform",
+          "player": 1,
+          "unit": "none",
+          "cx": "hub1.x-12",
+          "cy": "hub1.y+12",
+          "radius": 1,
+          "delta": -7
+        }
+      ]
+    },
+    {
+      "tick": 40,
+      "commands": [
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "none",
+          "cx": "hub0.x-3",
+          "cy": "hub0.y+0",
+          "radius": 1,
+          "delta": 2
+        },
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "none",
+          "cx": "hub0.x-4",
+          "cy": "hub0.y+0",
+          "radius": 0,
+          "delta": 2
+        },
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "none",
+          "cx": "hub0.x-2",
+          "cy": "hub0.y+0",
+          "radius": 0,
+          "delta": 2
+        }
+      ]
+    },
+    {
+      "tick": 45,
+      "commands": [
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "none",
+          "cx": "hub0.x-3",
+          "cy": "hub0.y-1",
+          "radius": 0,
+          "delta": 2
+        },
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "none",
+          "cx": "hub0.x-3",
+          "cy": "hub0.y+1",
+          "radius": 0,
+          "delta": 2
+        }
+      ]
+    },
+    {
+      "tick": 120,
+      "commands": [
+        {
+          "kind": "terraform",
+          "player": 0,
+          "unit": "p0.dozer",
+          "cx": "hub0.x+8",
+          "cy": "hub0.y-9",
+          "radius": 1,
+          "delta": 1
+        },
+        {
+          "kind": "terraform",
+          "player": 1,
+          "unit": "none",
+          "cx": "hub1.x-20",
+          "cy": "hub1.y-20",
+          "radius": 8,
+          "delta": 7
+        }
+      ]
+    }
+  ]
+}
