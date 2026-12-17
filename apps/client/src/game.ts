@@ -2,7 +2,6 @@
  * Lazy-loaded game view (three.js). Kept out of the boot chunk so the shell paints
  * and the sim worker starts generating the map while three downloads.
  */
-import { CommandKind, NO_UNIT } from "@faultline/protocol";
 import { CHUNK, EntityType, SNAPSHOT_HEADER, SNAPSHOT_STRIDE, SnapField, TICK_MS } from "@faultline/sim";
 import {
   BoxGeometry,
@@ -24,6 +23,7 @@ import {
   WebGPURenderer,
 } from "three/webgpu";
 import { RtsCamera } from "./camera.ts";
+import { InputController } from "./input/controller.ts";
 import type { SimClient, WorldInfo } from "./sim-client.ts";
 import { buildChunkGeometry, CELL_SIZE, LEVEL_HEIGHT, type TerrainView } from "./terrain-mesh.ts";
 
@@ -207,23 +207,10 @@ export async function startGame(
   canvas.addEventListener("pointermove", (e) => {
     hoverCell = pick(e.clientX, e.clientY);
   });
-  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
-  canvas.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 && e.button !== 2) return;
-    const cell = pick(e.clientX, e.clientY);
-    if (!cell) return;
-    sim.send([
-      {
-        kind: CommandKind.Terraform,
-        player: localPlayer,
-        unit: NO_UNIT,
-        cx: cell[0],
-        cy: cell[1],
-        radius: BRUSH_RADIUS,
-        delta: e.button === 0 ? 1 : -1,
-      },
-    ]);
-  });
+  // Selection, control groups, orders and the terraform brush (FL-030): see input/controller.ts.
+  const input = new InputController({ canvas, camera, rts, sim, info, localPlayer, scene });
+  if (import.meta.env.DEV || new URLSearchParams(location.search).has("debug"))
+    (globalThis as { __faultline?: unknown }).__faultline = { input, rts, sim, camera };
   window.addEventListener("resize", () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
@@ -253,6 +240,7 @@ export async function startGame(
     }
     const t0 = performance.now();
     rts.update(dt);
+    input.update(dt);
 
     // Interpolate between the last two sim ticks.
     const alpha = Math.min(1, (now - sim.curTime) / TICK_MS);
@@ -289,7 +277,7 @@ export async function startGame(
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
     }
 
-    if (hoverCell) {
+    if (hoverCell && input.terraformDelta !== 0) {
       const [hx, hy] = hoverCell;
       brush.visible = true;
       brush.position.set(
@@ -318,7 +306,9 @@ export async function startGame(
       `${backend} · ${sim.transport}\n` +
       `FPS ${fps}  frame ${frameMs.toFixed(1)} ms\n` +
       `tick ${cur[0]}  step ${sim.lastStepMs.toFixed(2)} ms\n` +
-      `supply ${supply}  entities ${cur[1]}`;
+      `supply ${supply}  entities ${cur[1]}\n` +
+      `selected ${input.selection.size}  select ${input.lastSelectMs.toFixed(3)} ms` +
+      (input.terraformDelta !== 0 ? `\nbrush: ${input.terraformDelta > 0 ? "raise" : "lower"}` : "");
   });
 
   return { backend };
