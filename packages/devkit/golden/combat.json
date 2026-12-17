@@ -1,0 +1,92 @@
+{
+  "format": "faultline-golden@1",
+  "name": "combat",
+  "description": "Two armies meet: player 0 raises a stepped hill and holds it, player 1 attack-moves into it (high-ground range bonus and damage reduction), then focus-fire and a counter-push.",
+  "versions": {
+    "sim": 3,
+    "protocol": 1,
+    "content": 2229505867
+  },
+  "seed": 5005,
+  "mode": "1v1",
+  "config": {
+    "width": 128,
+    "height": 128,
+    "players": 2,
+    "startingSupply": 1500
+  },
+  "ticks": 1600,
+  "hashInterval": 50,
+  "commands": [
+    {
+      "tick": 1,
+      "commands": [
+        { "kind": 3, "player": 0, "hub": 0, "socket": 0, "buildingType": 3 },
+        { "kind": 3, "player": 1, "hub": 7, "socket": 0, "buildingType": 3 }
+      ]
+    },
+    {
+      "tick": 2,
+      "commands": [
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 40, "cy": 56, "radius": 4, "delta": 1 },
+        { "kind": 1, "player": 0, "flags": 2, "units": [1, 2, 3, 4, 5, 6], "x": 5308416, "y": 7405568 },
+        { "kind": 1, "player": 1, "flags": 2, "units": [8, 9, 10, 11, 12, 13], "x": 5308416, "y": 7405568 }
+      ]
+    },
+    { "tick": 4, "commands": [{ "kind": 5, "player": 0, "unit": 65535, "cx": 40, "cy": 56, "radius": 2, "delta": 1 }] },
+    { "tick": 6, "commands": [{ "kind": 5, "player": 0, "unit": 65535, "cx": 40, "cy": 56, "radius": 0, "delta": 1 }] },
+    {
+      "tick": 320,
+      "commands": [
+        { "kind": 4, "player": 0, "building": 14, "unitType": 0, "count": 5 },
+        { "kind": 4, "player": 1, "building": 15, "unitType": 9, "count": 5 }
+      ]
+    },
+    {
+      "tick": 940,
+      "commands": [
+        { "kind": 1, "player": 0, "flags": 2, "units": [16, 18, 20, 22], "x": 5308416, "y": 7405568 },
+        { "kind": 1, "player": 1, "flags": 2, "units": [8, 9, 10, 11, 17, 19, 21, 23, 24], "x": 5308416, "y": 7405568 }
+      ]
+    },
+    {
+      "tick": 1100,
+      "commands": [{ "kind": 2, "player": 1, "flags": 0, "units": [13, 17, 19, 21, 23, 24], "target": 18 }]
+    }
+  ],
+  "checkpoints": [
+    { "tick": 0, "hash": 42710728 },
+    { "tick": 50, "hash": 751849977 },
+    { "tick": 100, "hash": 1794254303 },
+    { "tick": 150, "hash": 3263091932 },
+    { "tick": 200, "hash": 569007331 },
+    { "tick": 250, "hash": 283442055 },
+    { "tick": 300, "hash": 3317553580 },
+    { "tick": 350, "hash": 1222674821 },
+    { "tick": 400, "hash": 588575849 },
+    { "tick": 450, "hash": 4265754462 },
+    { "tick": 500, "hash": 4173161497 },
+    { "tick": 550, "hash": 1056100793 },
+    { "tick": 600, "hash": 545132184 },
+    { "tick": 650, "hash": 988229615 },
+    { "tick": 700, "hash": 1684339235 },
+    { "tick": 750, "hash": 1479081317 },
+    { "tick": 800, "hash": 3756472766 },
+    { "tick": 850, "hash": 3377930694 },
+    { "tick": 900, "hash": 73957398 },
+    { "tick": 950, "hash": 2529111109 },
+    { "tick": 1000, "hash": 2356580534 },
+    { "tick": 1050, "hash": 3798777111 },
+    { "tick": 1100, "hash": 4220321696 },
+    { "tick": 1150, "hash": 1634455378 },
+    { "tick": 1200, "hash": 2023391495 },
+    { "tick": 1250, "hash": 1401810353 },
+    { "tick": 1300, "hash": 2831117077 },
+    { "tick": 1350, "hash": 3224622988 },
+    { "tick": 1400, "hash": 640456791 },
+    { "tick": 1450, "hash": 4099549257 },
+    { "tick": 1500, "hash": 1072612083 },
+    { "tick": 1550, "hash": 1555430804 },
+    { "tick": 1600, "hash": 1358845657 }
+  ]
+}

@@ -19,7 +19,7 @@ prints the full usage. Most commands accept `--json`.
 | `fl replay record` | `pnpm fl replay record --script cmds.json --seed 1 --ticks 600 --out r.json`: records a replay from a command script (supports `p0`, `hub1.x+12` and `p1.dozer` sugar; see `src/replay/script.ts`) |
 | `fl golden check` | `pnpm fl golden check`: re-runs `packages/devkit/golden/*.json` and fails with "determinism changed: bump SIM_VERSION and run `pnpm fl golden update`" |
 | `fl golden update` | `pnpm fl golden update [--force]`: re-records expected hashes after a `SIM_VERSION` bump. It refuses when the version was not bumped |
-| `fl golden create` | `pnpm fl golden create <terraform-spam\|mass-move\|ffa-4p\|script.json>`: adds a golden replay |
+| `fl golden create` | `pnpm fl golden create <name\|script.json> [--force]`: adds (or re-records) a golden replay. Names: `terraform-spam`, `mass-move`, `ffa-4p`, `rebuild-storm` (scenarios in `src/replay/scenarios.ts`) and `combat`, `rejection` (scripts in `golden/scripts/`) |
 | `fl versions` | `pnpm fl versions [--json]`: the SIM/PROTOCOL/CONTENT triple, the Go protocol mirror, and every package version |
 | `fl versions check` | `pnpm fl versions check --base origin/main`: CI guard that fails when sim/fixed code changed without a `SIM_VERSION` bump, when wire files changed without a `PROTOCOL_VERSION` bump (TS and Go), when TS and Go disagree, or when content changed while goldens still record the old `CONTENT_VERSION` |
 | `fl bench sim` | `pnpm fl bench sim [--entities 400] [--ticks 1000]`: p50/p95/p99 tick time. Exits 1 if p95 ≥ 8 ms (ADR-0015) |

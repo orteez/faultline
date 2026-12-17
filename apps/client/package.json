@@ -10,6 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@faultline/art-tokens": "workspace:*",
     "@faultline/fixed": "workspace:*",
     "@faultline/map": "workspace:*",
     "@faultline/protocol": "workspace:*",

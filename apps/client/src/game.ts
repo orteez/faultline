@@ -2,21 +2,15 @@
  * Lazy-loaded game view (three.js). Kept out of the boot chunk so the shell paints
  * and the sim worker starts generating the map while three downloads.
  */
-import { CommandKind, NO_UNIT } from "@faultline/protocol";
-import { CHUNK, EntityType, SNAPSHOT_HEADER, SNAPSHOT_STRIDE, SnapField, TICK_MS } from "@faultline/sim";
+import { CHUNK, EntityType, SNAPSHOT_HEADER, SNAPSHOT_STRIDE, SnapField } from "@faultline/sim";
 import {
   BoxGeometry,
-  BufferAttribute,
-  BufferGeometry,
   Color,
   DirectionalLight,
   Fog,
   HemisphereLight,
-  InstancedMesh,
   Mesh,
   MeshBasicNodeMaterial,
-  MeshToonNodeMaterial,
-  Object3D,
   PerspectiveCamera,
   Raycaster,
   Scene,
@@ -24,12 +18,13 @@ import {
   WebGPURenderer,
 } from "three/webgpu";
 import { RtsCamera } from "./camera.ts";
+import { InputController } from "./input/controller.ts";
+import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpolation.ts";
+import { TerrainRenderer } from "./render/terrain-renderer.ts";
+import { UnitsRenderer } from "./render/units-renderer.ts";
 import type { SimClient, WorldInfo } from "./sim-client.ts";
-import { buildChunkGeometry, CELL_SIZE, LEVEL_HEIGHT, type TerrainView } from "./terrain-mesh.ts";
+import { CELL_SIZE, LEVEL_HEIGHT, type TerrainView } from "./terrain-mesh.ts";
 
-/** Colour-blind-safe team palette (Okabe–Ito based). */
-const TEAM_COLORS = [0x0072b2, 0xe69f00, 0x009e73, 0xcc79a7, 0x56b4e9, 0xd55e00, 0xf0e442, 0xffffff];
-const MAX_INSTANCES = 4096;
 const BRUSH_RADIUS = 1;
 
 export interface GameHandle {
@@ -85,8 +80,7 @@ export async function startGame(
     rts.targetZ = startHub[1];
   }
 
-  // ---------------------------------------------------------------- terrain
-  const terrainMat = new MeshToonNodeMaterial({ vertexColors: true });
+  // ---------------------------------------------------------------- terrain + units (render/)
   const view: TerrainView = {
     width: info.width,
     height: info.height,
@@ -95,68 +89,18 @@ export async function startGame(
     terrain: sim.terrain,
     flags: sim.flags,
   };
-  const chunkMeshes: Mesh[] = [];
-  const buildChunk = (ch: number) => {
-    const cx = ch % info.chunksX;
-    const cy = Math.floor(ch / info.chunksX);
-    const g = buildChunkGeometry(view, cx, cy, CHUNK);
-    const geo = new BufferGeometry();
-    geo.setAttribute("position", new BufferAttribute(g.positions, 3));
-    geo.setAttribute("normal", new BufferAttribute(g.normals, 3));
-    geo.setAttribute("color", new BufferAttribute(g.colors, 3));
-    geo.setIndex(new BufferAttribute(g.indices, 1));
-    geo.computeBoundingSphere();
-    const old = chunkMeshes[ch];
-    if (old) {
-      old.geometry.dispose();
-      old.geometry = geo;
-    } else {
-      const mesh = new Mesh(geo, terrainMat);
-      mesh.userData.chunk = ch;
-      chunkMeshes[ch] = mesh;
-      scene.add(mesh);
-    }
+  const terrain = new TerrainRenderer(scene, view, { chunk: CHUNK, chunksX: info.chunksX, chunksY: info.chunksY });
+  const chunkMeshes = terrain.meshes;
+  sim.onTerrain = (chunks) => terrain.onTerrain(chunks, performance.now());
+  const units = new UnitsRenderer(scene);
+  const tickClock = new TickClock();
+  const history = new SnapshotHistory();
+  const interp = new EntityInterpolator();
+  const groundAt = (x: number, z: number) => {
+    const cx = Math.min(info.width - 1, Math.max(0, Math.floor(x / CELL_SIZE)));
+    const cz = Math.min(info.height - 1, Math.max(0, Math.floor(z / CELL_SIZE)));
+    return sim.heights[cz * info.width + cx] * LEVEL_HEIGHT;
   };
-  for (let ch = 0; ch < info.chunksX * info.chunksY; ch++) buildChunk(ch);
-  sim.onTerrain = (chunks) => {
-    // Rebuild touched chunks plus their neighbours (cliff walls face across borders).
-    const set = new Set<number>();
-    for (const ch of chunks) {
-      const cx = ch % info.chunksX;
-      const cy = Math.floor(ch / info.chunksX);
-      for (const [dx, dy] of [
-        [0, 0],
-        [-1, 0],
-        [1, 0],
-        [0, -1],
-        [0, 1],
-      ]) {
-        const nx = cx + dx;
-        const ny = cy + dy;
-        if (nx >= 0 && ny >= 0 && nx < info.chunksX && ny < info.chunksY) set.add(ny * info.chunksX + nx);
-      }
-    }
-    for (const ch of set) buildChunk(ch);
-  };
-
-  // ---------------------------------------------------------------- units
-  const unitMat = new MeshToonNodeMaterial();
-  const unitMeshes = new Map<number, InstancedMesh>();
-  const shapes: [number, BoxGeometry][] = [
-    [EntityType.Unit, new BoxGeometry(1.1, 1.4, 1.1)],
-    [EntityType.Dozer, new BoxGeometry(2.0, 1.2, 2.6)],
-    [EntityType.Hub, new BoxGeometry(6, 3.5, 6)],
-  ];
-  for (const [type, geo] of shapes) {
-    const m = new InstancedMesh(geo, unitMat, MAX_INSTANCES);
-    m.count = 0;
-    m.frustumCulled = false;
-    unitMeshes.set(type, m);
-    scene.add(m);
-  }
-  const prevIndex = new Int32Array(MAX_INSTANCES).fill(-1);
-  const dummy = new Object3D();
-  const tmpColor = new Color();
 
   // ---------------------------------------------------------------- brush + feedback
   const brushSize = (BRUSH_RADIUS * 2 + 1) * CELL_SIZE;
@@ -207,31 +151,14 @@ export async function startGame(
   canvas.addEventListener("pointermove", (e) => {
     hoverCell = pick(e.clientX, e.clientY);
   });
-  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
-  canvas.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 && e.button !== 2) return;
-    const cell = pick(e.clientX, e.clientY);
-    if (!cell) return;
-    sim.send([
-      {
-        kind: CommandKind.Terraform,
-        player: localPlayer,
-        unit: NO_UNIT,
-        cx: cell[0],
-        cy: cell[1],
-        radius: BRUSH_RADIUS,
-        delta: e.button === 0 ? 1 : -1,
-      },
-    ]);
-  });
+  // Selection, control groups, orders and the terraform brush (FL-030): see input/controller.ts.
+  const input = new InputController({ canvas, camera, rts, sim, info, localPlayer, scene });
+  if (import.meta.env.DEV || new URLSearchParams(location.search).has("debug"))
+    (globalThis as { __faultline?: unknown }).__faultline = { input, rts, sim, camera };
   window.addEventListener("resize", () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight, false);
-  });
-  document.addEventListener("visibilitychange", () => {
-    // Single-player: pause the sim with the tab. (Lockstep keeps running; ADR 0004.)
-    sim.setRunning(document.visibilityState === "visible");
   });
 
   // ---------------------------------------------------------------- frame loop
@@ -253,43 +180,17 @@ export async function startGame(
     }
     const t0 = performance.now();
     rts.update(dt);
+    input.update(dt);
 
-    // Interpolate between the last two sim ticks.
-    const alpha = Math.min(1, (now - sim.curTime) / TICK_MS);
-    const prev = sim.prev;
+    // Interpolate between the last two sim ticks; remesh dirty terrain within budget.
     const cur = sim.cur;
-    prevIndex.fill(-1);
-    for (let i = 0; i < prev[1]; i++) prevIndex[prev[SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE]] = i;
-    for (const m of unitMeshes.values()) m.count = 0;
-    for (let i = 0; i < cur[1]; i++) {
-      const o = SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE;
-      const id = cur[o + SnapField.Id];
-      const mesh = unitMeshes.get(cur[o + SnapField.Type]);
-      if (!mesh) continue;
-      let x = cur[o + SnapField.X] / 65536;
-      let z = cur[o + SnapField.Y] / 65536;
-      const pi = prevIndex[id];
-      if (pi >= 0) {
-        const po = SNAPSHOT_HEADER + pi * SNAPSHOT_STRIDE;
-        x = prev[po + SnapField.X] / 65536 + (x - prev[po + SnapField.X] / 65536) * alpha;
-        z = prev[po + SnapField.Y] / 65536 + (z - prev[po + SnapField.Y] / 65536) * alpha;
-      }
-      const cx = Math.min(info.width - 1, Math.max(0, Math.floor(x / CELL_SIZE)));
-      const cz = Math.min(info.height - 1, Math.max(0, Math.floor(z / CELL_SIZE)));
-      const ground = sim.heights[cz * info.width + cx] * LEVEL_HEIGHT;
-      const geo = mesh.geometry as BoxGeometry;
-      dummy.position.set(x, ground + geo.parameters.height / 2, z);
-      dummy.updateMatrix();
-      const n = mesh.count++;
-      mesh.setMatrixAt(n, dummy.matrix);
-      mesh.setColorAt(n, tmpColor.setHex(TEAM_COLORS[cur[o + SnapField.Owner] % TEAM_COLORS.length]));
-    }
-    for (const m of unitMeshes.values()) {
-      m.instanceMatrix.needsUpdate = true;
-      if (m.instanceColor) m.instanceColor.needsUpdate = true;
-    }
+    if (history.push(cur)) tickClock.onSnapshot(cur[0], sim.curTime);
+    const pair = history.sample(tickClock.renderTick(now));
+    interp.update(pair.from, pair.to, pair.alpha);
+    units.update(pair.to, interp, groundAt);
+    terrain.update(now);
 
-    if (hoverCell) {
+    if (hoverCell && input.terraformDelta !== 0) {
       const [hx, hy] = hoverCell;
       brush.visible = true;
       brush.position.set(
@@ -318,7 +219,10 @@ export async function startGame(
       `${backend} · ${sim.transport}\n` +
       `FPS ${fps}  frame ${frameMs.toFixed(1)} ms\n` +
       `tick ${cur[0]}  step ${sim.lastStepMs.toFixed(2)} ms\n` +
-      `supply ${supply}  entities ${cur[1]}`;
+      `supply ${supply}  entities ${cur[1]}\n` +
+      `draws ${renderer.info.render.drawCalls} (units ${units.drawCalls})  remesh ${terrain.stats.ms.toFixed(2)} ms\n` +
+      `selected ${input.selection.size}  select ${input.lastSelectMs.toFixed(3)} ms` +
+      (input.terraformDelta !== 0 ? `\nbrush: ${input.terraformDelta > 0 ? "raise" : "lower"}` : "");
   });
 
   return { backend };

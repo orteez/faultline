@@ -3,7 +3,7 @@
   "name": "terraform-spam",
   "description": "Both players spam raise/lower edits (incl. anchor-zone rejections) while units move.",
   "versions": {
-    "sim": 2,
+    "sim": 3,
     "protocol": 1,
     "content": 2229505867
   },
@@ -25,492 +25,492 @@
       "tick": 5,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 26, "cy": 58, "radius": 1, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 102, "cy": 64, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 101, "cy": 63, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 10,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 27, "cy": 71, "radius": 2, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 101, "cy": 65, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 100, "cy": 64, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 15,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 28, "cy": 56, "radius": 3, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 100, "cy": 66, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 99, "cy": 65, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 20,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 29, "cy": 73, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 99, "cy": 67, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 98, "cy": 66, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 25,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 30, "cy": 54, "radius": 2, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 98, "cy": 68, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 97, "cy": 67, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 30,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 31, "cy": 75, "radius": 3, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 97, "cy": 69, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 96, "cy": 68, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 35,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 32, "cy": 52, "radius": 1, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 96, "cy": 70, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 95, "cy": 69, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 40,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 33, "cy": 70, "radius": 2, "delta": -1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 95, "cy": 71, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 94, "cy": 70, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 45,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 34, "cy": 57, "radius": 3, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 94, "cy": 72, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 93, "cy": 71, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 50,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 35, "cy": 72, "radius": 1, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 93, "cy": 64, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 92, "cy": 63, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 55,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 36, "cy": 55, "radius": 2, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 92, "cy": 65, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 91, "cy": 64, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 60,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 37, "cy": 74, "radius": 3, "delta": -1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 91, "cy": 66, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 90, "cy": 65, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 65,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 38, "cy": 53, "radius": 1, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 90, "cy": 67, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 89, "cy": 66, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 70,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 39, "cy": 76, "radius": 2, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 89, "cy": 68, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 88, "cy": 67, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 75,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 40, "cy": 58, "radius": 3, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 88, "cy": 69, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 87, "cy": 68, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 80,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 41, "cy": 71, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 87, "cy": 70, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 86, "cy": 69, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 85,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 42, "cy": 56, "radius": 2, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 86, "cy": 71, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 85, "cy": 70, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 90,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 43, "cy": 73, "radius": 3, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 85, "cy": 72, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 84, "cy": 71, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 95,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 44, "cy": 54, "radius": 1, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 84, "cy": 64, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 83, "cy": 63, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 100,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 45, "cy": 75, "radius": 2, "delta": -1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 83, "cy": 65, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 82, "cy": 64, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 105,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 26, "cy": 52, "radius": 3, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 102, "cy": 66, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 101, "cy": 65, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 110,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 27, "cy": 70, "radius": 1, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 101, "cy": 67, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 100, "cy": 66, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 115,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 28, "cy": 57, "radius": 2, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 100, "cy": 68, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 99, "cy": 67, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 120,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 29, "cy": 72, "radius": 3, "delta": -1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 99, "cy": 69, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 98, "cy": 68, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 125,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 30, "cy": 55, "radius": 1, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 98, "cy": 70, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 97, "cy": 69, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 130,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 31, "cy": 74, "radius": 2, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 97, "cy": 71, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 96, "cy": 70, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 135,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 32, "cy": 53, "radius": 3, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 96, "cy": 72, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 95, "cy": 71, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 140,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 33, "cy": 76, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 95, "cy": 64, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 94, "cy": 63, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 145,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 34, "cy": 58, "radius": 2, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 94, "cy": 65, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 93, "cy": 64, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 150,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 35, "cy": 71, "radius": 3, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 93, "cy": 66, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 92, "cy": 65, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 155,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 36, "cy": 56, "radius": 1, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 92, "cy": 67, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 91, "cy": 66, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 160,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 37, "cy": 73, "radius": 2, "delta": -1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 91, "cy": 68, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 90, "cy": 67, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 165,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 38, "cy": 54, "radius": 3, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 90, "cy": 69, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 89, "cy": 68, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 170,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 39, "cy": 75, "radius": 1, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 89, "cy": 70, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 88, "cy": 69, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 175,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 40, "cy": 52, "radius": 2, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 88, "cy": 71, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 87, "cy": 70, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 180,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 41, "cy": 70, "radius": 3, "delta": -1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 87, "cy": 72, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 86, "cy": 71, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 185,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 42, "cy": 57, "radius": 1, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 86, "cy": 64, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 85, "cy": 63, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 190,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 43, "cy": 72, "radius": 2, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 85, "cy": 65, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 84, "cy": 64, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 195,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 44, "cy": 55, "radius": 3, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 84, "cy": 66, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 83, "cy": 65, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 200,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 45, "cy": 74, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 83, "cy": 67, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 82, "cy": 66, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 205,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 26, "cy": 53, "radius": 2, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 102, "cy": 68, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 101, "cy": 67, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 210,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 27, "cy": 76, "radius": 3, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 101, "cy": 69, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 100, "cy": 68, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 215,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 28, "cy": 58, "radius": 1, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 100, "cy": 70, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 99, "cy": 69, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 220,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 29, "cy": 71, "radius": 2, "delta": -1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 99, "cy": 71, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 98, "cy": 70, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 225,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 30, "cy": 56, "radius": 3, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 98, "cy": 72, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 97, "cy": 71, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 230,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 31, "cy": 73, "radius": 1, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 97, "cy": 64, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 96, "cy": 63, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 235,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 32, "cy": 54, "radius": 2, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 96, "cy": 65, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 95, "cy": 64, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 240,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 33, "cy": 75, "radius": 3, "delta": -1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 95, "cy": 66, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 94, "cy": 65, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 245,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 34, "cy": 52, "radius": 1, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 94, "cy": 67, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 93, "cy": 66, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 250,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 35, "cy": 70, "radius": 2, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 93, "cy": 68, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 92, "cy": 67, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 255,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 36, "cy": 57, "radius": 3, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 92, "cy": 69, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 91, "cy": 68, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 260,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 37, "cy": 72, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 91, "cy": 70, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 90, "cy": 69, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 265,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 38, "cy": 55, "radius": 2, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 90, "cy": 71, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 89, "cy": 70, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 270,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 39, "cy": 74, "radius": 3, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 89, "cy": 72, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 88, "cy": 71, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 275,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 40, "cy": 53, "radius": 1, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 88, "cy": 64, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 87, "cy": 63, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 280,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 41, "cy": 76, "radius": 2, "delta": -1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 87, "cy": 65, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 86, "cy": 64, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 285,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 42, "cy": 58, "radius": 3, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 86, "cy": 66, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 85, "cy": 65, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 290,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 43, "cy": 71, "radius": 1, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 85, "cy": 67, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 84, "cy": 66, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 295,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 44, "cy": 56, "radius": 2, "delta": 1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 84, "cy": 68, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 83, "cy": 67, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     },
     {
       "tick": 300,
       "commands": [
         { "kind": 5, "player": 0, "unit": 65535, "cx": 45, "cy": 73, "radius": 3, "delta": -1 },
-        { "kind": 5, "player": 1, "unit": 13, "cx": 83, "cy": 69, "radius": 1, "delta": -1 },
-        { "kind": 5, "player": 0, "unit": 65535, "cx": 112, "cy": 66, "radius": 1, "delta": 1 }
+        { "kind": 5, "player": 1, "unit": 13, "cx": 82, "cy": 68, "radius": 1, "delta": -1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 111, "cy": 65, "radius": 1, "delta": 1 }
       ]
     }
   ],
   "checkpoints": [
-    { "tick": 0, "hash": 695618190 },
-    { "tick": 50, "hash": 2090316388 },
-    { "tick": 100, "hash": 4218258402 },
-    { "tick": 150, "hash": 890552903 },
-    { "tick": 200, "hash": 781306204 },
-    { "tick": 250, "hash": 518494910 },
-    { "tick": 300, "hash": 2366840259 },
-    { "tick": 350, "hash": 1175283740 },
-    { "tick": 400, "hash": 1558188296 }
+    { "tick": 0, "hash": 2535611231 },
+    { "tick": 50, "hash": 2718881295 },
+    { "tick": 100, "hash": 3818583123 },
+    { "tick": 150, "hash": 1502211300 },
+    { "tick": 200, "hash": 1809545352 },
+    { "tick": 250, "hash": 866476125 },
+    { "tick": 300, "hash": 1462420873 },
+    { "tick": 350, "hash": 1513171122 },
+    { "tick": 400, "hash": 1031935002 }
   ]
 }

@@ -4,7 +4,7 @@
  */
 
 /** Bump on any determinism-affecting change (logic, constants, LUTs, iteration order). */
-export const SIM_VERSION = 2;
+export const SIM_VERSION = 3;
 
 /** Fixed simulation rate. */
 export const TICK_HZ = 20;
@@ -66,3 +66,23 @@ export const STATUS_SLOTS = 7;
 
 /** Supply is clamped here (Q16.16) so it never overflows int32. */
 export const SUPPLY_CAP = 30000 * 65536;
+
+// ------------------------------------------------------------------ pathing (ADR-0009, SIM_VERSION 3)
+
+/** Destination record pool size (ADR-0009: 256 concurrent destinations, LRU-recycled). */
+export const MAX_DESTS = 256;
+/** Flow-field cache: set-associative, FLOW_CACHE_SETS × FLOW_CACHE_WAYS slots, LRU by last-used tick. */
+export const FLOW_CACHE_SETS = 128;
+export const FLOW_CACHE_WAYS = 8;
+/**
+ * Time-sliced rebuild budget, in chunk cells per tick (never wall-clock). One chunk field build
+ * costs CHUNK_CELLS, so 3072 cells = 12 field builds per tick (ADR-0009 FIELD_QUOTA).
+ */
+export const FIELD_REBUILD_CELLS_PER_TICK = 3072;
+/** Queued destination re-routes (portal-graph Dijkstra) per tick (ADR-0009 ROUTE_QUOTA). */
+export const ROUTE_REBUILDS_PER_TICK = 4;
+/**
+ * Units with no field at all for their (destination, chunk) get one built on the same tick,
+ * jumping the queue: at most one per destination per tick and URGENT_BUILDS_PER_TICK in total.
+ */
+export const URGENT_BUILDS_PER_TICK = 8;

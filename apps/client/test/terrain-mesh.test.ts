@@ -1,5 +1,12 @@
+import { BIOMES, hexToRgb, toLinear } from "@faultline/art-tokens";
 import { describe, expect, it } from "vitest";
-import { buildChunkGeometry, type TerrainView } from "../src/terrain-mesh.ts";
+import {
+  buildChunkGeometry,
+  makeTerrainPalette,
+  strataColor,
+  type TerrainView,
+  topColor,
+} from "../src/terrain-mesh.ts";
 
 function view(width: number, height: number, fill: number): TerrainView {
   const heights = new Uint8Array(width * height).fill(fill);
@@ -35,5 +42,59 @@ describe("buildChunkGeometry", () => {
     v.heights[0] = 2;
     const b = buildChunkGeometry(v, 0, 0, 16).colors.slice(0, 3);
     expect(Array.from(a)).not.toEqual(Array.from(b));
+  });
+});
+
+describe("strata colouring", () => {
+  it("walls take the biome strata colour of their level band (from art-tokens)", () => {
+    const pal = makeTerrainPalette("canyon");
+    expect(pal.strata).toHaveLength(8);
+    expect(strataColor(1, pal)).toEqual(toLinear(hexToRgb(BIOMES.canyon.strata[0])));
+    expect(strataColor(5, pal)).toEqual(toLinear(hexToRgb(BIOMES.canyon.strata[4])));
+  });
+
+  it("tops are banded by height level: same terrain, different level → different colour", () => {
+    const v = view(16, 16, 2);
+    v.baseHeights.fill(2);
+    const low = topColor(v, 0);
+    v.heights[0] = 6;
+    v.baseHeights[0] = 6;
+    const high = topColor(v, 0);
+    expect(high).not.toEqual(low);
+    // Higher ground reads brighter.
+    expect(high[0] + high[1] + high[2]).toBeGreaterThan(low[0] + low[1] + low[2]);
+  });
+
+  it("bedrock-lane cells are tinted differently from plain grass", () => {
+    const v = view(16, 16, 3);
+    const plain = topColor(v, 0);
+    v.flags[0] = 1;
+    expect(topColor(v, 0)).not.toEqual(plain);
+  });
+});
+
+describe("remesh cost", () => {
+  it("rebuilding the chunks a crater touches stays well under the 2 ms main-thread budget", () => {
+    const W = 128;
+    const v = view(W, W, 3);
+    // Rough terrain so chunks carry plenty of wall quads.
+    for (let i = 0; i < W * W; i++) v.heights[i] = (i * 7 + ((i / W) | 0) * 3) % 8;
+    v.baseHeights.set(v.heights);
+    // Worst case: a crater on a chunk corner → 4 chunks.
+    const chunks: [number, number][] = [
+      [1, 1],
+      [2, 1],
+      [1, 2],
+      [2, 2],
+    ];
+    for (let i = 0; i < 20; i++) for (const [cx, cy] of chunks) buildChunkGeometry(v, cx, cy, 16); // warm up JIT
+    const runs: number[] = [];
+    for (let r = 0; r < 30; r++) {
+      const t0 = performance.now();
+      for (const [cx, cy] of chunks) buildChunkGeometry(v, cx, cy, 16);
+      runs.push(performance.now() - t0);
+    }
+    runs.sort((a, b) => a - b);
+    expect(runs[runs.length >> 1]).toBeLessThan(2);
   });
 });

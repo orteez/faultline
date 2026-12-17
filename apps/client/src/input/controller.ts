@@ -1,0 +1,377 @@
+/**
+ * DOM wiring for selection, control groups and orders (FL-030). All decisions are delegated to the
+ * pure modules next to this file; this class only translates events and sends protocol commands
+ * through the SimClient (never touching sim state directly).
+ *
+ * Mouse:  LMB click = select (shift toggles, ctrl or double-click = all of that type on screen),
+ *         LMB drag = box select (shift adds), RMB = smart order (ctrl+RMB = attack-move).
+ * Keys:   1–9 recall (double-tap centres), Ctrl+1–9 assign, Shift+1–9 add, ` = whole army,
+ *         H = stop, R / L = terraform raise / lower brush (LMB applies, RMB / Esc cancels).
+ */
+import { CommandKind, NO_UNIT } from "@faultline/protocol";
+import { EntityType, TICK_MS } from "@faultline/sim";
+import { Matrix4, type PerspectiveCamera, type Scene, Vector3 } from "three/webgpu";
+import type { RtsCamera } from "../camera.ts";
+import type { SimClient, WorldInfo } from "../sim-client.ts";
+import { CELL_SIZE, LEVEL_HEIGHT } from "../terrain-mesh.ts";
+import { ControlGroups, DoubleTap } from "./control-groups.ts";
+import { type HeightGrid, pickGround } from "./ground-pick.ts";
+import { Action, GroupVerb, groupVerb, isAttackMoveModifier, keyAction } from "./keybinds.ts";
+import { buildOrderCommands, buildStopCommands, type OrderTarget, resolveSmartOrder, SmartOrder } from "./orders.ts";
+import { SelectionOverlay } from "./overlay.ts";
+import {
+  boxSelect,
+  createEntityTable,
+  type EntityTable,
+  fillEntityTable,
+  isMobile,
+  normalizeRect,
+  pickAt,
+  projectPoints,
+  Selection,
+  selectTypeOnScreen,
+} from "./selection.ts";
+
+const DRAG_THRESHOLD_PX = 5;
+const BRUSH_RADIUS = 1;
+/** Entities are picked by a point this high above the ground (roughly their visual centre). */
+const PICK_HEIGHT = 0.8;
+const MAX_LEVEL = 255;
+
+export interface InputDeps {
+  canvas: HTMLCanvasElement;
+  camera: PerspectiveCamera;
+  rts: RtsCamera;
+  sim: SimClient;
+  info: WorldInfo;
+  localPlayer: number;
+  scene: Scene;
+}
+
+export class InputController {
+  readonly selection = new Selection();
+  readonly groups = new ControlGroups();
+  /** Armed terraform brush: +1 raise, -1 lower, 0 off. */
+  terraformDelta = 0;
+  /** Duration of the last selection query (projection + hit test), ms. */
+  lastSelectMs = 0;
+  /** Commands sent so far (for the HUD / tests). */
+  ordersSent = 0;
+
+  private readonly d: InputDeps;
+  private readonly overlay: SelectionOverlay;
+  private readonly cur: EntityTable = createEntityTable();
+  private readonly prev: EntityTable = createEntityTable();
+  private curTick = -1;
+  private screen = new Float32Array(0);
+  private readonly viewProj = new Matrix4();
+  private readonly grid: HeightGrid;
+  private readonly keyTap = new DoubleTap();
+  private readonly clickTap = new DoubleTap();
+  private drag: { x: number; y: number; active: boolean } | null = null;
+  private readonly v = new Vector3();
+
+  constructor(deps: InputDeps) {
+    this.d = deps;
+    this.overlay = new SelectionOverlay(deps.scene);
+    const { info, sim } = deps;
+    this.grid = {
+      width: info.width,
+      height: info.height,
+      cellSize: CELL_SIZE,
+      maxTop: MAX_LEVEL * LEVEL_HEIGHT,
+      topAt: (cx, cy) => sim.heights[cy * info.width + cx] * LEVEL_HEIGHT,
+    };
+    const c = deps.canvas;
+    c.addEventListener("contextmenu", (e) => e.preventDefault());
+    c.addEventListener("pointerdown", (e) => this.onPointerDown(e));
+    c.addEventListener("pointermove", (e) => this.onPointerMove(e));
+    c.addEventListener("pointerup", (e) => this.onPointerUp(e));
+    window.addEventListener("keydown", (e) => this.onKeyDown(e));
+    window.addEventListener("blur", () => this.cancelDrag());
+  }
+
+  // ---------------------------------------------------------------- per frame
+
+  update(dt: number): void {
+    this.refreshTables();
+    const { cur, prev } = this;
+    const me = this.d.localPlayer;
+    this.selection.retain((id) => {
+      const r = cur.row[id];
+      return r >= 0 && cur.owner[r] === me;
+    });
+    const ids = this.selection.ids;
+    const alpha = Math.min(1, Math.max(0, (performance.now() - this.d.sim.curTime) / TICK_MS));
+    this.overlay.setRings(ids.length, (i, out) => {
+      const r = cur.row[ids[i]];
+      if (r < 0) return false;
+      let x = cur.pos[r * 3];
+      let z = cur.pos[r * 3 + 2];
+      const pr = prev.row[ids[i]];
+      if (pr >= 0) {
+        x = prev.pos[pr * 3] + (x - prev.pos[pr * 3]) * alpha;
+        z = prev.pos[pr * 3 + 2] + (z - prev.pos[pr * 3 + 2]) * alpha;
+      }
+      out[0] = x;
+      out[1] = this.groundAt(x, z);
+      out[2] = z;
+      out[3] = cur.type[r];
+      return true;
+    });
+    this.overlay.update(dt);
+  }
+
+  private groundAt = (x: number, z: number): number => {
+    const { width, height } = this.d.info;
+    const cx = Math.min(width - 1, Math.max(0, Math.floor(x / CELL_SIZE)));
+    const cz = Math.min(height - 1, Math.max(0, Math.floor(z / CELL_SIZE)));
+    return this.d.sim.heights[cz * width + cx] * LEVEL_HEIGHT;
+  };
+
+  private refreshTables(): void {
+    const { sim } = this.d;
+    if (sim.cur[0] === this.curTick) return;
+    this.curTick = sim.cur[0];
+    fillEntityTable(this.prev, sim.prev, this.groundAt);
+    fillEntityTable(this.cur, sim.cur, this.groundAt);
+  }
+
+  // ---------------------------------------------------------------- queries
+
+  /** Projects every entity to canvas pixels (into this.screen) and returns the canvas size. */
+  private project(): { w: number; h: number } {
+    this.refreshTables();
+    const { camera, canvas } = this.d;
+    camera.updateMatrixWorld();
+    this.viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const t = this.cur;
+    if (this.screen.length < t.count * 2) this.screen = new Float32Array(Math.max(t.count * 2, 1024));
+    // Pick against a point above the ground (unit centre), not the footprint.
+    for (let i = 0; i < t.count; i++) t.pos[i * 3 + 1] += PICK_HEIGHT;
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    projectPoints(this.viewProj.elements, t.pos, t.count, w, h, this.screen);
+    for (let i = 0; i < t.count; i++) t.pos[i * 3 + 1] -= PICK_HEIGHT;
+    return { w, h };
+  }
+
+  private local(e: { clientX: number; clientY: number }): [number, number] {
+    const r = this.d.canvas.getBoundingClientRect();
+    return [e.clientX - r.left, e.clientY - r.top];
+  }
+
+  private pickScale(): number {
+    return Math.min(2.5, Math.max(0.5, 95 / this.d.rts.distance));
+  }
+
+  /** Ground point under a canvas pixel, via ray → heightfield. */
+  groundUnder(px: number, py: number): { x: number; y: number; z: number; cx: number; cy: number } | null {
+    const { camera, canvas } = this.d;
+    camera.updateMatrixWorld();
+    const ndcX = (px / canvas.clientWidth) * 2 - 1;
+    const ndcY = -(py / canvas.clientHeight) * 2 + 1;
+    const o = camera.position;
+    const dir = this.v.set(ndcX, ndcY, 0.5).unproject(camera).sub(o).normalize();
+    return pickGround(o.x, o.y, o.z, dir.x, dir.y, dir.z, this.grid);
+  }
+
+  /** Selects like a click at canvas pixel (px, py). Exposed for tests / automation. */
+  clickSelect(px: number, py: number, mods: { shift: boolean; ctrl: boolean; double: boolean }): void {
+    const t0 = performance.now();
+    const { w, h } = this.project();
+    const me = this.d.localPlayer;
+    const row = pickAt(this.cur, this.screen, px, py, this.pickScale(), me);
+    if (row < 0) {
+      if (!mods.shift) this.selection.clear();
+    } else if (mods.ctrl || mods.double) {
+      const ids = selectTypeOnScreen(this.cur, this.screen, this.cur.type[row], me, w, h);
+      if (mods.shift) this.selection.addAll(ids);
+      else this.selection.set(ids);
+    } else if (mods.shift) this.selection.toggle(this.cur.id[row]);
+    else this.selection.set([this.cur.id[row]]);
+    this.lastSelectMs = performance.now() - t0;
+  }
+
+  /** Box-selects a canvas-pixel rectangle. Exposed for tests / automation. */
+  boxSelectRect(x0: number, y0: number, x1: number, y1: number, add: boolean): void {
+    const t0 = performance.now();
+    this.project();
+    const ids = boxSelect(this.cur, this.screen, normalizeRect(x0, y0, x1, y1), this.d.localPlayer);
+    if (add) this.selection.addAll(ids);
+    else this.selection.set(ids);
+    this.lastSelectMs = performance.now() - t0;
+  }
+
+  /** Smart order at a canvas pixel. Returns the order kind issued. */
+  orderAt(px: number, py: number, attackMove: boolean): SmartOrder {
+    const units = this.selectedMobile();
+    if (units.length === 0) return SmartOrder.None;
+    this.project();
+    const row = pickAt(this.cur, this.screen, px, py, this.pickScale());
+    const ground = this.groundUnder(px, py);
+    const t = this.cur;
+    const target: OrderTarget =
+      row >= 0
+        ? { entity: t.id[row], entityOwner: t.owner[row], x: t.pos[row * 3], z: t.pos[row * 3 + 2] }
+        : ground
+          ? { entity: -1, entityOwner: -1, x: ground.x, z: ground.z }
+          : { entity: -1, entityOwner: -1, x: Number.NaN, z: Number.NaN };
+    if (!Number.isFinite(target.x)) return SmartOrder.None;
+    const me = this.d.localPlayer;
+    const order = resolveSmartOrder(target, attackMove, (owner) => owner !== me);
+    const cmds = buildOrderCommands(order, me, units, target, (id) => t.type[t.row[id]] === EntityType.Unit);
+    this.d.sim.send(cmds);
+    this.ordersSent += cmds.length;
+    this.overlay.marker(target.x, this.groundAt(target.x, target.z), target.z, order);
+    return order;
+  }
+
+  private selectedMobile(): number[] {
+    const t = this.cur;
+    return this.selection.ids.filter((id) => {
+      const r = t.row[id];
+      return r >= 0 && t.owner[r] === this.d.localPlayer && isMobile(t.type[r]);
+    });
+  }
+
+  private alive = (id: number): boolean => {
+    const r = this.cur.row[id];
+    return r >= 0 && this.cur.owner[r] === this.d.localPlayer;
+  };
+
+  // ---------------------------------------------------------------- pointer
+
+  private onPointerDown(e: PointerEvent): void {
+    if (e.button === 2) {
+      if (this.terraformDelta !== 0) {
+        this.terraformDelta = 0;
+        return;
+      }
+      const [x, y] = this.local(e);
+      this.orderAt(x, y, isAttackMoveModifier(e));
+      return;
+    }
+    if (e.button !== 0) return;
+    const [x, y] = this.local(e);
+    if (this.terraformDelta !== 0) {
+      this.terraform(x, y);
+      return;
+    }
+    this.drag = { x, y, active: false };
+    this.d.canvas.setPointerCapture(e.pointerId);
+  }
+
+  private onPointerMove(e: PointerEvent): void {
+    const drag = this.drag;
+    if (!drag) return;
+    const [x, y] = this.local(e);
+    if (!drag.active && Math.hypot(x - drag.x, y - drag.y) >= DRAG_THRESHOLD_PX) drag.active = true;
+    if (drag.active) {
+      const r = this.d.canvas.getBoundingClientRect();
+      this.overlay.showBox(drag.x + r.left, drag.y + r.top, e.clientX, e.clientY);
+    }
+  }
+
+  private onPointerUp(e: PointerEvent): void {
+    if (e.button !== 0 || !this.drag) return;
+    const drag = this.drag;
+    this.cancelDrag();
+    const [x, y] = this.local(e);
+    if (drag.active) {
+      this.boxSelectRect(drag.x, drag.y, x, y, e.shiftKey);
+      this.clickTap.reset();
+      return;
+    }
+    const double = this.clickTap.tap("click", performance.now(), x, y);
+    this.clickSelect(x, y, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, double });
+  }
+
+  private cancelDrag(): void {
+    this.drag = null;
+    this.overlay.hideBox();
+  }
+
+  private terraform(px: number, py: number): void {
+    const hit = this.groundUnder(px, py);
+    if (!hit) return;
+    const t = this.cur;
+    const dozer = this.selection.ids.find((id) => t.row[id] >= 0 && t.type[t.row[id]] === EntityType.Dozer);
+    this.d.sim.send([
+      {
+        kind: CommandKind.Terraform,
+        player: this.d.localPlayer,
+        unit: dozer ?? NO_UNIT,
+        cx: hit.cx,
+        cy: hit.cy,
+        radius: BRUSH_RADIUS,
+        delta: this.terraformDelta,
+      },
+    ]);
+  }
+
+  // ---------------------------------------------------------------- keys
+
+  private onKeyDown(e: KeyboardEvent): void {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    const { action, group } = keyAction(e.code);
+    switch (action) {
+      case Action.Group: {
+        e.preventDefault();
+        if (e.repeat) return;
+        this.refreshTables();
+        const verb = groupVerb(e);
+        if (verb === GroupVerb.Assign) this.groups.assign(group, this.selection.ids);
+        else if (verb === GroupVerb.Add) this.groups.add(group, this.selection.ids);
+        else {
+          const ids = this.groups.recall(group, this.alive);
+          if (ids.length === 0) return;
+          this.selection.set(ids);
+          if (this.keyTap.tap(e.code, performance.now())) this.centerOn(ids);
+        }
+        return;
+      }
+      case Action.SelectArmy: {
+        this.refreshTables();
+        const t = this.cur;
+        const ids: number[] = [];
+        for (let i = 0; i < t.count; i++)
+          if (t.owner[i] === this.d.localPlayer && isMobile(t.type[i])) ids.push(t.id[i]);
+        this.selection.set(ids);
+        return;
+      }
+      case Action.Stop: {
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        const cmds = buildStopCommands(this.d.localPlayer, this.selectedMobile());
+        if (cmds.length) this.d.sim.send(cmds);
+        this.ordersSent += cmds.length;
+        return;
+      }
+      case Action.TerraformRaise:
+      case Action.TerraformLower:
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        this.terraformDelta = action === Action.TerraformRaise ? 1 : -1;
+        return;
+      case Action.Cancel:
+        if (this.terraformDelta !== 0) this.terraformDelta = 0;
+        else this.selection.clear();
+        this.cancelDrag();
+        return;
+    }
+  }
+
+  private centerOn(ids: readonly number[]): void {
+    const t = this.cur;
+    let sx = 0;
+    let sz = 0;
+    let n = 0;
+    for (const id of ids) {
+      const r = t.row[id];
+      if (r < 0) continue;
+      sx += t.pos[r * 3];
+      sz += t.pos[r * 3 + 2];
+      n++;
+    }
+    if (n > 0) this.d.rts.centerOn(sx / n, sz / n);
+  }
+}

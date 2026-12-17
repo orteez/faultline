@@ -105,8 +105,102 @@ function ffa4(): Script {
   };
 }
 
+/**
+ * Both armies walk one corridor (rows 44/46, clear of bedrock) in opposite directions while a storm of
+ * terrain edits rebuilds the cells under their feet: a sweeping brush that is undone 24 ticks later, a
+ * full-width trench (2-level cliff) cut and refilled 40 ticks later, and Dozer jobs. Every edit is
+ * paired with its inverse, so the corridor stays crossable and units really do walk end to end.
+ * Unit ids 16..23 are the tick-320 Train orders' output (re-check them if the start layout changes).
+ */
+function rebuildStorm(): Script {
+  const p0Trained = [16, 18, 20, 22];
+  const p1Trained = [17, 19, 21, 23];
+  const west = "hub0.x-8m"; // corridor ends, cells ~12 and ~100
+  const east = "hub0.x+168m";
+  const row0 = "hub0.y-40m"; // row 44 (player 0)
+  const row1 = "hub0.y-36m"; // row 46 (player 1)
+  const turns = new Map<number, Record<string, unknown>[]>();
+  const add = (tick: number, c: Record<string, unknown>) => {
+    const list = turns.get(tick);
+    if (list) list.push(c);
+    else turns.set(tick, [c]);
+  };
+  const move = (tick: number, player: number, units: string | number[], x: string, y: string) =>
+    add(tick, { kind: "move", player, units, x, y });
+  add(1, { kind: "build", player: 0, hub: 0, socket: 0, buildingType: 3 });
+  add(1, { kind: "build", player: 1, hub: 7, socket: 0, buildingType: 3 });
+  move(2, 0, "p0", west, row0);
+  move(2, 1, "p1", east, row1);
+  move(240, 0, "p0", east, row0);
+  move(240, 1, "p1", west, row1);
+  add(320, { kind: "train", player: 0, building: 14, unitType: 0, count: 5 });
+  add(320, { kind: "train", player: 1, building: 15, unitType: 9, count: 5 });
+  move(940, 0, p0Trained, west, row0);
+  move(940, 1, p1Trained, east, row1);
+  move(1000, 0, [1, 2, 3, 4, 5], west, row0);
+  move(1000, 1, [8, 9, 10, 11, 12], east, row1);
+  move(1180, 0, p0Trained, east, row0);
+  move(1180, 1, p1Trained, west, row1);
+  for (let i = 0; i < 205; i++) {
+    const tick = 10 + i * 8;
+    const brush = {
+      kind: "terraform",
+      unit: "none",
+      cx: `hub0.x+${2 + ((i * 11) % 82)}`,
+      cy: `hub0.y-${21 - (i % 5)}`, // rows 43..47
+      radius: 1 + (i % 3),
+    };
+    const d = i % 2 === 0 ? 1 : -1;
+    add(tick, { ...brush, player: i % 2, delta: d });
+    add(tick + 24, { ...brush, player: 1 - (i % 2), delta: -d });
+    if (i % 8 === 0) {
+      const trench = {
+        kind: "terraform",
+        player: (i >> 3) % 2,
+        unit: "none",
+        cx: `hub0.x+${6 + ((i * 13) % 76)}`,
+        cy: "hub0.y-19",
+        radius: 3,
+      };
+      add(tick + 4, { ...trench, delta: -2 });
+      add(tick + 44, { ...trench, delta: 2 });
+    }
+  }
+  for (let k = 0, tick = 40; tick < 1700; k++, tick += 300) {
+    add(tick, {
+      kind: "terraform",
+      player: 0,
+      unit: "p0.dozer",
+      cx: `hub0.x+${4 + k * 6}`,
+      cy: "hub0.y-20",
+      radius: 1,
+      delta: k % 2 ? 1 : -1,
+    });
+    add(tick, {
+      kind: "terraform",
+      player: 1,
+      unit: "p1.dozer",
+      cx: `hub0.x+${80 - k * 6}`,
+      cy: "hub0.y-18",
+      radius: 1,
+      delta: k % 2 ? -1 : 1,
+    });
+  }
+  return {
+    name: "rebuild-storm",
+    description:
+      "Both armies walk one corridor in opposite directions while hundreds of terrain edits (sweeping raise/undo brushes, trenches cut and refilled, Dozer jobs) rebuild the cells under their path; stresses region rebuilds now and flow-field invalidation later.",
+    seed: 6006,
+    ticks: 1800,
+    mode: "1v1",
+    config: { width: 128, height: 128, players: 2, startingSupply: 1500, chargeTerraform: false },
+    commands: [...turns.keys()].sort((a, b) => a - b).map((tick) => turn(tick, ...(turns.get(tick) ?? []))),
+  };
+}
+
 export const SCENARIOS: Record<string, () => Script> = {
   "terraform-spam": terraformSpam,
   "mass-move": massMove,
   "ffa-4p": ffa4,
+  "rebuild-storm": rebuildStorm,
 };

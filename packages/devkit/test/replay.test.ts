@@ -128,6 +128,18 @@ describe("golden helpers", () => {
     expect(checkGolden({ ...g, doc: loadReplayFile(path) }).ok).toBe(true);
   });
 
+  it("`fl golden create <name>` records from golden/scripts/<name>.json, and `golden update` keeps it", async () => {
+    const dir = join(tmp, "corpus");
+    const io = captureIo();
+    expect(await main(["golden", "create", "rejection", "--dir", dir], io)).toBe(0);
+    const doc = loadReplayFile(join(dir, "rejection.json"));
+    expect(doc.name).toBe("rejection");
+    expect(doc.config.startingSupply).toBe(1500);
+    const upd = captureIo();
+    expect(await main(["golden", "update", "--dir", dir], upd)).toBe(0);
+    expect(upd.text()).toContain("UNCHANGED rejection.json");
+  });
+
   it("a golden recorded with an older SIM_VERSION asks for `fl golden update` and update accepts it", () => {
     const doc = record(script);
     const old = {
