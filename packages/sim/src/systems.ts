@@ -12,6 +12,7 @@ import type { Effect } from "@faultline/content";
 import { length } from "@faultline/fixed";
 import {
   CELL_POS_SHIFT,
+  CHUNK_SHIFT,
   GRID_SHIFT,
   MAX_HEIGHT,
   NEUTRAL_PLAYER,
@@ -23,6 +24,9 @@ import {
 import { EntityType, NO_ENTITY, Order, StatusSlot } from "./entities.ts";
 import { ArmorClass, TargetMask, UnitFlag } from "./game-content.ts";
 import { cellsInSquare, chunkOfCell, edgePassable } from "./heightfield.ts";
+import { moveClassOfArmor } from "./pathing/classes.ts";
+import { DIR_X, DIR_Y } from "./pathing/local.ts";
+import { NO_REGION } from "./regions.ts";
 import { shapeCells } from "./shapes.ts";
 import type { Sim } from "./sim.ts";
 import { applyTerraform } from "./terraform.ts";
@@ -415,11 +419,12 @@ function tryMove(sim: Sim, id: number, from: number, mx: number, my: number): bo
 }
 
 /**
- * PATHING SEAM (ADR-0009). Movement is straight-line toward (targetX, targetY) with
- * obstacle sliding: when the direct step crosses a cliff or crystal, the unit slides along
- * the major axis, then the minor one; after STUCK_LIMIT blocked ticks it gives up.
- * The flow-field ticket replaces the direction computed here with the cached per-chunk
- * field for (destination, chunk); speed modifiers, sliding and stuck detection stay.
+ * Ground steering (ADR-0009). The direction comes from the cached flow field of the unit's
+ * (destination, chunk): the unit heads for the centre of the neighbour cell the field points to.
+ * Straight-line steering toward (targetX, targetY) is used for aircraft, inside the goal's own
+ * chunk region (same chunk and same connectivity region), on the goal cell, and whenever no field
+ * is available yet. Obstacle sliding (major axis, then minor) and stuck detection are unchanged:
+ * after STUCK_LIMIT blocked ticks the unit gives up.
  */
 function moveUnit(sim: Sim, id: number, flying: boolean, sp: number): void {
   const e = sim.world.entities;
@@ -437,14 +442,40 @@ function moveUnit(sim: Sim, id: number, flying: boolean, sp: number): void {
     if (o === Order.Move || o === Order.AttackMove) e.order[id] = Order.Idle;
     return;
   }
-  const sx = Math.trunc((dx * sp) / dist);
-  const sy = Math.trunc((dy * sp) / dist);
   if (flying) {
-    e.posX[id] = px + sx;
-    e.posY[id] = py + sy;
+    e.posX[id] = px + Math.trunc((dx * sp) / dist);
+    e.posY[id] = py + Math.trunc((dy * sp) / dist);
     return;
   }
-  const from = (py >> CELL_POS_SHIFT) * sim.world.width + (px >> CELL_POS_SHIFT);
+  const w = sim.world;
+  const W = w.width;
+  const fx = px >> CELL_POS_SHIFT;
+  const fy = py >> CELL_POS_SHIFT;
+  const from = fy * W + fx;
+  let mx = dx;
+  let my = dy;
+  let md = dist;
+  const gx = e.targetX[id] >> CELL_POS_SHIFT;
+  const gy = e.targetY[id] >> CELL_POS_SHIFT;
+  const goal = gy * W + gx;
+  const region = w.regions.cellRegion[from];
+  const direct =
+    goal === from ||
+    (fx >> CHUNK_SHIFT === gx >> CHUNK_SHIFT &&
+      fy >> CHUNK_SHIFT === gy >> CHUNK_SHIFT &&
+      region !== NO_REGION &&
+      region === w.regions.cellRegion[goal]);
+  if (!direct) {
+    const cls = moveClassOfArmor(sim.content.uArmor[e.def[id]]);
+    const k = sim.pathing.steer(id, cls, from, goal, e.stuck[id] > 0 ? 2 : 1);
+    if (k < 8) {
+      mx = (fx + DIR_X[k]) * 131072 + 65536 - px;
+      my = (fy + DIR_Y[k]) * 131072 + 65536 - py;
+      md = length(mx, my);
+    }
+  }
+  const sx = Math.trunc((mx * sp) / md);
+  const sy = Math.trunc((my * sp) / md);
   let ok = tryMove(sim, id, from, sx, sy);
   if (!ok) {
     const ax = sx >= 0 ? sp : -sp;
@@ -461,11 +492,13 @@ function moveUnit(sim: Sim, id: number, flying: boolean, sp: number): void {
   if (++e.stuck[id] >= STUCK_LIMIT) {
     e.moving[id] = 0;
     e.stuck[id] = 0;
+    sim.pathing.stats.giveUps++;
     if (e.order[id] !== Order.Terraform) e.order[id] = Order.Idle;
   }
 }
 
 export function movementSystem(sim: Sim): void {
+  sim.pathing.update(sim.tick);
   const w = sim.world;
   const e = w.entities;
   const c = sim.content;
