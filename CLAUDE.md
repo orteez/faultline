@@ -6,22 +6,22 @@ For a list of every tool, see [docs/plan/DEV-TOOLS.md](docs/plan/DEV-TOOLS.md).
 
 ## Repo map
 
-| Path | What | Notes |
-|---|---|---|
-| `packages/fixed` | Q16.16 fixed-point math, trig LUTs, isqrt, seeded PRNG | Deterministic core. `lut.generated.ts` is **generated**: run `pnpm gen:lut` and never edit it by hand |
-| `packages/sim` | Deterministic simulation: SoA ECS, heightfield, terraform, state hash, worker host | Deterministic core. `SIM_VERSION` is in `src/constants.ts` |
-| `packages/content` | Leaders, powers, units, buildings, disasters as typed TS data, plus `validate()` | `CONTENT_VERSION` is a hash of the data and is never edited by hand |
-| `packages/protocol` | Binary command codec, message framing, handshake, `PROTOCOL_VERSION` | The Go mirror is in `server/internal/protocol` |
-| `packages/devkit` | The `fl` developer CLI: scaffolding, tables, replays, goldens, version guards, bench | Golden replays are in `packages/devkit/golden/` |
-| `packages/arena` | `@faultline/arena`: fast headless matches, batches, sweeps (`pnpm fl sim …`) | See "Simulating games fast" below |
-| `packages/map` | FMAP map format, validator, generator, `faultline-map` CLI | Starter maps in `maps/` are generated |
-| `packages/art-tokens` | Art direction as code (palettes, team colours, ramps) | `generated/` is produced by `pnpm --filter @faultline/art-tokens gen` |
-| `packages/asset-tools` | `fl-assets` asset pipeline CLI (optimize, budget, manifest) | |
-| `apps/client` | Vite + three.js game client (WebGPU with a WebGL2 fallback) | |
-| `apps/editor` | Map Builder (Vite + three.js) | |
-| `server/` | Go 1.24 module: `cmd/relay` (lockstep relay), `cmd/api` | |
-| `docs/adr` | Binding architecture decisions | Read ADR-0003, 0004, 0005, 0012, 0013 and 0014 before touching the sim |
-| `docs/plan` | Roadmap, workstreams, backlog, dev tools | |
+| Path                   | What                                                                                 | Notes                                                                                                 |
+| ---------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `packages/fixed`       | Q16.16 fixed-point math, trig LUTs, isqrt, seeded PRNG                               | Deterministic core. `lut.generated.ts` is **generated**: run `pnpm gen:lut` and never edit it by hand |
+| `packages/sim`         | Deterministic simulation: SoA ECS, heightfield, terraform, state hash, worker host   | Deterministic core. `SIM_VERSION` is in `src/constants.ts`                                            |
+| `packages/content`     | Leaders, powers, units, buildings, disasters as typed TS data, plus `validate()`     | `CONTENT_VERSION` is a hash of the data and is never edited by hand                                   |
+| `packages/protocol`    | Binary command codec, message framing, handshake, `PROTOCOL_VERSION`                 | The Go mirror is in `server/internal/protocol`                                                        |
+| `packages/devkit`      | The `fl` developer CLI: scaffolding, tables, replays, goldens, version guards, bench | Golden replays are in `packages/devkit/golden/`                                                       |
+| `packages/arena`       | `@faultline/arena`: fast headless matches, batches, sweeps (`pnpm fl sim …`)         | See "Simulating games fast" below                                                                     |
+| `packages/map`         | FMAP map format, validator, generator, `faultline-map` CLI                           | Starter maps in `maps/` are generated                                                                 |
+| `packages/art-tokens`  | Art direction as code (palettes, team colours, ramps)                                | `generated/` is produced by `pnpm --filter @faultline/art-tokens gen`                                 |
+| `packages/asset-tools` | `fl-assets` asset pipeline CLI (optimize, budget, manifest)                          |                                                                                                       |
+| `apps/client`          | Vite + three.js game client (WebGPU with a WebGL2 fallback)                          |                                                                                                       |
+| `apps/editor`          | Map Builder (Vite + three.js)                                                        |                                                                                                       |
+| `server/`              | Go 1.24 module: `cmd/relay` (lockstep relay), `cmd/api`                              |                                                                                                       |
+| `docs/adr`             | Binding architecture decisions                                                       | Read ADR-0003, 0004, 0005, 0012, 0013 and 0014 before touching the sim                                |
+| `docs/plan`            | Roadmap, workstreams, backlog, dev tools                                             |                                                                                                       |
 
 Each package's public API is its `src/index.ts`. Import other packages by name (`@faultline/sim`) and never by deep path.
 
@@ -69,11 +69,11 @@ Every client runs the same simulation from the same commands. Any divergence is 
 
 ## Version-bump rules (ADR-0013)
 
-| Constant | Bump when | How to verify |
-|---|---|---|
-| `SIM_VERSION` (`packages/sim/src/constants.ts`) | **Any** change that can alter a state hash for the same seed and commands: sim or fixed code, constants, LUTs, PRNG use, iteration order | `pnpm fl golden check` fails → bump, then `pnpm fl golden update` in the same PR |
-| `PROTOCOL_VERSION` (`packages/protocol/src/version.ts` **and** `server/internal/protocol`) | Any change to wire bytes (fields, message types, encoding) | Regenerate the protocol golden vectors, then `go test ./...` |
-| `CONTENT_VERSION` | Never by hand: it is a hash of the content data | `pnpm fl content diff origin/main`; run `pnpm fl golden update` if goldens record the old value |
+| Constant                                                                                   | Bump when                                                                                                                                | How to verify                                                                                   |
+| ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `SIM_VERSION` (`packages/sim/src/constants.ts`)                                            | **Any** change that can alter a state hash for the same seed and commands: sim or fixed code, constants, LUTs, PRNG use, iteration order | `pnpm fl golden check` fails → bump, then `pnpm fl golden update` in the same PR                |
+| `PROTOCOL_VERSION` (`packages/protocol/src/version.ts` **and** `server/internal/protocol`) | Any change to wire bytes (fields, message types, encoding)                                                                               | Regenerate the protocol golden vectors, then `go test ./...`                                    |
+| `CONTENT_VERSION`                                                                          | Never by hand: it is a hash of the content data                                                                                          | `pnpm fl content diff origin/main`; run `pnpm fl golden update` if goldens record the old value |
 
 `pnpm fl versions check --base origin/main` enforces all three. It ignores comment-only and formatting-only edits.
 
@@ -115,12 +115,12 @@ AI stuck?") quickly. It plays real matches headlessly with the actual sim and co
 write your own approximate combat model. Every subcommand accepts `--json`, which prints machine-readable output for
 agents. Run `pnpm fl sim --help` for the exact flags.
 
-| Command | Use it to |
-|---|---|
-| `pnpm fl sim match [--seed N] [--json]` | Play one headless match and get the result, length, final hash and key stats |
-| `pnpm fl sim batch [--games N] [--json]` | Play many seeds and get aggregate win rates, durations and distributions |
-| `pnpm fl sim sweep [--param …] [--json]` | Vary a parameter over a range and see how outcomes move |
-| `pnpm fl sim compare [--base <ref>] [--json]` | Compare outcome distributions before and after a change (A/B) |
+| Command                                       | Use it to                                                                    |
+| --------------------------------------------- | ---------------------------------------------------------------------------- |
+| `pnpm fl sim match [--seed N] [--json]`       | Play one headless match and get the result, length, final hash and key stats |
+| `pnpm fl sim batch [--games N] [--json]`      | Play many seeds and get aggregate win rates, durations and distributions     |
+| `pnpm fl sim sweep [--param …] [--json]`      | Vary a parameter over a range and see how outcomes move                      |
+| `pnpm fl sim compare [--base <ref>] [--json]` | Compare outcome distributions before and after a change (A/B)                |
 
 Tips for agents: always pass `--json` and parse the output instead of scraping text. Keep batches small while iterating
 and scale up to confirm. Record the seed of any interesting match and turn it into a replay with

@@ -50,6 +50,12 @@
       "path": "packages/devkit/test"
     },
     {
+      "path": "packages/arena"
+    },
+    {
+      "path": "packages/arena/test"
+    },
+    {
       "path": "apps/client"
     },
     {

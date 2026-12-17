@@ -2,6 +2,7 @@
  * Boot shell. Deliberately tiny: paints immediately, starts the sim worker (map
  * generation runs in parallel), then lazy-loads the three.js game view.
  */
+import type { SimConfig } from "@faultline/sim";
 import { SimClient, type WorldInfo } from "./sim-client.ts";
 
 const LOCAL_PLAYER = 0;
@@ -12,16 +13,28 @@ const boot = document.getElementById("boot") as HTMLElement;
 
 const params = new URLSearchParams(location.search);
 const seed = Number.parseInt(params.get("seed") ?? "", 10);
-const sim = new SimClient(
-  {
-    seed: Number.isFinite(seed) ? seed >>> 0 : 20261216,
-    width: 128,
-    height: 128,
-    players: 2,
-    startingSupply: 5000,
-  },
-  LOCAL_PLAYER,
-);
+const baseConfig: SimConfig = {
+  seed: Number.isFinite(seed) ? seed >>> 0 : 20261216,
+  width: 128,
+  height: 128,
+  players: 2,
+  startingSupply: 5000,
+};
+
+/** ?map=playtest → the map handed over by the Map Builder (lazy chunk; procedural map otherwise). */
+async function simConfig(): Promise<SimConfig> {
+  if (params.get("map") !== "playtest") return baseConfig;
+  const { readPlaytestMap } = await import("./playtest.ts");
+  const pt = await readPlaytestMap();
+  if (!pt) {
+    console.warn("?map=playtest but no map was handed over; using a procedural map");
+    return baseConfig;
+  }
+  document.title = `Playtest: ${pt.id} · Faultline`;
+  return { ...baseConfig, width: pt.map.width, height: pt.map.height, players: pt.players, map: pt.map };
+}
+
+const sim = new SimClient(await simConfig(), LOCAL_PLAYER);
 
 const worldReady = new Promise<WorldInfo>((resolve) => {
   sim.onReady = resolve;

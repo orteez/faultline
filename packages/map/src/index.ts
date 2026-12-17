@@ -8,6 +8,7 @@ export * from "./grid.ts";
 export * from "./migrate.ts";
 export * from "./preview.ts";
 export * from "./rle.ts";
+export * from "./sim-map.ts";
 export * from "./starters.ts";
 export * from "./symmetry.ts";
 export * from "./types.ts";

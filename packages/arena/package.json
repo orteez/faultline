@@ -1,0 +1,28 @@
+{
+  "name": "@faultline/arena",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Headless Faultline arena: deterministic bots, fast matches, worker-thread batches, sweeps and A/B comparisons (Node only).",
+  "type": "module",
+  "sideEffects": false,
+  "bin": {
+    "fl-sim": "./bin/fl-sim.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "sim": "node bin/fl-sim.mjs",
+    "bench": "node bin/fl-sim.mjs bench"
+  },
+  "dependencies": {
+    "@faultline/content": "workspace:*",
+    "@faultline/fixed": "workspace:*",
+    "@faultline/protocol": "workspace:*",
+    "@faultline/sim": "workspace:*"
+  }
+}

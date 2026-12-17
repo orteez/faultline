@@ -5,7 +5,6 @@
  */
 import { fromInt, type Rng } from "@faultline/fixed";
 import { ANCHOR_RADIUS_CELLS, CELL_M, MAX_HEIGHT } from "./constants.ts";
-import { EntityType } from "./entities.ts";
 import { cellsInSquare } from "./heightfield.ts";
 import { CellFlag, TerrainType } from "./terrain.ts";
 import type { World } from "./world.ts";
@@ -30,7 +29,96 @@ export interface MapInfo {
   hubCells: number[];
 }
 
+/** Match objectives in cells (see layout in `proceduralLayout`). */
+export interface MapLayout {
+  /** Main base pad per player slot. */
+  starts: { x: number; y: number }[];
+  /** Claimable expansion pads. */
+  pads: { x: number; y: number }[];
+  /** Resource nodes (extractor sites); supply 0 = use tuning default. */
+  nodes: { x: number; y: number; supply: number }[];
+  /** Control points; radius in cells (0 = tuning default). */
+  controlPoints: { x: number; y: number; radius: number }[];
+}
+
+function mapCenter(world: World): [number, number] {
+  return [(world.width / 2) | 0, (world.height / 2) | 0];
+}
+
+/** Five control points: the centre plus four at (3/8, 3/8)-style diagonals (symmetric for 2/4 players). */
+export function controlPointCells(world: World): [number, number][] {
+  const W = world.width;
+  const H = world.height;
+  const x = ((W * 3) / 8) | 0;
+  const y = ((H * 3) / 8) | 0;
+  // Point-symmetric pairs (cell c ↔ cell W-1-x, H-1-y); the centre is off by half a cell on even sizes.
+  return [
+    [(W / 2) | 0, (H / 2) | 0],
+    [x, y],
+    [W - 1 - x, y],
+    [x, H - 1 - y],
+    [W - 1 - x, H - 1 - y],
+  ];
+}
+
+/** Point-mirror of a cell through the map centre (180° rotation). */
+function mirrorCell(world: World, x: number, y: number): [number, number] {
+  return [world.width - 1 - x, world.height - 1 - y];
+}
+
+/**
+ * Objectives for the procedural map: hub pads from HUB_LAYOUT, one expansion pad per player
+ * 2/5 of the way to the centre (on the hub→centre lane), `nodesPerPad` resource nodes per pad,
+ * and five control points on carved lanes.
+ */
+export function proceduralLayout(world: World, nodesPerPad: number): MapLayout {
+  const [mx, my] = mapCenter(world);
+  const starts: MapLayout["starts"] = [];
+  const pads: MapLayout["pads"] = [];
+  const nodes: MapLayout["nodes"] = [];
+  // Odd players are the point-mirror of the preceding even player, so the layout is exactly
+  // symmetric for even player counts (no positional advantage between paired slots).
+  const addNodes = (x: number, y: number, mirror: boolean) => {
+    // (x, y) is the even player's site; mirrored nodes are that player's nodes rotated.
+    for (let k = 0; k < nodesPerPad; k++) {
+      const ox = k % 2 === 0 ? -6 : 6;
+      const oy = ((k >> 1) + 1) * (y < my ? -4 : 4);
+      const nx = clampCell(x + ox, world.width);
+      const ny = clampCell(y + oy, world.height);
+      const [fx, fy] = mirror ? mirrorCell(world, nx, ny) : [nx, ny];
+      nodes.push({ x: fx, y: fy, supply: 0 });
+    }
+  };
+  const padOf = (p: number): [number, number] => {
+    const [hx, hy] = hubCell(world, p);
+    return [hx + ((((mx - hx) * 2) / 5) | 0), hy + ((((my - hy) * 2) / 5) | 0)];
+  };
+  const paired = (p: number) => p % 2 === 1 && p - 1 >= 0;
+  for (let p = 0; p < world.players; p++) {
+    const [hx, hy] = hubCell(world, p);
+    starts.push({ x: hx, y: hy });
+    if (paired(p)) addNodes(...hubCell(world, p - 1), true);
+    else addNodes(hx, hy, false);
+  }
+  for (let p = 0; p < world.players; p++) {
+    const [px, py] = paired(p) ? mirrorCell(world, ...padOf(p - 1)) : padOf(p);
+    pads.push({ x: px, y: py });
+    if (paired(p)) addNodes(...padOf(p - 1), true);
+    else addNodes(px, py, false);
+  }
+  const controlPoints = controlPointCells(world).map(([x, y]) => ({ x, y, radius: 0 }));
+  return { starts, pads, nodes, controlPoints };
+}
+
+function clampCell(v: number, n: number): number {
+  return v < 0 ? 0 : v >= n ? n - 1 : v;
+}
+
 export function hubCell(world: World, player: number): [number, number] {
+  if (player % 2 === 1) {
+    const [x, y] = hubCell(world, player - 1);
+    return mirrorCell(world, x, y);
+  }
   const [fx, fy] = HUB_LAYOUT[player];
   return [((world.width * fx) / 8) | 0, ((world.height * fy) / 8) | 0];
 }
@@ -127,6 +215,11 @@ export function generateTerrain(world: World, rng: Rng): MapInfo {
       markLane(a[0], a[1], b[0], b[1]);
     }
   }
+  // Match layout lanes: every hub to the centre, and the centre to each control point,
+  // so straight-line movement can always reach the objectives.
+  const [mx, my] = mapCenter(world);
+  for (const [hx, hy] of hubs) markLane(hx, hy, mx, my);
+  for (const [cx, cy] of controlPointCells(world)) markLane(mx, my, cx, cy);
   for (const [hx, hy] of hubs) for (const c of cellsInSquare(world, hx, hy, 5)) lane[c] = 1;
 
   // 5. Blend terrain around lanes so they are reachable from the sides:
@@ -147,6 +240,18 @@ export function generateTerrain(world: World, rng: Rng): MapInfo {
       world.terrain[c] = TerrainType.Grass;
     }
   }
+  // 6. Even player counts: make the whole map point-symmetric (cell c ↔ cell n-1-c), so paired
+  //    slots (0↔1, 2↔3) have identical terrain. Slot fairness matters more than variety here.
+  if (world.players % 2 === 0) {
+    const n = world.cellCount;
+    for (let c = (n + 1) >> 1; c < n; c++) {
+      const m = n - 1 - c;
+      world.heights[c] = world.heights[m];
+      world.terrain[c] = world.terrain[m];
+      world.flags[c] = world.flags[m];
+    }
+  }
+
   // Hub pads are not bedrock (they're footprint + anchor) — keep lanes bedrock only.
   const hubCells: number[] = [];
   for (let p = 0; p < hubs.length; p++) {
@@ -202,19 +307,4 @@ export function cellCenter(cell: number, width: number): [number, number] {
   const y = (cell / width) | 0;
   const x = cell - y * width;
   return [fromInt(x * CELL_M + 1), fromInt(y * CELL_M + 1)];
-}
-
-/** Creates each player's hub, starting squad (GDD: 6 units) and a Dozer. */
-export function spawnStartingEntities(world: World, info: MapInfo): void {
-  const e = world.entities;
-  for (let p = 0; p < info.hubCells.length; p++) {
-    const [hx, hy] = cellCenter(info.hubCells[p], world.width);
-    e.create(EntityType.Hub, p, hx, hy, 2000);
-    for (let i = 0; i < 7; i++) {
-      const ox = fromInt(((i % 4) - 1) * 3);
-      const oy = fromInt(8 + ((i / 4) | 0) * 3);
-      const id = e.create(i === 6 ? EntityType.Dozer : EntityType.Unit, p, hx + ox, hy + (p % 2 === 0 ? oy : -oy), 100);
-      e.speed[id] = i === 6 ? 13107 : 16384; // 4 m/s and 5 m/s at 20 Hz, Q16.16 m/tick
-    }
-  }
 }

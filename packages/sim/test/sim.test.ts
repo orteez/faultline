@@ -84,7 +84,7 @@ describe("Sim", () => {
     const start = sim.world.entities.posX[unitsOf(sim, 0)[0]];
     for (let i = 0; i < 200; i++) {
       sim.step();
-      for (const ev of sim.events) terraformResults.push(ev.ok);
+      for (const ev of sim.events) if (ev.type === "terraform") terraformResults.push(ev.ok);
     }
     expect(terraformResults.length).toBe(40);
     expect(terraformResults.filter(Boolean).length).toBeGreaterThan(10);
@@ -111,7 +111,7 @@ describe("Sim", () => {
     const h0 = sim.stateHash();
     // Stable across runs within this build:
     expect(new Sim({ seed: 1 }).stateHash()).toBe(h0);
-    expect(runReplay(1, script(sim), 120)).toMatchInlineSnapshot(`4235469433`);
+    expect(runReplay(1, script(sim), 120)).toMatchInlineSnapshot(`1568673617`);
   });
 
   it("ignores commands from invalid players and for units they don't own", () => {

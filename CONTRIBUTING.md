@@ -15,21 +15,21 @@ Requirements: Node 22 (see `.nvmrc`), pnpm 10 (via corepack), and Go 1.24 for `s
 
 ## Everyday workflows
 
-| I want to… | Run |
-|---|---|
-| Play the client locally | `pnpm dev` (http://localhost:5173) |
-| Run the relay | `cd server && go run ./cmd/relay` (`RELAY_ADDR`, default `:8080`) |
-| Edit maps | `pnpm --filter @faultline/editor dev` (http://localhost:5174) |
-| Run every check | `pnpm lint && pnpm typecheck && pnpm test` |
-| Test one package | `pnpm vitest run --project @faultline/sim` |
-| Format my changes | `npx biome check --write <paths>` |
-| Add a unit/leader/power/building/disaster | `pnpm fl new unit vg_my_tank --role mainTank` |
-| See balance tables | `pnpm fl content table --md` |
-| See what content changed | `pnpm fl content diff origin/main` |
-| Check determinism | `pnpm fl golden check` |
-| Check version bumps | `pnpm fl versions check --base origin/main` |
-| Benchmark the sim | `pnpm fl bench sim --entities 400` |
-| Simulate many matches | `pnpm fl sim batch --json` (`@faultline/arena`) |
+| I want to…                                | Run                                                               |
+| ----------------------------------------- | ----------------------------------------------------------------- |
+| Play the client locally                   | `pnpm dev` (http://localhost:5173)                                |
+| Run the relay                             | `cd server && go run ./cmd/relay` (`RELAY_ADDR`, default `:8080`) |
+| Edit maps                                 | `pnpm --filter @faultline/editor dev` (http://localhost:5174)     |
+| Run every check                           | `pnpm lint && pnpm typecheck && pnpm test`                        |
+| Test one package                          | `pnpm vitest run --project @faultline/sim`                        |
+| Format my changes                         | `npx biome check --write <paths>`                                 |
+| Add a unit/leader/power/building/disaster | `pnpm fl new unit vg_my_tank --role mainTank`                     |
+| See balance tables                        | `pnpm fl content table --md`                                      |
+| See what content changed                  | `pnpm fl content diff origin/main`                                |
+| Check determinism                         | `pnpm fl golden check`                                            |
+| Check version bumps                       | `pnpm fl versions check --base origin/main`                       |
+| Benchmark the sim                         | `pnpm fl bench sim --entities 400`                                |
+| Simulate many matches                     | `pnpm fl sim batch --json` (`@faultline/arena`)                   |
 
 All the tools are listed in [docs/plan/DEV-TOOLS.md](docs/plan/DEV-TOOLS.md).
 

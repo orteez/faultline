@@ -103,6 +103,29 @@ jobs:
       - run: go test -race -count=1 ./...
       - run: go build ./cmd/...
 
+  arena-smoke:
+    name: arena smoke (headless matches, slot fairness)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: 20-seed batch; fail on errors or slot bias outside 35-65% (ADR-0019)
+        shell: bash
+        run: |
+          pnpm -s fl sim batch --seeds 20 --json > batch.json
+          node -e '
+            const a = JSON.parse(require("fs").readFileSync("batch.json","utf8")).aggregate;
+            const p = a.bySlot.slot0.p;
+            console.log(`matches=${a.matches} slot0 winrate=${p} medianSec=${a.durationSec.median}`);
+            if (a.matches === 0 || p < 0.35 || p > 0.65) process.exit(1);
+          '
+
   determinism:
     name: determinism (sim golden replays)
     runs-on: ubuntu-latest

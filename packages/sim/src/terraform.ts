@@ -37,6 +37,8 @@ export interface TerraformOptions {
   charge?: boolean;
   /** Skip the anti-wall-in check (map scripts only). Default false. */
   skipConnectivity?: boolean;
+  /** Supply per 9 cells at 1x (content rules.terrain.dozerActionCostSupply). Default TERRAFORM_BASE_COST. */
+  baseCost?: number;
 }
 
 const reject = (reason: TerraformReason, cell = -1): TerraformResult => ({
@@ -60,8 +62,8 @@ export function levelCostHalves(baseH: number, oldH: number, newH: number): numb
 }
 
 /** Supply cost: TERRAFORM_BASE_COST per 9 cells at 1x, rounded up. */
-export function terraformCost(sumHalves: number): number {
-  const num = TERRAFORM_BASE_COST * sumHalves;
+export function terraformCost(sumHalves: number, base: number = TERRAFORM_BASE_COST): number {
+  const num = base * sumHalves;
   return Math.trunc((num + 17) / 18);
 }
 
@@ -111,7 +113,7 @@ export function applyTerraform(
   if (changedCells.length === 0) return reject("no_change");
 
   const charge = opts.charge === true && player !== NEUTRAL_PLAYER;
-  const cost = charge ? terraformCost(halves) : 0;
+  const cost = charge ? terraformCost(halves, opts.baseCost) : 0;
   if (charge && world.supply[player] < cost * 65536) return reject("insufficient_supply");
 
   // Apply.

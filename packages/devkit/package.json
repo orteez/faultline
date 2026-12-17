@@ -2,7 +2,7 @@
   "name": "@faultline/devkit",
   "version": "0.0.0",
   "private": true,
-  "description": "Faultline developer toolkit: the `fl` CLI (content scaffolding/tables/diffs, replays, golden determinism suite, version guards, sim bench, `fl sim` → @faultline/arena).",
+  "description": "Faultline developer toolkit: the `fl` CLI (content scaffolding/tables/diffs, replays, golden determinism suite, version guards, sim bench, `fl sim` \u2192 @faultline/arena).",
   "type": "module",
   "sideEffects": false,
   "bin": {
@@ -19,6 +19,7 @@
     "fl": "node bin/fl.mjs"
   },
   "dependencies": {
+    "@faultline/arena": "workspace:*",
     "@faultline/content": "workspace:*",
     "@faultline/fixed": "workspace:*",
     "@faultline/protocol": "workspace:*",
