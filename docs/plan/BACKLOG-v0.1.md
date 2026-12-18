@@ -51,11 +51,11 @@ Capacity check: 5 weeks × ~6 contributors × ~8 pts/wk ≈ 240 pts; open work i
 | FL-031 | Terraform preview ghost (cost, validity green/red, reason tooltip) | UX | 5 | FL-020, FL-030 | DONE | ghost matches sim result 100% in 500 random edits; red flash on rejection |
 | FL-032 | Golden replay format + recorder/player + 5-replay corpus | OPS | 5 | FL-023, FL-028 | DONE
 | FL-033 | Cross-browser determinism CI (Playwright chromium/firefox/webkit) | OPS | 5 | FL-032 | | identical checkpoint hashes in all 3 engines on every PR; job < 8 min |
-| FL-034 | Perf HUD + bench scenes (`units300`, `terraform_path_2tick`) | OPS | 5 | FL-027, FL-018 | | exports JSON (frame p50/p95, tick p95, edit→field ticks); CI nightly trend |
+| FL-034 | Perf HUD + bench scenes (`units300`, `terraform_path_2tick`) | OPS | 5 | FL-027, FL-018 | DONE | exports JSON (frame p50/p95, tick p95, edit→field ticks); CI nightly trend |
 | FL-035 | Worker clock + background tab handling (catch-up, away heartbeat) | SIM | 3 | FL-023 | DONE
 | FL-036 | Terraform juice v0: dust puffs, debris chunks, camera nudge, placeholder thump SFX | REN | 5 | FL-026 | DONE | playtesters rate feel; reduced-motion setting disables nudge |
 | FL-037 | Sandbox map + scenario loader (JSON heightmap, bedrock lanes, 2 hubs) | CON | 3 | FL-009 | DONE (`maps/` + Map Builder)
-| FL-038 | Telemetry v0: local event log (edits, rejections, path rebuild cost) + opt-in export | OPS | 3 | FL-023 | | schema versioned per [ADR-0018](../adr/0018-telemetry-privacy-balance.md); gate metric "Dozer uses/10 min" computable |
+| FL-038 | Telemetry v0: local event log (edits, rejections, path rebuild cost) + opt-in export | OPS | 3 | FL-023 | DONE | schema versioned per [ADR-0018](../adr/0018-telemetry-privacy-balance.md); gate metric "Dozer uses/10 min" computable |
 | FL-039 | Per-PR preview deploys + playtest build channel | OPS | 3 | FL-002 | | every PR gets URL; playtest form linked in-build |
 | FL-040 | Style target concept sheets (1 unit/faction, cliff, explosion, power) | ART | 5 | — | | signed-off concept sheet; in-engine target scheduled for v0.2 |
 

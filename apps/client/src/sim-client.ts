@@ -33,6 +33,7 @@ export interface WorldInfo {
   chunksX: number;
   chunksY: number;
   simVersion: number;
+  contentVersion: number;
   dozerCost: number;
   shared: boolean;
 }
@@ -145,6 +146,7 @@ export class SimClient {
           chunksX: msg.chunksX,
           chunksY: msg.chunksY,
           simVersion: msg.simVersion,
+          contentVersion: msg.contentVersion,
           dozerCost: msg.dozerCost,
           shared: msg.shared,
         };
