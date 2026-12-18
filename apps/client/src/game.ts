@@ -18,12 +18,15 @@ import { sfxKindForEvent, TerraformSfx } from "./audio/terraform-sfx.ts";
 import { RtsCamera } from "./camera.ts";
 import { InputController } from "./input/controller.ts";
 import { TerraformPreviewer } from "./input/terraform-preview.ts";
+import { FrameStats } from "./perf/frame-stats.ts";
+import { PerfHud } from "./perf/perf-hud.ts";
 import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpolation.ts";
 import { TerraformGhost } from "./render/terraform-ghost.ts";
 import { TerraformJuice } from "./render/terraform-juice.ts";
 import { TerrainRenderer } from "./render/terrain-renderer.ts";
 import { UnitsRenderer } from "./render/units-renderer.ts";
 import type { SimClient, WorldInfo } from "./sim-client.ts";
+import { TelemetryLogger } from "./telemetry/telemetry.ts";
 import { CELL_SIZE, LEVEL_HEIGHT, type TerrainView } from "./terrain-mesh.ts";
 
 const BRUSH_RADIUS = 1;
@@ -57,6 +60,7 @@ export async function startGame(
   sim: SimClient,
   info: WorldInfo,
   localPlayer: number,
+  bootStartMs = performance.now(),
 ): Promise<GameHandle> {
   const { renderer, backend } = await createRenderer(canvas);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -80,6 +84,26 @@ export async function startGame(
     rts.targetX = startHub[0];
     rts.targetZ = startHub[1];
   }
+
+  // ---------------------------------------------------------------- perf & telemetry (FL-034, FL-038)
+  const perf = new FrameStats(300);
+  perf.backend = backend;
+  perf.transport = sim.transport;
+  const telemetry = new TelemetryLogger({ contentVersion: info.contentVersion, tier: perf.tier });
+  const readyMs = Math.max(0, performance.now() - bootStartMs);
+  telemetry.recordLoad(Math.min(readyMs, 1000), readyMs, backend, sim.transport);
+  telemetry.recordMatchStart("sandbox", new URLSearchParams(location.search).get("map") ?? "procedural", 2);
+
+  const perfHud = new PerfHud({
+    stats: perf,
+    initialVisible: new URLSearchParams(location.search).has("perf"),
+    getReducedMotion: () => rts.settings.reducedMotion,
+    setReducedMotion: (enabled) => {
+      rts.updateSettings({ reducedMotion: enabled });
+      telemetry.recordSetting("reducedMotion", enabled);
+    },
+    exportTelemetryJson: () => telemetry.exportJson(sim.cur[0] ?? 0, true) ?? "{}",
+  });
 
   // ---------------------------------------------------------------- terrain + units (render/)
   const view: TerrainView = {
@@ -130,6 +154,17 @@ export async function startGame(
       if (ev.player === localPlayer) {
         sfx.play(sfxKindForEvent(ev.ok, ev.delta));
         if (ev.ok) rts.nudge(ev.delta === 0 ? 0.35 : 0.65, wx, wz);
+        const side = ev.radius * 2 + 1;
+        telemetry.recordTerraform({
+          tick: sim.cur[0] ?? 0,
+          source: "dozer",
+          cells: side * side,
+          delta: ev.delta,
+          cost: ev.cost,
+          ok: ev.ok,
+          rejectedReason: ev.ok ? undefined : ev.reason,
+          remeshMs: terrain.stats.ms,
+        });
       }
     }
   };
@@ -163,8 +198,23 @@ export async function startGame(
   });
   // Selection, control groups, orders and the terraform brush (FL-030): see input/controller.ts.
   const input = new InputController({ canvas, camera, rts, sim, info, localPlayer, scene });
-  if (import.meta.env.DEV || new URLSearchParams(location.search).has("debug"))
-    (globalThis as { __faultline?: unknown }).__faultline = { input, rts, sim, camera, previewer, juice, sfx };
+  if (
+    import.meta.env.DEV ||
+    new URLSearchParams(location.search).has("debug") ||
+    new URLSearchParams(location.search).has("perf")
+  )
+    (globalThis as { __faultline?: unknown }).__faultline = {
+      input,
+      rts,
+      sim,
+      camera,
+      previewer,
+      juice,
+      sfx,
+      perf,
+      perfHud,
+      telemetry,
+    };
   window.addEventListener("resize", () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
@@ -173,13 +223,15 @@ export async function startGame(
 
   // ---------------------------------------------------------------- frame loop
   let last = performance.now();
+  let lastPerfSampleAt = last;
   let fpsFrames = 0;
   let fpsTime = 0;
   let fps = 0;
   let frameMs = 0;
   renderer.setAnimationLoop(() => {
     const now = performance.now();
-    const dt = Math.min(0.1, (now - last) / 1000);
+    const intervalMs = now - last;
+    const dt = Math.min(0.1, intervalMs / 1000);
     last = now;
     fpsFrames++;
     fpsTime += dt;
@@ -212,7 +264,34 @@ export async function startGame(
     juice.update(dt, groundAt);
 
     renderer.render(scene, camera);
-    frameMs = frameMs * 0.9 + (performance.now() - t0) * 0.1;
+    const cpuMs = performance.now() - t0;
+    frameMs = frameMs * 0.9 + cpuMs * 0.1;
+    perf.record({
+      frameMs: cpuMs,
+      intervalMs,
+      simStepMs: sim.lastStepMs,
+      remeshMs: terrain.stats.ms,
+      drawCalls: renderer.info.render.drawCalls,
+      triangles: renderer.info.render.triangles,
+      unitDrawCalls: units.drawCalls,
+      entities: cur[1] ?? 0,
+    });
+    perfHud.render(now);
+
+    // ADR-0018: 1 perf summary sample per 30 s.
+    if (now - lastPerfSampleAt >= 30_000) {
+      lastPerfSampleAt = now;
+      const s = perf.summary();
+      telemetry.recordPerf({
+        fpsP50: s.fpsP50,
+        frameP95Ms: s.frameP95Ms,
+        simTickP95Ms: s.simTickP95Ms,
+        remeshP95Ms: s.remeshP95Ms,
+        entities: s.entities,
+        longTasks: s.longTasks,
+      });
+    }
+
     const supply = Math.floor((cur[4 + localPlayer] ?? 0) / 65536);
     hud.textContent =
       `${backend} · ${sim.transport}\n` +
@@ -220,7 +299,7 @@ export async function startGame(
       `tick ${cur[0]}  step ${sim.lastStepMs.toFixed(2)} ms\n` +
       `supply ${supply}  entities ${cur[1]}\n` +
       `draws ${renderer.info.render.drawCalls} (units ${units.drawCalls})  remesh ${terrain.stats.ms.toFixed(2)} ms\n` +
-      `selected ${input.selection.size}  select ${input.lastSelectMs.toFixed(3)} ms` +
+      `selected ${input.selection.size}  select ${input.lastSelectMs.toFixed(3)} ms  [F3 perf]` +
       (input.terraformActive ? `\nbrush: ${input.terraformMode}` : "");
   });
 

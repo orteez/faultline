@@ -66,6 +66,7 @@ export type FromWorker =
   | {
       type: "ready";
       simVersion: number;
+      contentVersion: number;
       width: number;
       height: number;
       chunksX: number;

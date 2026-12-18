@@ -10,7 +10,7 @@ import { PROTOCOL_VERSION } from "@faultline/protocol";
 import { SIM_VERSION } from "@faultline/sim";
 import { runArena } from "./arena.ts";
 import { flagBool, flagInt, flagStr, type ParsedArgs, parseArgs, UsageError } from "./args.ts";
-import { benchSim } from "./bench.ts";
+import { BENCH_SCENES, benchSim, benchTerraformPath, benchUnits300 } from "./bench.ts";
 import { diffContent, hex, renderDiff } from "./content/diff.ts";
 import { loadContentAt, loadContentFrom } from "./content/load.ts";
 import { SCAFFOLD_KINDS, ScaffoldError, type ScaffoldKind, scaffold } from "./content/scaffold.ts";
@@ -69,7 +69,8 @@ export const USAGE = `fl — Faultline developer CLI
   fl versions check --base <ref> [--require-changesets]
       Fails if determinism/wire code changed vs <ref> without the matching version bump.
 
-  fl bench sim [--entities N] [--ticks N] [--seed N] [--json]   Tick time p50/p95/p99 (budget p95 < 8 ms).
+  fl bench sim [--scene default|units300|terraform_path_2tick] [--entities N] [--ticks N] [--edits N] [--seed N] [--json]
+      Tick time p50/p95/p99 (budget p95 < 8 ms) or edit→field latency (budget ≤ 2 ticks).
 
   fl sim <match|batch|sweep|compare> ... [--json]   Fast headless games (forwarded to @faultline/arena).
 `;
@@ -395,18 +396,46 @@ async function cmdVersions(a: ParsedArgs, io: Io): Promise<number> {
 // ------------------------------------------------------------------ bench
 
 function cmdBench(a: ParsedArgs, io: Io): number {
-  if (a.positionals[0] !== "sim") throw new UsageError("usage: fl bench sim [--entities N] [--ticks N]");
-  const r = benchSim({
-    entities: flagInt(a, "entities", 400),
-    ticks: flagInt(a, "ticks", 1000),
-    seed: flagInt(a, "seed", 1),
-    players: flagInt(a, "players", 2),
-  });
+  if (a.positionals[0] !== "sim")
+    throw new UsageError(`usage: fl bench sim [--scene ${BENCH_SCENES.join("|")}] [--entities N] [--ticks N] [--json]`);
+  const scene = flagStr(a, "scene") ?? "default";
+  if (!(BENCH_SCENES as readonly string[]).includes(scene))
+    throw new UsageError(`--scene must be one of ${BENCH_SCENES.join(", ")}`);
+  if (scene === "terraform_path_2tick") {
+    const r = benchTerraformPath({
+      edits: flagInt(a, "edits", 20),
+      seed: flagInt(a, "seed", 7),
+    });
+    if (flagBool(a, "json")) io.out(JSON.stringify(r, null, 2));
+    else {
+      const ms = (n: number) => `${round(n, 3)} ms`;
+      io.out(`sim bench (${r.scene}): ${r.edits} edits (SIM_VERSION ${SIM_VERSION})`);
+      io.out(
+        `  edit→field ticks: p50 ${r.editToFieldTicksP50}  p95 ${r.editToFieldTicksP95}  max ${r.editToFieldTicksMax}`,
+      );
+      io.out(`  step time: p50 ${ms(r.stepMsP50)}  p95 ${ms(r.stepMsP95)}`);
+      io.out(`  budget (v0.1 gate): p95 ≤ ${r.budgetTicks} ticks → ${r.pass ? "PASS" : "FAIL"}`);
+    }
+    return r.pass ? 0 : 1;
+  }
+  const r =
+    scene === "units300"
+      ? benchUnits300({
+          ticks: flagInt(a, "ticks", 1000),
+          seed: flagInt(a, "seed", 1),
+          players: flagInt(a, "players", 2),
+        })
+      : benchSim({
+          entities: flagInt(a, "entities", 400),
+          ticks: flagInt(a, "ticks", 1000),
+          seed: flagInt(a, "seed", 1),
+          players: flagInt(a, "players", 2),
+        });
   if (flagBool(a, "json")) io.out(JSON.stringify(r, null, 2));
   else {
     const ms = (n: number) => `${round(n, 3)} ms`;
     io.out(
-      `sim bench: ${r.entities} entities (${r.entitiesEnd} alive at end), ${r.ticks} ticks (SIM_VERSION ${SIM_VERSION})`,
+      `sim bench (${r.scene}): ${r.entities} entities (${r.entitiesEnd} alive at end), ${r.ticks} ticks (SIM_VERSION ${SIM_VERSION})`,
     );
     io.out(`  p50 ${ms(r.p50)}  p95 ${ms(r.p95)}  p99 ${ms(r.p99)}  max ${ms(r.max)}  mean ${ms(r.mean)}`);
     io.out(`  ${Math.round(r.ticksPerSec)} ticks/s`);

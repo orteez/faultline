@@ -20,6 +20,7 @@
  * `SimHost` holds all of this behind an injected clock/timer/post environment so tests can
  * drive it deterministically; the bottom of the file binds it to the real worker globals.
  */
+import { CONTENT_VERSION } from "@faultline/content";
 import type { Command } from "@faultline/protocol";
 import { CHUNK, CHUNK_CELLS, HASH_INTERVAL_TICKS, TICK_MS } from "./constants.ts";
 import { LoopbackRelay } from "./loopback.ts";
@@ -148,6 +149,7 @@ export class SimHost {
     this.env.post({
       type: "ready",
       simVersion: s.version,
+      contentVersion: CONTENT_VERSION,
       width: w.width,
       height: w.height,
       chunksX: w.chunksX,
