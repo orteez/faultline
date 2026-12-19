@@ -10,7 +10,8 @@
  *   train     (4): u16 building | u8 unitType | u8 count
  *   terraform (5): u16 unit | u16 cx | u16 cy | u8 radius | i8 delta
  *   castPower (6): u8 slot | u8 reserved | u16 cx | u16 cy | u16 cx2 | u16 cy2
- *   stop      (7): u8 n | u16 unit[n]
+ *   stop          (7): u8 n | u16 unit[n]
+ *   playerControl (8): u8 slot | u8 mode (0 = human, 1 = ai; relay-authored, player = 0xFF)
  */
 
 export const CommandKind = {
@@ -21,8 +22,18 @@ export const CommandKind = {
   Terraform: 5,
   CastPower: 6,
   Stop: 7,
+  PlayerControl: 8,
 } as const;
 export type CommandKind = (typeof CommandKind)[keyof typeof CommandKind];
+
+export const PlayerControlMode = {
+  Human: 0,
+  Ai: 1,
+} as const;
+export type PlayerControlMode = (typeof PlayerControlMode)[keyof typeof PlayerControlMode];
+
+/** `player` byte for relay-authored system commands (e.g. playerControl). */
+export const SYSTEM_PLAYER = 0xff;
 
 /** `unit` value for a terraform not performed by a unit (debug / prototype). */
 export const NO_UNIT = 0xffff;
@@ -85,9 +96,21 @@ export interface StopCommand extends Base {
   kind: typeof CommandKind.Stop;
   units: number[];
 }
+export interface PlayerControlCommand extends Base {
+  kind: typeof CommandKind.PlayerControl;
+  slot: number;
+  mode: PlayerControlMode;
+}
 
 export type Command =
-  MoveCommand | AttackCommand | BuildCommand | TrainCommand | TerraformCommand | CastPowerCommand | StopCommand;
+  | MoveCommand
+  | AttackCommand
+  | BuildCommand
+  | TrainCommand
+  | TerraformCommand
+  | CastPowerCommand
+  | StopCommand
+  | PlayerControlCommand;
 
 export class ProtocolError extends Error {
   override name = "ProtocolError";
@@ -116,6 +139,8 @@ export function commandBodySize(cmd: Command): number {
       return 10;
     case CommandKind.Stop:
       return 1 + unitsBytes(cmd.units);
+    case CommandKind.PlayerControl:
+      return 2;
     default:
       throw new ProtocolError(`unknown command kind ${(cmd as { kind: number }).kind}`);
   }
@@ -201,6 +226,17 @@ export function writeCommand(v: DataView, offset: number, cmd: Command): number 
     case CommandKind.Stop:
       o = writeUnits(v, o, cmd.units);
       break;
+    case CommandKind.PlayerControl:
+      if (cmd.slot < 0 || cmd.slot > 0xff || !Number.isInteger(cmd.slot)) {
+        throw new ProtocolError(`invalid playerControl slot ${cmd.slot}`);
+      }
+      if (cmd.mode !== PlayerControlMode.Human && cmd.mode !== PlayerControlMode.Ai) {
+        throw new ProtocolError(`invalid playerControl mode ${cmd.mode}`);
+      }
+      v.setUint8(o, cmd.slot);
+      v.setUint8(o + 1, cmd.mode);
+      o += 2;
+      break;
   }
   return o;
 }
@@ -282,6 +318,16 @@ function readBody(v: DataView, kind: number, player: number): [Command, number] 
       const [units, o2] = readUnits(v, o);
       cmd = { kind, player, units };
       o = o2;
+      break;
+    }
+    case CommandKind.PlayerControl: {
+      const slot = v.getUint8(o);
+      const mode = v.getUint8(o + 1);
+      if (mode > PlayerControlMode.Ai) {
+        throw new ProtocolError(`invalid playerControl mode ${mode}`);
+      }
+      cmd = { kind, player, slot, mode: mode as PlayerControlMode };
+      o += 2;
       break;
     }
     default:

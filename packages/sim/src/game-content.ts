@@ -10,7 +10,15 @@
  * content may override any of them through `rules.sim` (deep partial), so they are
  * still data-driven and part of CONTENT_VERSION when present.
  */
-import { CONTENT, type ContentBundle, type Effect, type Leader, type Power, type UnitDef } from "@faultline/content";
+import {
+  CONTENT,
+  type ContentBundle,
+  type DisasterDef,
+  type Effect,
+  type Leader,
+  type Power,
+  type UnitDef,
+} from "@faultline/content";
 
 const ARMORS = ["infantry", "vehicle", "air", "structure"] as const;
 const DAMAGE_TYPES = ["ballistic", "explosive", "energy", "acid"] as const;
@@ -166,6 +174,22 @@ export interface CompiledPower {
   terrainOf: Int32Array;
 }
 
+/** A dynamic disaster's effects, flattened. */
+export interface CompiledDisaster {
+  def: DisasterDef;
+  index: number;
+  light: boolean;
+  warningTicks: number;
+  durationTicks: number;
+  hubSafeRadiusCells: number;
+  weight: number;
+  biomes: readonly string[];
+  effects: readonly Effect[];
+  spawnUnit: Int32Array;
+  spawnBuilding: Int32Array;
+  terrainOf: Int32Array;
+}
+
 export class CompiledContent {
   readonly source: GameContent;
   readonly tuning: SimTuning;
@@ -174,8 +198,10 @@ export class CompiledContent {
   readonly buildingIndex: ReadonlyMap<string, number>;
   readonly leaderIndex: ReadonlyMap<string, number>;
   readonly powerIndex: ReadonlyMap<string, number>;
+  readonly disasterIndex: ReadonlyMap<string, number>;
   readonly leaders: readonly Leader[];
   readonly powers: readonly CompiledPower[];
+  readonly disasters: readonly CompiledDisaster[];
 
   // units
   readonly uCost: Int32Array;
@@ -266,6 +292,7 @@ export class CompiledContent {
     this.leaders = src.leaders;
     this.leaderIndex = new Map(src.leaders.map((l, i) => [l.id, i]));
     this.powerIndex = new Map(src.powers.map((p, i) => [p.id, i]));
+    this.disasterIndex = new Map(src.disasters.map((d, i) => [d.id, i]));
 
     const nu = U.length;
     this.uCost = new Int32Array(nu);
@@ -404,6 +431,33 @@ export class CompiledContent {
         range: q16(p.rangeM),
         targeting: p.targeting,
         effects: p.effects,
+        spawnUnit,
+        spawnBuilding,
+        terrainOf,
+      };
+    });
+
+    this.disasters = src.disasters.map((d, index): CompiledDisaster => {
+      const n = d.effects.length;
+      const spawnUnit = new Int32Array(n).fill(-1);
+      const spawnBuilding = new Int32Array(n).fill(-1);
+      const terrainOf = new Int32Array(n).fill(-1);
+      d.effects.forEach((e, k) => {
+        if (e.kind === "spawn") {
+          spawnUnit[k] = this.unitIndex.get(e.what) ?? -1;
+          spawnBuilding[k] = this.buildingIndex.get(e.what) ?? -1;
+        } else if (e.kind === "setTerrain") terrainOf[k] = indexOf(TERRAINS, e.terrain, "terrain");
+      });
+      return {
+        def: d,
+        index,
+        light: d.light,
+        warningTicks: d.warningTicks,
+        durationTicks: d.durationTicks,
+        hubSafeRadiusCells: Math.ceil(d.hubSafeRadiusM / 2),
+        weight: Math.max(1, d.weight),
+        biomes: d.biomes,
+        effects: d.effects,
         spawnUnit,
         spawnBuilding,
         terrainOf,

@@ -176,6 +176,7 @@ export function dumpState(sim: Sim): StateDump {
     "players.lpCp",
     "players.cooldownUntil",
     "players.eliminated",
+    "players.aiControlled",
   ];
   const playerCols = p.hashColumns() as DumpTypedArray[];
   for (let i = 0; i < playerCols.length; i++) {
@@ -246,6 +247,16 @@ export function dumpState(sim: Sim): StateDump {
   }
 
   sections.push(intSection("outcome.winnerTeam", sim.outcome ? sim.outcome.winnerTeam + 1 : 0));
+
+  sections.push(intSection("disasters.mode", sim.disasters.mode));
+  sections.push(intSection("disasters.phase", sim.disasters.phase));
+  sections.push(intSection("disasters.activeIndex", sim.disasters.activeIndex));
+  sections.push(intSection("disasters.phaseUntil", sim.disasters.phaseUntil));
+  sections.push(intSection("disasters.nextTick", sim.disasters.nextTick));
+  sections.push(intSection("disasters.cx", sim.disasters.cx));
+  sections.push(intSection("disasters.cy", sim.disasters.cy));
+  sections.push(intSection("disasters.cx2", sim.disasters.cx2));
+  sections.push(intSection("disasters.cy2", sim.disasters.cy2));
 
   const rngStreams: readonly { readonly name: string; readonly rng: RngLike }[] = [
     { name: "rng", rng: simInt.rng },

@@ -61,6 +61,8 @@ func describeBody(b Body) map[string]any {
 		return map[string]any{"slot": v.Slot, "cx": v.Cx, "cy": v.Cy, "cx2": v.Cx2, "cy2": v.Cy2}
 	case Stop:
 		return map[string]any{"units": units(v.Units)}
+	case PlayerControl:
+		return map[string]any{"slot": v.Slot, "mode": v.Mode}
 	}
 	panic("unknown body")
 }
@@ -68,6 +70,7 @@ func describeBody(b Body) map[string]any {
 var kindNames = map[uint8]string{
 	KindMove: "move", KindAttack: "attack", KindBuild: "build", KindTrain: "train",
 	KindTerraform: "terraform", KindCastPower: "castPower", KindStop: "stop",
+	KindPlayerControl: "playerControl",
 }
 
 func describeCmds(t *testing.T, cmds []Command) []any {
@@ -110,6 +113,8 @@ func buildVectors(t *testing.T) []goldenVector {
 		{"turn_terraform_lower", 3, Terraform{Unit: 77, Cx: 255, Cy: 1024, Radius: 2, Delta: -1}},
 		{"turn_cast_power_line", 1, CastPower{Slot: 3, Cx: 1, Cy: 2, Cx2: 30, Cy2: 40}},
 		{"turn_stop_2_units", 0, Stop{Units: []uint16{9, 65534}}},
+		{"turn_player_control_ai", SystemPlayer, PlayerControl{Slot: 1, Mode: ControlAI}},
+		{"turn_player_control_human", SystemPlayer, PlayerControl{Slot: 1, Mode: ControlHuman}},
 	}
 	for _, b := range bodies {
 		c := mustCmd(t, b.player, b.body)
@@ -242,6 +247,7 @@ func TestTypicalSizes(t *testing.T) {
 		{Train{}, 8},
 		{CastPower{}, 14},
 		{Stop{Units: []uint16{1, 2}}, 9},
+		{PlayerControl{Slot: 1, Mode: ControlAI}, 6},
 	}
 	for _, c := range cases {
 		cmd, err := NewCommand(0, c.b)

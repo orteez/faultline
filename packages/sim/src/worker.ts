@@ -22,14 +22,25 @@
  */
 import { CONTENT_VERSION } from "@faultline/content";
 import { type Command, PROTOCOL_VERSION } from "@faultline/protocol";
-import { CHUNK, CHUNK_CELLS, HASH_INTERVAL_TICKS, PROD_QUEUE_MAX, SLOTS_PER_HUB, TICK_MS } from "./constants.ts";
+import {
+  CHUNK,
+  CHUNK_CELLS,
+  HASH_INTERVAL_TICKS,
+  PROD_QUEUE_MAX,
+  SLOTS_PER_HUB,
+  SNAPSHOT_STATE_INTERVAL_TICKS,
+  TICK_MS,
+} from "./constants.ts";
+import { DisasterPhase, disasterModeName, disasterRadiusM } from "./disasters.ts";
 import { EntityType, NO_ENTITY } from "./entities.ts";
 import { LoopbackRelay } from "./loopback.ts";
 import { Sim } from "./sim.ts";
 import { initShared, publishShared, SNAPSHOT_BYTES, writeSnapshot } from "./snapshot.ts";
+import { deserializeSimState, serializeSimState } from "./state-snapshot.ts";
 import type {
   FromWorker,
   MatchStateControlPoint,
+  MatchStateDisaster,
   MatchStateHub,
   MatchStatePad,
   MatchStatePayload,
@@ -104,6 +115,7 @@ export class SimHost {
   private isReplay = false;
   private readonly recordedTurns: RecordedTurn[] = [];
   private readonly recordedCheckpoints: RecordedCheckpoint[] = [];
+  private readonly stateSnapshots: { tick: number; hash: number; bytes: Uint8Array }[] = [];
   private lastRecordedCheckpointTick = -1;
 
   constructor(env: HostEnv, botFactory?: BotFactory) {
@@ -179,6 +191,12 @@ export class SimHost {
       case "setSpeed":
         this.setSpeed(msg.multiplier);
         return;
+      case "captureState":
+        this.captureState();
+        return;
+      case "restoreState":
+        this.restoreState(msg.snapshot, msg.fastForwardTurns);
+        return;
     }
   }
 
@@ -203,6 +221,7 @@ export class SimHost {
     this.isReplay = msg.replayTurns !== undefined;
     this.recordedTurns.length = 0;
     this.recordedCheckpoints.length = 0;
+    this.stateSnapshots.length = 0;
     this.recordedCheckpoints.push({ tick: s.tick, hash: s.stateHash() });
     this.lastRecordedCheckpointTick = s.tick;
     if (msg.replayTurns) {
@@ -293,9 +312,71 @@ export class SimHost {
         players: s.config.players,
         startingSupply: s.config.startingSupply,
         chargeTerraform: s.config.chargeTerraform,
+        disasters: disasterModeName(s.config.disasters),
       },
       commands: this.recordedTurns.map((t) => ({ tick: t.tick, commands: t.commands.slice() })),
       checkpoints,
+    });
+  }
+
+  /** Latest automatic 30 s snapshots retained in memory (max 2, ADR-0014 §2). */
+  get recentSnapshots(): readonly { tick: number; hash: number; bytes: Uint8Array }[] {
+    return this.stateSnapshots;
+  }
+
+  private captureState(): void {
+    const s = this.simRef;
+    if (!s) return;
+    const bytes = serializeSimState(s);
+    const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    this.env.post({ type: "stateSnapshot", tick: s.tick, hash: s.stateHash(), snapshot: buf, automatic: false }, [buf]);
+  }
+
+  private restoreState(snapshot: ArrayBuffer, fastForwardTurns?: RecordedTurn[]): void {
+    const prev = this.simRef;
+    const restored = deserializeSimState(new Uint8Array(snapshot), prev?.content.source);
+    const startTick = restored.tick;
+    const turnMap = new Map<number, Command[]>();
+    if (fastForwardTurns) {
+      for (const t of fastForwardTurns) {
+        if (t.tick < startTick) continue;
+        const existing = turnMap.get(t.tick);
+        if (existing) existing.push(...t.commands);
+        else turnMap.set(t.tick, t.commands.slice());
+      }
+      // Also preserve any already-buffered live turns from the relay.
+      for (const [tick, cmds] of this.turns) {
+        if (tick >= startTick && !turnMap.has(tick)) turnMap.set(tick, cmds);
+      }
+      while (turnMap.has(restored.tick)) {
+        const cmds = turnMap.get(restored.tick) as Command[];
+        turnMap.delete(restored.tick);
+        restored.step(cmds);
+      }
+    }
+    this.simRef = restored;
+    this.outcomeSent = restored.outcome !== null;
+    // Drop stale turns strictly before restored.tick; retain any future live turns.
+    for (const tick of [...this.turns.keys()]) {
+      if (tick < restored.tick) this.turns.delete(tick);
+    }
+    const w = restored.world;
+    const allChunks = Array.from({ length: w.chunkCount }, (_, i) => i);
+    const p = terrainPayload(restored, allChunks);
+    this.env.post({ type: "terrain", tick: restored.tick, ...p }, [
+      p.chunks.buffer,
+      p.heights.buffer,
+      p.terrain.buffer,
+      p.flags.buffer,
+    ]);
+    w.takeDirtyChunks();
+    this.env.post({ type: "matchState", ...buildMatchState(restored) });
+    this.publishFrame(restored, 0);
+    this.env.post({
+      type: "restored",
+      tick: restored.tick,
+      hash: restored.stateHash(),
+      fastForwardTicks: restored.tick - startTick,
     });
   }
 
@@ -404,6 +485,14 @@ export class SimHost {
       this.lastRecordedCheckpointTick = s.tick;
       this.env.post({ type: "hash", tick: s.tick, hash: h });
     }
+    if (s.tick > 0 && s.tick % SNAPSHOT_STATE_INTERVAL_TICKS === 0) {
+      const bytes = serializeSimState(s);
+      const hash = s.stateHash();
+      this.stateSnapshots.push({ tick: s.tick, hash, bytes });
+      if (this.stateSnapshots.length > 2) this.stateSnapshots.shift();
+      const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+      this.env.post({ type: "stateSnapshot", tick: s.tick, hash, snapshot: buf, automatic: true }, [buf]);
+    }
     if (s.events.length > 0) this.env.post({ type: "events", tick: s.tick, events: s.events });
     if (s.outcome && !this.outcomeSent) {
       this.outcomeSent = true;
@@ -500,6 +589,7 @@ function buildMatchState(s: Sim): MatchStatePayload {
         P.cooldownUntil[p * 4 + 3],
       ],
       eliminated: P.eliminated[p] !== 0,
+      aiControlled: P.aiControlled[p] !== 0,
     });
   }
 
@@ -597,6 +687,25 @@ function buildMatchState(s: Sim): MatchStatePayload {
     });
   }
 
+  let activeDisaster: MatchStateDisaster | null = null;
+  const ds = s.disasters;
+  if (ds.phase !== DisasterPhase.Idle && ds.activeIndex >= 0 && ds.activeIndex < c.disasters.length) {
+    const d = c.disasters[ds.activeIndex];
+    const totalTicks = Math.max(1, ds.phase === DisasterPhase.Warning ? d.warningTicks : d.durationTicks);
+    activeDisaster = {
+      disasterId: d.def.id,
+      name: d.def.name,
+      phase: ds.phase === DisasterPhase.Warning ? "warning" : "active",
+      cx: ds.cx,
+      cy: ds.cy,
+      x: ds.cx * 2 + 1,
+      y: ds.cy * 2 + 1,
+      radiusM: disasterRadiusM(d),
+      remainingTicks: Math.max(0, ds.phaseUntil - s.tick),
+      totalTicks,
+    };
+  }
+
   return {
     tick: s.tick,
     holdSince: Array.from(s.holdSince),
@@ -606,6 +715,7 @@ function buildMatchState(s: Sim): MatchStatePayload {
     controlPoints,
     pendingPowers,
     pads,
+    activeDisaster,
   };
 }
 

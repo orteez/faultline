@@ -546,6 +546,7 @@ describe("SimHost local replay recording & playback (ADR-0014)", () => {
       players: sim.config.players,
       startingSupply: sim.config.startingSupply,
       chargeTerraform: sim.config.chargeTerraform,
+      disasters: "off",
     });
     expect(exported.commands).toEqual(expectedTurns);
     expect(exported.checkpoints.map((c) => c.tick)).toEqual([0, 50, 100, 123]);

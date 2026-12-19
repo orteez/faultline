@@ -4,7 +4,7 @@
  */
 
 /** Bump on any determinism-affecting change (logic, constants, LUTs, iteration order). */
-export const SIM_VERSION = 4;
+export const SIM_VERSION = 5;
 
 /** Fixed simulation rate. */
 export const TICK_HZ = 20;
@@ -47,6 +47,17 @@ export const MAX_ENTITIES = 4096;
 
 /** Default state-hash interval for desync detection. */
 export const HASH_INTERVAL_TICKS = 50;
+
+/** Full state snapshot interval in worker host (30 s at 20 Hz, ADR-0014 §2). */
+export const SNAPSHOT_STATE_INTERVAL_TICKS = 600;
+
+/** Dynamic disaster frequency modes. */
+export const DisasterMode = {
+  Off: 0,
+  Light: 1,
+  Chaos: 2,
+} as const;
+export type DisasterMode = (typeof DisasterMode)[keyof typeof DisasterMode];
 
 /** Q16.16 one metre. Positions are Q16.16 metres; a cell is CELL_M = 2 m, so cell = pos >> CELL_POS_SHIFT. */
 export const CELL_POS_SHIFT = 17;

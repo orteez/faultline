@@ -88,6 +88,13 @@ const stopArb: fc.Arbitrary<Command> = fc.record({
   units: fc.array(u16, { minLength: 1, maxLength: MAX_UNITS_PER_COMMAND }),
 });
 
+const playerControlArb: fc.Arbitrary<Command> = fc.record({
+  kind: fc.constant(CommandKind.PlayerControl),
+  player: u8,
+  slot: fc.integer({ min: 0, max: 7 }),
+  mode: fc.constantFrom(0 as const, 1 as const),
+});
+
 const commandArb: fc.Arbitrary<Command> = fc.oneof(
   moveArb,
   attackArb,
@@ -96,6 +103,7 @@ const commandArb: fc.Arbitrary<Command> = fc.oneof(
   terraformArb,
   castPowerArb,
   stopArb,
+  playerControlArb,
 );
 
 const messageArb: fc.Arbitrary<BinaryMessage> = fc.oneof(

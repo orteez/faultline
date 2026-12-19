@@ -40,11 +40,35 @@ import { fnv1aInt, fnv1aView } from "../hash.ts";
 import { CellFlag, isBlockingTerrain } from "../terrain.ts";
 import type { World } from "../world.ts";
 import { cellCostTable, MOVE_CLASS_COUNT, type MoveClass } from "./classes.ts";
-import { FlowCache } from "./flow-cache.ts";
+import { FlowCache, NO_KEY } from "./flow-cache.ts";
 import { ChunkSearch, COST_INF, DIR_GOAL, DIR_NONE, localOf } from "./local.ts";
 import { NO_INTRA, PortalGraph } from "./portal-graph.ts";
 
 export const NO_DEST = 0xffff;
+
+export interface PathingSnapshotData {
+  lastRev: Uint32Array;
+  pathRev: Uint32Array;
+  graphEpochs: Uint32Array;
+  dGoal: Int32Array;
+  dClass: Uint8Array;
+  dRouteVer: Uint32Array;
+  dGraphEpoch: Uint32Array;
+  dLastUsed: Int32Array;
+  dUrgentTick: Int32Array;
+  unitDest: Uint16Array;
+  cacheKeyDest: Uint16Array;
+  cacheKeyChunk: Uint16Array;
+  cacheRev: Uint32Array;
+  cacheRouteVer: Uint32Array;
+  cacheLastUsed: Int32Array;
+  cacheSum: Uint32Array;
+  cacheSlots: { slot: number; dir: Uint8Array }[];
+  routeReqIds: Int32Array;
+  routeReqCounts: Uint16Array;
+  fieldReqKeys: Int32Array;
+  fieldReqCounts: Uint16Array;
+}
 
 /** Telemetry counters (cumulative; never hashed, never read by the sim). */
 export interface PathingStats {
@@ -380,6 +404,13 @@ export class Pathing {
   computeRoute(d: number): void {
     const cls = this.dClass[d] as MoveClass;
     const g = this.graph(cls);
+    this.computeRouteDistances(d, g);
+    this.dRouteVer[d] = (this.dRouteVer[d] + 1) >>> 0 || 1;
+    this.dGraphEpoch[d] = g.epoch;
+    this.stats.routes++;
+  }
+
+  private computeRouteDistances(d: number, g: PortalGraph): void {
     g.ensureDense();
     const w = this.world;
     const W = w.width;
@@ -440,9 +471,6 @@ export class Pathing {
     }
     const dense = g.dense;
     for (let id = 0; id < g.nodeCap; id++) if (dense[id] >= 0) out[dense[id]] = dist[id];
-    this.dRouteVer[d] = (this.dRouteVer[d] + 1) >>> 0 || 1;
-    this.dGraphEpoch[d] = g.epoch;
-    this.stats.routes++;
     this.stats.routeNodes += settled;
   }
 
@@ -532,5 +560,130 @@ export class Pathing {
       x = fnv1aInt(this.fieldReqCount[this.fieldReqList[i]], x);
     }
     return x >>> 0;
+  }
+
+  // ---------------------------------------------------------------- snapshots
+
+  captureSnapshotData(highWater: number): PathingSnapshotData {
+    const graphEpochs = new Uint32Array(MOVE_CLASS_COUNT);
+    for (let i = 0; i < this.graphs.length; i++) {
+      const g = this.graphs[i];
+      graphEpochs[i] = g ? g.epoch : 0;
+    }
+    const cache = this.cache;
+    const cacheSlots: { slot: number; dir: Uint8Array }[] = [];
+    for (let s = 0; s < cache.slots; s++) {
+      if (cache.keyDest[s] !== NO_KEY) {
+        const start = s * CHUNK_CELLS;
+        cacheSlots.push({ slot: s, dir: cache.dir.slice(start, start + CHUNK_CELLS) });
+      }
+    }
+    const routeReqIds = new Int32Array(this.routeReqN);
+    const routeReqCounts = new Uint16Array(this.routeReqN);
+    for (let i = 0; i < this.routeReqN; i++) {
+      const id = this.routeReqList[i];
+      routeReqIds[i] = id;
+      routeReqCounts[i] = this.routeReqCount[id];
+    }
+    const fieldReqKeys = new Int32Array(this.fieldReqN);
+    const fieldReqCounts = new Uint16Array(this.fieldReqN);
+    for (let i = 0; i < this.fieldReqN; i++) {
+      const key = this.fieldReqList[i];
+      fieldReqKeys[i] = key;
+      fieldReqCounts[i] = this.fieldReqCount[key];
+    }
+    return {
+      lastRev: this.lastRev.slice(),
+      pathRev: this.pathRev.slice(),
+      graphEpochs,
+      dGoal: this.dGoal.slice(),
+      dClass: this.dClass.slice(),
+      dRouteVer: this.dRouteVer.slice(),
+      dGraphEpoch: this.dGraphEpoch.slice(),
+      dLastUsed: this.dLastUsed.slice(),
+      dUrgentTick: this.dUrgentTick.slice(),
+      unitDest: this.unitDest.slice(0, highWater),
+      cacheKeyDest: cache.keyDest.slice(),
+      cacheKeyChunk: cache.keyChunk.slice(),
+      cacheRev: cache.rev.slice(),
+      cacheRouteVer: cache.routeVer.slice(),
+      cacheLastUsed: cache.lastUsed.slice(),
+      cacheSum: cache.sum.slice(),
+      cacheSlots,
+      routeReqIds,
+      routeReqCounts,
+      fieldReqKeys,
+      fieldReqCounts,
+    };
+  }
+
+  restoreSnapshotData(data: PathingSnapshotData, tick: number): void {
+    this.tick = tick;
+    this.lastRev.set(data.lastRev);
+    this.pathRev.set(data.pathRev);
+    for (let c = 0; c < this.world.cellCount; c++) this.pathKey[c] = this.keyOf(c);
+
+    for (let k = 0; k < MOVE_CLASS_COUNT; k++) {
+      const epoch = data.graphEpochs[k] ?? 0;
+      if (epoch > 0) {
+        const g = new PortalGraph(this.world, k as MoveClass, this.cellCost[k], this.search);
+        g.epoch = epoch;
+        this.graphs[k] = g;
+        if (this.nodeDist.length < g.nodeCap) this.nodeDist = new Uint32Array(g.nodeCap);
+      } else {
+        this.graphs[k] = null;
+      }
+    }
+
+    this.dGoal.set(data.dGoal);
+    this.dClass.set(data.dClass);
+    this.dRouteVer.set(data.dRouteVer);
+    this.dGraphEpoch.set(data.dGraphEpoch);
+    this.dLastUsed.set(data.dLastUsed);
+    this.dUrgentTick.set(data.dUrgentTick);
+    this.dDist.fill(null);
+    this.destOfGoal.fill(NO_DEST);
+    for (let d = 0; d < MAX_DESTS; d++) {
+      const goal = this.dGoal[d];
+      if (goal >= 0) {
+        this.destOfGoal[goal * MOVE_CLASS_COUNT + this.dClass[d]] = d;
+        if (this.routeCurrent(d)) {
+          const g = this.graphs[this.dClass[d]];
+          if (g) this.computeRouteDistances(d, g);
+        }
+      }
+    }
+
+    this.unitDest.fill(NO_DEST);
+    this.unitDest.set(data.unitDest, 0);
+
+    const cache = this.cache;
+    cache.keyDest.set(data.cacheKeyDest);
+    cache.keyChunk.set(data.cacheKeyChunk);
+    cache.rev.set(data.cacheRev);
+    cache.routeVer.set(data.cacheRouteVer);
+    cache.lastUsed.set(data.cacheLastUsed);
+    cache.sum.set(data.cacheSum);
+    cache.dir.fill(0);
+    for (let i = 0; i < data.cacheSlots.length; i++) {
+      const entry = data.cacheSlots[i];
+      cache.dir.set(entry.dir, entry.slot * CHUNK_CELLS);
+    }
+
+    this.routeReqCount.fill(0);
+    this.routeReqN = data.routeReqIds.length;
+    for (let i = 0; i < this.routeReqN; i++) {
+      const id = data.routeReqIds[i];
+      this.routeReqList[i] = id;
+      this.routeReqCount[id] = data.routeReqCounts[i];
+    }
+
+    this.fieldReqCount.fill(0);
+    this.fieldReqN = data.fieldReqKeys.length;
+    for (let i = 0; i < this.fieldReqN; i++) {
+      const key = data.fieldReqKeys[i];
+      this.fieldReqList[i] = key;
+      this.fieldReqCount[key] = data.fieldReqCounts[i];
+    }
   }
 }

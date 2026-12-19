@@ -38,6 +38,7 @@ const KIND_BY_NAME: Record<string, number> = {
   terraform: CommandKind.Terraform,
   castPower: CommandKind.CastPower,
   stop: CommandKind.Stop,
+  playerControl: CommandKind.PlayerControl,
 };
 
 function hex(bytes: Uint8Array): string {

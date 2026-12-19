@@ -26,6 +26,20 @@ export interface MatchStatePlayer {
   ce: number;
   cooldownUntil: number[];
   eliminated: boolean;
+  aiControlled: boolean;
+}
+
+export interface MatchStateDisaster {
+  disasterId: string;
+  name: string;
+  phase: "warning" | "active";
+  cx: number;
+  cy: number;
+  x: number;
+  y: number;
+  radiusM: number;
+  remainingTicks: number;
+  totalTicks: number;
 }
 
 export interface MatchStateSocket {
@@ -88,6 +102,7 @@ export interface MatchStatePayload {
   controlPoints: MatchStateControlPoint[];
   pendingPowers: MatchStatePendingPower[];
   pads: MatchStatePad[];
+  activeDisaster: MatchStateDisaster | null;
 }
 
 export interface RecordedTurn {
@@ -112,6 +127,7 @@ export interface ReplayDataPayload {
     players: number;
     startingSupply: number;
     chargeTerraform: boolean;
+    disasters?: "off" | "light" | "chaos";
   };
   commands: RecordedTurn[];
   checkpoints: RecordedCheckpoint[];
@@ -175,7 +191,11 @@ export type ToWorker =
   /** Request an export of the recorded turns and checkpoint hashes for the current match. */
   | { type: "exportReplay" }
   /** Local playback speed multiplier (clamped to 1..4). */
-  | { type: "setSpeed"; multiplier: number };
+  | { type: "setSpeed"; multiplier: number }
+  /** Serialize the live simulation into a full `FLS1` binary snapshot (ADR-0014 §2). */
+  | { type: "captureState" }
+  /** Restore a full `FLS1` snapshot and synchronously fast-forward through any missed turns. */
+  | { type: "restoreState"; snapshot: ArrayBuffer; fastForwardTurns?: RecordedTurn[] };
 
 export interface TerrainPayload {
   /** Chunk ids included, ascending. */
@@ -223,4 +243,8 @@ export type FromWorker =
   | { type: "rejected"; reason: string; commands: number }
   /** Exported replay payload emitted in response to `exportReplay`. */
   | ({ type: "replayData" } & ReplayDataPayload)
+  /** Full `FLS1` state snapshot emitted automatically every 600 ticks or on `captureState`. */
+  | { type: "stateSnapshot"; tick: number; hash: number; snapshot: ArrayBuffer; automatic: boolean }
+  /** Emitted after `restoreState` completes deserialization and fast-forward. */
+  | { type: "restored"; tick: number; hash: number; fastForwardTicks: number }
   | { type: "error"; message: string };

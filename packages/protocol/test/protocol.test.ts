@@ -12,9 +12,11 @@ import {
   MsgType,
   makeHello,
   NO_UNIT,
+  PlayerControlMode,
   PROTOCOL_VERSION,
   ProtocolError,
   parseHandshake,
+  SYSTEM_PLAYER,
 } from "../src/index.ts";
 
 const samples: Command[] = [
@@ -25,6 +27,7 @@ const samples: Command[] = [
   { kind: CommandKind.Terraform, player: 1, unit: NO_UNIT, cx: 10, cy: 20, radius: 1, delta: -1 },
   { kind: CommandKind.CastPower, player: 5, slot: 3, cx: 1, cy: 2, cx2: 300, cy2: 400 },
   { kind: CommandKind.Stop, player: 0, units: [9, 8] },
+  { kind: CommandKind.PlayerControl, player: SYSTEM_PLAYER, slot: 1, mode: PlayerControlMode.Ai },
 ];
 
 describe("command encoding", () => {
@@ -44,6 +47,7 @@ describe("command encoding", () => {
     expect(sizes[CommandKind.Train]).toBe(8);
     expect(sizes[CommandKind.CastPower]).toBe(14);
     expect(sizes[CommandKind.Stop]).toBe(9);
+    expect(sizes[CommandKind.PlayerControl]).toBe(6);
     for (const s of Object.values(sizes)) expect(s).toBeLessThanOrEqual(22);
   });
 
@@ -57,6 +61,12 @@ describe("command encoding", () => {
     badLen[2] = 7; // bodyLen mismatch with layout
     expect(() => decodeCommand(badLen.subarray(0, 11))).toThrow(ProtocolError);
     expect(() => encodeCommand({ kind: CommandKind.Stop, player: 0, units: [] })).toThrow(ProtocolError);
+    expect(() =>
+      encodeCommand({ kind: CommandKind.PlayerControl, player: SYSTEM_PLAYER, slot: 0, mode: 2 as 0 }),
+    ).toThrow(ProtocolError);
+    const badMode = encodeCommand(samples[7]).slice();
+    badMode[5] = 2;
+    expect(() => decodeCommand(badMode)).toThrow(ProtocolError);
   });
 });
 

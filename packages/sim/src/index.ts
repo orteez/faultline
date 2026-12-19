@@ -1,4 +1,5 @@
 export * from "./constants.ts";
+export * from "./disasters.ts";
 export * from "./entities.ts";
 export * from "./game-content.ts";
 export * from "./hash.ts";
@@ -12,8 +13,10 @@ export * from "./shapes.ts";
 export * from "./sim.ts";
 export * from "./snapshot.ts";
 export * from "./spatial.ts";
+export * from "./state-snapshot.ts";
 export * from "./stats.ts";
 export * from "./systems.ts";
+export * from "./takeover-ai.ts";
 export * from "./terraform.ts";
 export * from "./terrain.ts";
 export type * from "./worker-protocol.ts";

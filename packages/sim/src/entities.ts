@@ -243,6 +243,18 @@ export class EntityStore {
     return out;
   }
 
+  /** Restores allocator bookkeeping and FIFO free ring from a snapshot. */
+  restoreAllocator(highWater: number, count: number, freeHead: number, freeLen: number, freeList: Uint16Array): void {
+    this.highWater = highWater;
+    this.count = count;
+    this.freeHead = freeHead % this.capacity;
+    this.freeLen = freeLen;
+    this.freeRing.fill(0);
+    for (let i = 0; i < freeLen; i++) {
+      this.freeRing[(this.freeHead + i) % this.capacity] = freeList[i];
+    }
+  }
+
   /** Every per-entity column, trimmed to [0, highWater), in a fixed order (state hash). */
   hashColumns(): ArrayBufferView[] {
     const n = this.highWater;
