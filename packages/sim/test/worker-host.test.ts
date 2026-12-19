@@ -3,7 +3,9 @@
  * and its clock survives hidden-tab stalls. Driven by an injected fake clock, so every test
  * is deterministic and runs in milliseconds of real time.
  */
-import { type Command, CommandKind, MsgType, NO_UNIT } from "@faultline/protocol";
+
+import { CONTENT_VERSION } from "@faultline/content";
+import { type Command, CommandKind, MsgType, NO_UNIT, PROTOCOL_VERSION } from "@faultline/protocol";
 import { describe, expect, it } from "vitest";
 import { HASH_INTERVAL_TICKS, TICK_MS } from "../src/constants.ts";
 import { LoopbackRelay } from "../src/loopback.ts";
@@ -506,5 +508,110 @@ describe("FL-024 render bridge (triple-buffered SAB & transfer pool)", () => {
     env.runUntil(msAt(25));
     expect(botCalls).toEqual([1, 11, 21]);
     expect(env.of("matchState").length).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe("SimHost local replay recording & playback (ADR-0014)", () => {
+  it("exportReplay captures exact stepped turns and checkpoints (tick 0, multiples of 50, final tick)", () => {
+    const { env, host, sim } = makeHost("local", 3);
+    const expectedTurns: { tick: number; commands: Command[] }[] = [];
+
+    for (let i = 0; i < 5; i++) {
+      const targetMs = msAt(4 + i * 18);
+      env.runUntil(targetMs);
+      const cmds = dig(sim, i);
+      const expectedTick = sim.tick + 3;
+      expectedTurns.push({ tick: expectedTick, commands: cmds.map((c) => ({ ...c, player: 0 })) });
+      host.handle({ type: "commands", commands: cmds });
+    }
+
+    // Stop at tick 123 (not a multiple of HASH_INTERVAL_TICKS=50) to verify final checkpoint append.
+    env.runUntil(msAt(122));
+    expect(sim.tick).toBe(123);
+    const expectedFinalHash = sim.stateHash();
+
+    host.handle({ type: "exportReplay" });
+    const exports = env.of("replayData");
+    expect(exports.length).toBe(1);
+    const exported = exports[0];
+
+    expect(exported.seed).toBe(CONFIG.seed);
+    expect(exported.ticks).toBe(123);
+    expect(exported.simVersion).toBe(sim.version);
+    expect(exported.protocolVersion).toBe(PROTOCOL_VERSION);
+    expect(exported.contentVersion).toBe(CONTENT_VERSION);
+    expect(exported.config).toEqual({
+      width: sim.config.width,
+      height: sim.config.height,
+      players: sim.config.players,
+      startingSupply: sim.config.startingSupply,
+      chargeTerraform: sim.config.chargeTerraform,
+    });
+    expect(exported.commands).toEqual(expectedTurns);
+    expect(exported.checkpoints.map((c) => c.tick)).toEqual([0, 50, 100, 123]);
+    expect(exported.checkpoints[exported.checkpoints.length - 1].hash).toBe(expectedFinalHash);
+
+    const emittedHashes = new Map(env.of("hash").map((h) => [h.tick, h.hash]));
+    expect(exported.checkpoints[1].hash).toBe(emittedHashes.get(50));
+    expect(exported.checkpoints[2].hash).toBe(emittedHashes.get(100));
+  });
+
+  it("exportReplay does not duplicate the final checkpoint when stopped on a hash interval boundary", () => {
+    const { env, host, sim } = makeHost("local", 3);
+    env.runUntil(msAt(99));
+    expect(sim.tick).toBe(100);
+    host.handle({ type: "exportReplay" });
+    const [exported] = env.of("replayData");
+    expect(exported.checkpoints.map((c) => c.tick)).toEqual([0, 50, 100]);
+  });
+
+  it("replays exported turns at 4x speed without AI interference and matches all checkpoint hashes", () => {
+    const { env, host, sim } = makeHost("local", 3);
+    for (let i = 0; i < 6; i++) {
+      env.runUntil(msAt(3 + i * 15));
+      host.handle({ type: "commands", commands: dig(sim, i) });
+    }
+    env.runUntil(msAt(122));
+    expect(sim.tick).toBe(123);
+    host.handle({ type: "exportReplay" });
+    const [exported] = env.of("replayData");
+    const recordedFinalHash = sim.stateHash();
+
+    let botInvocations = 0;
+    const replayEnv = new FakeEnv();
+    const replayHost = new SimHost(replayEnv, () => {
+      botInvocations++;
+      return () => {
+        botInvocations++;
+        return [];
+      };
+    });
+    replayEnv.host = replayHost;
+    replayHost.handle({
+      type: "init",
+      config: CONFIG,
+      mode: "local",
+      localPlayer: 0,
+      inputDelayTicks: 3,
+      aiPlayers: [{ slot: 1, bot: "rush", intervalTicks: 1 }],
+      replayTurns: exported.commands,
+    });
+    replayHost.handle({ type: "setSpeed", multiplier: 4 });
+    const replaySim = replayHost.sim as Sim;
+
+    // Stray local input during replay must be ignored.
+    replayEnv.runUntil(msAt(10) / 4);
+    replayHost.handle({ type: "commands", commands: dig(replaySim, 99) });
+
+    // Running for 1/4 of wall-clock time completes the same 123 ticks.
+    replayEnv.runUntil(msAt(122) / 4);
+    expect(replaySim.tick).toBe(123);
+    expect(botInvocations).toBe(0);
+    expect(replaySim.stateHash()).toBe(recordedFinalHash);
+
+    replayHost.handle({ type: "exportReplay" });
+    const [replayedExport] = replayEnv.of("replayData");
+    expect(replayedExport.commands).toEqual(exported.commands);
+    expect(replayedExport.checkpoints).toEqual(exported.checkpoints);
   });
 });

@@ -21,7 +21,7 @@
  * drive it deterministically; the bottom of the file binds it to the real worker globals.
  */
 import { CONTENT_VERSION } from "@faultline/content";
-import type { Command } from "@faultline/protocol";
+import { type Command, PROTOCOL_VERSION } from "@faultline/protocol";
 import { CHUNK, CHUNK_CELLS, HASH_INTERVAL_TICKS, PROD_QUEUE_MAX, SLOTS_PER_HUB, TICK_MS } from "./constants.ts";
 import { EntityType, NO_ENTITY } from "./entities.ts";
 import { LoopbackRelay } from "./loopback.ts";
@@ -36,6 +36,8 @@ import type {
   MatchStatePendingPower,
   MatchStatePlayer,
   MatchStateSocket,
+  RecordedCheckpoint,
+  RecordedTurn,
   TerrainPayload,
   ToWorker,
   WorkerMode,
@@ -52,6 +54,7 @@ export function registerBotFactory(factory: BotFactory): void {
 }
 
 const MATCH_STATE_INTERVAL_TICKS = 4;
+const MAX_RECORDED_TURNS = 20_000;
 
 /** Everything the host needs from its environment. Tests pass a fake clock here. */
 export interface HostEnv {
@@ -95,6 +98,13 @@ export class SimHost {
   private readonly botFactoryOverride: BotFactory | undefined;
   private readonly aiDrivers: { slot: number; interval: number; drive: BotDriver }[] = [];
   private outcomeSent = false;
+  private speedMultiplier = 1;
+  private simClockMs = 0;
+  private lastPumpNow = 0;
+  private isReplay = false;
+  private readonly recordedTurns: RecordedTurn[] = [];
+  private readonly recordedCheckpoints: RecordedCheckpoint[] = [];
+  private lastRecordedCheckpointTick = -1;
 
   constructor(env: HostEnv, botFactory?: BotFactory) {
     this.env = env;
@@ -139,7 +149,7 @@ export class SimHost {
       case "commands": {
         const s = this.simRef;
         const relay = this.relayRef;
-        if (!s || !relay) return; // lockstep: the network layer sends SUBMIT
+        if (!s || !relay || this.isReplay) return; // lockstep or replay: ignore local input
         const r = relay.submit(this.localPlayer, s.tick + this.delay, msg.commands, this.env.now());
         if (!r.ok) this.env.post({ type: "rejected", reason: r.reason, commands: msg.commands.length });
         return;
@@ -163,6 +173,12 @@ export class SimHost {
       case "setRunning":
         this.setRunning(msg.running);
         return;
+      case "exportReplay":
+        this.exportReplay();
+        return;
+      case "setSpeed":
+        this.setSpeed(msg.multiplier);
+        return;
     }
   }
 
@@ -181,8 +197,23 @@ export class SimHost {
     this.allocatedBuffers = 0;
     this.aiDrivers.length = 0;
     this.outcomeSent = false;
+    this.speedMultiplier = 1;
+    this.simClockMs = 0;
+    this.lastPumpNow = this.env.now();
+    this.isReplay = msg.replayTurns !== undefined;
+    this.recordedTurns.length = 0;
+    this.recordedCheckpoints.length = 0;
+    this.recordedCheckpoints.push({ tick: s.tick, hash: s.stateHash() });
+    this.lastRecordedCheckpointTick = s.tick;
+    if (msg.replayTurns) {
+      for (const t of msg.replayTurns) {
+        const existing = this.turns.get(t.tick);
+        if (existing) existing.push(...t.commands);
+        else this.turns.set(t.tick, t.commands.slice());
+      }
+    }
     const factory = this.botFactoryOverride ?? registeredBotFactory;
-    if (this.mode === "local" && factory && msg.aiPlayers) {
+    if (this.mode === "local" && !this.isReplay && factory && msg.aiPlayers) {
       for (const ai of msg.aiPlayers) {
         if (ai.slot < 0 || ai.slot >= s.config.players) continue;
         this.aiDrivers.push({
@@ -218,17 +249,63 @@ export class SimHost {
     this.env.post({ type: "matchState", ...buildMatchState(s) });
     this.relayRef =
       this.mode === "local" ? new LoopbackRelay({ tickMs: TICK_MS, maxBacklogTicks: msg.host?.maxBacklogTicks }) : null;
-    this.relayRef?.start(this.env.now(), s.tick);
+    this.relayRef?.start(this.simClockMs, s.tick);
     if (!this.running) this.relayRef?.pause();
     this.schedule(0);
   }
 
+  private advanceClock(now: number): void {
+    const dt = Math.max(0, now - this.lastPumpNow);
+    this.lastPumpNow = now;
+    if (this.running) this.simClockMs += dt * this.speedMultiplier;
+  }
+
+  private setSpeed(multiplier: number): void {
+    const nextSpeed = Number.isFinite(multiplier) ? Math.max(1, Math.min(4, multiplier)) : 1;
+    if (nextSpeed === this.speedMultiplier) return;
+    this.advanceClock(this.env.now());
+    this.speedMultiplier = nextSpeed;
+    const s = this.simRef;
+    const relay = this.relayRef;
+    if (s && relay && this.running) {
+      const wait = this.turns.has(s.tick) ? 0 : (relay.nextTurnAt - this.simClockMs) / this.speedMultiplier;
+      this.schedule(wait);
+    }
+  }
+
+  private exportReplay(): void {
+    const s = this.simRef;
+    if (!s) return;
+    const checkpoints = this.recordedCheckpoints.slice();
+    if (this.lastRecordedCheckpointTick !== s.tick) {
+      checkpoints.push({ tick: s.tick, hash: s.stateHash() });
+    }
+    this.env.post({
+      type: "replayData",
+      seed: s.config.seed,
+      ticks: s.tick,
+      simVersion: s.version,
+      protocolVersion: PROTOCOL_VERSION,
+      contentVersion: CONTENT_VERSION,
+      config: {
+        width: s.config.width,
+        height: s.config.height,
+        players: s.config.players,
+        startingSupply: s.config.startingSupply,
+        chargeTerraform: s.config.chargeTerraform,
+      },
+      commands: this.recordedTurns.map((t) => ({ tick: t.tick, commands: t.commands.slice() })),
+      checkpoints,
+    });
+  }
+
   private setRunning(running: boolean): void {
     if (running === this.running) return;
+    this.advanceClock(this.env.now());
     this.running = running;
     const relay = this.relayRef;
     if (relay) {
-      if (running) relay.resume(this.env.now());
+      if (running) relay.resume(this.simClockMs);
       else relay.pause();
     }
     if (running) this.schedule(0);
@@ -267,8 +344,13 @@ export class SimHost {
     const s = this.simRef;
     if (!s) return;
     const now = this.env.now();
+    this.advanceClock(now);
     const relay = this.relayRef;
-    if (relay && this.running) for (const t of relay.advance(now)) this.turns.set(t.tick, t.commands);
+    if (relay && this.running) {
+      for (const t of relay.advance(this.simClockMs)) {
+        if (!this.isReplay || !this.turns.has(t.tick)) this.turns.set(t.tick, t.commands);
+      }
+    }
 
     let stepped = 0;
     let stepMs = 0;
@@ -276,7 +358,11 @@ export class SimHost {
       while (stepped < this.maxTicksPerWake) {
         const cmds = this.turns.get(s.tick);
         if (!cmds) break; // lockstep stall: waiting for the relay
-        this.turns.delete(s.tick);
+        const stepTick = s.tick;
+        this.turns.delete(stepTick);
+        if (cmds.length > 0 && this.recordedTurns.length < MAX_RECORDED_TURNS) {
+          this.recordedTurns.push({ tick: stepTick, commands: cmds.slice() });
+        }
         const t0 = this.env.now();
         s.step(cmds);
         stepMs = this.env.now() - t0;
@@ -302,14 +388,22 @@ export class SimHost {
     // Re-arm: immediately while a backlog remains (yield first), else at the next due turn.
     let next = Number.POSITIVE_INFINITY;
     if (this.running && this.turns.has(s.tick)) next = 0;
-    else if (relay && this.running) next = relay.nextTurnAt - this.env.now();
+    else if (relay && this.running) {
+      const elapsed = this.env.now() - this.lastPumpNow;
+      next = (relay.nextTurnAt - this.simClockMs) / this.speedMultiplier - elapsed;
+    }
     if (this.hidden) next = Math.min(next, this.nextHeartbeatAt - this.env.now());
     if (next !== Number.POSITIVE_INFINITY) this.schedule(next);
   }
 
   /** Per-tick outputs: checkpoint hash and events (the network and UI need every one). */
   private publishTick(s: Sim): void {
-    if (s.tick % HASH_INTERVAL_TICKS === 0) this.env.post({ type: "hash", tick: s.tick, hash: s.stateHash() });
+    if (s.tick % HASH_INTERVAL_TICKS === 0) {
+      const h = s.stateHash();
+      this.recordedCheckpoints.push({ tick: s.tick, hash: h });
+      this.lastRecordedCheckpointTick = s.tick;
+      this.env.post({ type: "hash", tick: s.tick, hash: h });
+    }
     if (s.events.length > 0) this.env.post({ type: "events", tick: s.tick, events: s.events });
     if (s.outcome && !this.outcomeSent) {
       this.outcomeSent = true;

@@ -90,6 +90,33 @@ export interface MatchStatePayload {
   pads: MatchStatePad[];
 }
 
+export interface RecordedTurn {
+  tick: number;
+  commands: Command[];
+}
+
+export interface RecordedCheckpoint {
+  tick: number;
+  hash: number;
+}
+
+export interface ReplayDataPayload {
+  seed: number;
+  ticks: number;
+  simVersion: number;
+  protocolVersion: number;
+  contentVersion: number;
+  config: {
+    width: number;
+    height: number;
+    players: number;
+    startingSupply: number;
+    chargeTerraform: boolean;
+  };
+  commands: RecordedTurn[];
+  checkpoints: RecordedCheckpoint[];
+}
+
 export type WorkerMode =
   /**
    * Single-player / vs AI: the worker hosts a local loopback relay (`LoopbackRelay`) that
@@ -126,6 +153,8 @@ export type ToWorker =
       benchScene?: "units300";
       /** Optional biome metadata echoed back for client theming. */
       biome?: string;
+      /** Optional authoritative turns for local replay playback (disables AI and local command submit). */
+      replayTurns?: RecordedTurn[];
     }
   /**
    * Local player input. Local mode: submitted to the loopback relay for
@@ -142,7 +171,11 @@ export type ToWorker =
   /** Transfer path: return a snapshot buffer to the worker's pool. */
   | { type: "release"; buffer: ArrayBuffer }
   /** Pause / resume. Local mode pauses the loopback clock too (no catch-up burst on resume). */
-  | { type: "setRunning"; running: boolean };
+  | { type: "setRunning"; running: boolean }
+  /** Request an export of the recorded turns and checkpoint hashes for the current match. */
+  | { type: "exportReplay" }
+  /** Local playback speed multiplier (clamped to 1..4). */
+  | { type: "setSpeed"; multiplier: number };
 
 export interface TerrainPayload {
   /** Chunk ids included, ascending. */
@@ -188,4 +221,6 @@ export type FromWorker =
   | { type: "heartbeat"; tick: number; away: boolean; behind: number }
   /** A local submit the loopback relay refused (mirror of the relay's errors). */
   | { type: "rejected"; reason: string; commands: number }
+  /** Exported replay payload emitted in response to `exportReplay`. */
+  | ({ type: "replayData" } & ReplayDataPayload)
   | { type: "error"; message: string };
