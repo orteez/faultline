@@ -220,17 +220,7 @@ describe("map codec properties (ADR-0022)", () => {
   it("round-trips binary .fmap and JSON codecs on generated maps across biomes and symmetries", () => {
     fc.assert(
       fc.property(generateOptsArb, (opts) => {
-        let m: FaultlineMap;
-        try {
-          m = generateMap(opts);
-        } catch (err) {
-          // Known bug in generate.ts:503 (snow-ridge): very short ridge line yields nextRange(0, 0).
-          if (opts.biome === "snow-ridge" && err instanceof RangeError && err.message === "nextRange: empty range") {
-            fc.pre(false);
-            throw err;
-          }
-          throw err;
-        }
+        const m = generateMap(opts);
         const bytes = encodeMap(m);
         const fromBin = decodeMap(bytes);
         assertMapEquals(fromBin, m);
@@ -308,8 +298,7 @@ describe("map codec properties (ADR-0022)", () => {
           const m = mapFromJSON(input);
           expect(m.heights.length).toBe(m.width * m.height);
         } catch (err) {
-          // codec.ts does not guard JSON.parse("null")/primitives before reading doc.width (throws TypeError).
-          expect(err instanceof MapFormatError || err instanceof SyntaxError || err instanceof TypeError).toBe(true);
+          expect(err).toBeInstanceOf(MapFormatError);
         }
       }),
       FC_OPTS,

@@ -1,5 +1,5 @@
 import { crc32, gzipSync } from "node:zlib";
-import { type Command, CommandKind, FLAG_QUEUE, MAX_UNITS_PER_COMMAND, ProtocolError } from "@faultline/protocol";
+import { type Command, CommandKind, FLAG_QUEUE, MAX_UNITS_PER_COMMAND } from "@faultline/protocol";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { decodeFlr, encodeFlr, FLR_FORMAT_VERSION } from "../src/replay/flr.ts";
@@ -140,8 +140,7 @@ describe("replay fuzz & property tests (ADR-0022)", () => {
           expect(Number.isInteger(doc.seed)).toBe(true);
           expect(Array.isArray(doc.commands)).toBe(true);
         } catch (err) {
-          // format.ts does not guard null/non-object entries inside commands/checkpoints (throws TypeError).
-          expect(err instanceof ReplayFormatError || err instanceof TypeError).toBe(true);
+          expect(err).toBeInstanceOf(ReplayFormatError);
         }
       }),
       FC_OPTS,
@@ -162,7 +161,7 @@ describe("replay fuzz & property tests (ADR-0022)", () => {
           expect(doc.format).toBe(GOLDEN_FORMAT);
           expect(doc.hashInterval).toBeGreaterThan(0);
         } catch (err) {
-          expect(err instanceof ReplayFormatError || err instanceof TypeError).toBe(true);
+          expect(err).toBeInstanceOf(ReplayFormatError);
         }
       }),
       FC_OPTS,
@@ -190,13 +189,7 @@ describe("replay fuzz & property tests (ADR-0022)", () => {
           const doc = decodeFlr(bytes, "fuzz.flr");
           expect(doc.format).toBe(GOLDEN_FORMAT);
         } catch (err) {
-          // Non-gzip bytes throw Node zlib Error; invalid FLR payloads throw ReplayFormatError/ProtocolError/RangeError.
-          expect(
-            err instanceof ReplayFormatError ||
-              err instanceof ProtocolError ||
-              err instanceof RangeError ||
-              err instanceof Error,
-          ).toBe(true);
+          expect(err).toBeInstanceOf(ReplayFormatError);
         }
       }),
       FC_OPTS,
@@ -213,9 +206,7 @@ describe("replay fuzz & property tests (ADR-0022)", () => {
           const doc = decodeFlr(wrapFlrWithCrc(header), "fuzz-crc.flr");
           expect(doc.format).toBe(GOLDEN_FORMAT);
         } catch (err) {
-          expect(err instanceof ReplayFormatError || err instanceof ProtocolError || err instanceof RangeError).toBe(
-            true,
-          );
+          expect(err).toBeInstanceOf(ReplayFormatError);
         }
       }),
       FC_OPTS,
