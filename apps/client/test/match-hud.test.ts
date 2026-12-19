@@ -58,6 +58,7 @@ function makePlayer(overrides: Partial<MatchStatePlayer> = {}): MatchStatePlayer
     ce: 55,
     cooldownUntil: [0, 0, 0, 0],
     eliminated: false,
+    aiControlled: false,
     ...overrides,
   };
 }
@@ -72,6 +73,7 @@ function makeMatchState(overrides: Partial<MatchStatePayload> = {}): MatchStateP
     controlPoints: [],
     pendingPowers: [],
     pads: [],
+    activeDisaster: null,
     ...overrides,
   };
 }

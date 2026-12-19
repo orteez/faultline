@@ -22,6 +22,7 @@ export interface ClientReplayConfig {
   players: number;
   startingSupply?: number;
   chargeTerraform?: boolean;
+  disasters?: "off" | "light" | "chaos";
 }
 
 export interface ClientReplayVersions {
@@ -83,6 +84,7 @@ export function serializeClientReplay(data: ReplayDataPayload, name?: string): s
       players: data.config.players,
       startingSupply: data.config.startingSupply,
       chargeTerraform: data.config.chargeTerraform,
+      ...(data.config.disasters !== undefined ? { disasters: data.config.disasters } : {}),
     },
     ticks: data.ticks,
     hashInterval: HASH_INTERVAL_TICKS,
@@ -124,6 +126,14 @@ export function parseClientReplay(json: string): ClientReplayDoc {
   }
   if (cfg.chargeTerraform !== undefined && typeof cfg.chargeTerraform !== "boolean") {
     throw new Error('Invalid replay: "config.chargeTerraform" must be a boolean');
+  }
+  if (
+    cfg.disasters !== undefined &&
+    cfg.disasters !== "off" &&
+    cfg.disasters !== "light" &&
+    cfg.disasters !== "chaos"
+  ) {
+    throw new Error('Invalid replay: "config.disasters" must be "off", "light", or "chaos"');
   }
   if (!Array.isArray(raw.commands)) {
     throw new Error('Invalid replay: "commands" must be an array');
@@ -192,6 +202,7 @@ export function parseClientReplay(json: string): ClientReplayDoc {
     players: cfg.players,
     ...(cfg.startingSupply !== undefined ? { startingSupply: cfg.startingSupply } : {}),
     ...(cfg.chargeTerraform !== undefined ? { chargeTerraform: cfg.chargeTerraform } : {}),
+    ...(cfg.disasters !== undefined ? { disasters: cfg.disasters } : {}),
   };
 
   return {

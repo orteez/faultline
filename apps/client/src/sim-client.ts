@@ -100,12 +100,16 @@ export class SimClient {
   onMatchState: (state: MatchStatePayload) => void = () => {};
   /** Worker heartbeat: every `heartbeatMs` while hidden (`away`), once more on return. */
   onHeartbeat: (beat: { tick: number; away: boolean; behind: number }) => void = () => {};
+  /** Emitted when a full `FLS1` snapshot is captured (automatic every 600 ticks or requested). */
+  onStateSnapshot: (snap: { tick: number; hash: number; snapshot: Uint8Array; automatic: boolean }) => void = () => {};
 
   private readonly sab: SharedArrayBuffer | undefined;
   private prevBuf: ArrayBuffer | null = null;
   private curBuf: ArrayBuffer | null = null;
   private readonly onVisibilityChange: (() => void) | null = null;
   private readonly replayResolvers: ((data: ReplayDataPayload) => void)[] = [];
+  private readonly snapshotResolvers: ((snap: { tick: number; hash: number; snapshot: Uint8Array }) => void)[] = [];
+  private readonly restoreResolvers: ((res: { tick: number; hash: number; fastForwardTicks: number }) => void)[] = [];
 
   constructor(config: SimConfig, localPlayer: number, opts: SimClientOptions = {}) {
     this.worker =
@@ -170,6 +174,26 @@ export class SimClient {
     return new Promise<ReplayDataPayload>((resolve) => {
       this.replayResolvers.push(resolve);
       this.post({ type: "exportReplay" });
+    });
+  }
+
+  /** Requests a full `FLS1` state snapshot from the sim worker. */
+  captureState(): Promise<{ tick: number; hash: number; snapshot: Uint8Array }> {
+    return new Promise((resolve) => {
+      this.snapshotResolvers.push(resolve);
+      this.post({ type: "captureState" });
+    });
+  }
+
+  /** Restores a full `FLS1` snapshot in the worker and fast-forwards through missed turns. */
+  restoreState(
+    snapshot: Uint8Array,
+    fastForwardTurns?: RecordedTurn[],
+  ): Promise<{ tick: number; hash: number; fastForwardTicks: number }> {
+    const copy = snapshot.buffer.slice(snapshot.byteOffset, snapshot.byteOffset + snapshot.byteLength) as ArrayBuffer;
+    return new Promise((resolve) => {
+      this.restoreResolvers.push(resolve);
+      this.post({ type: "restoreState", snapshot: copy, fastForwardTurns }, [copy]);
     });
   }
 
@@ -301,6 +325,21 @@ export class SimClient {
       case "replayData": {
         const { type: _type, ...payload } = msg;
         for (const resolve of this.replayResolvers.splice(0)) resolve(payload);
+        return;
+      }
+      case "stateSnapshot": {
+        const bytes = new Uint8Array(msg.snapshot);
+        this.onStateSnapshot({ tick: msg.tick, hash: msg.hash, snapshot: bytes, automatic: msg.automatic });
+        if (!msg.automatic) {
+          const resolve = this.snapshotResolvers.shift();
+          resolve?.({ tick: msg.tick, hash: msg.hash, snapshot: bytes });
+        }
+        return;
+      }
+      case "restored": {
+        for (const resolve of this.restoreResolvers.splice(0)) {
+          resolve({ tick: msg.tick, hash: msg.hash, fastForwardTicks: msg.fastForwardTicks });
+        }
         return;
       }
       case "heartbeat":

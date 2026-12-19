@@ -55,10 +55,12 @@ export interface MatchHudOptions {
   onArmPower: (slot: number, targeting: PowerDef["targeting"]) => void;
   onSetTerraform: (mode: TerraformMode) => void;
   getTerraformMode: () => TerraformMode;
-  onNewMatch: (opts: { map: string; leader: string; ai: string }) => void;
+  onNewMatch: (opts: { map: string; leader: string; ai: string; disasters: "off" | "light" | "chaos" }) => void;
   initialShowSetup?: boolean;
   initialTeamPalette?: TeamPaletteId;
+  initialDisasters?: "off" | "light" | "chaos";
   onOpenSettings?: () => void;
+  onOpenMultiplayer?: () => void;
   onExportReplay?: () => void;
   onLoadReplayFile?: (file: File) => void;
 }
@@ -297,6 +299,7 @@ export class MatchHud {
   private selectedMap: string;
   private selectedLeader: string;
   private selectedAi: string;
+  private selectedDisasters: "off" | "light" | "chaos";
   private latestState: MatchStatePayload | null = null;
   private lastRenderMs = Number.NEGATIVE_INFINITY;
   private lastOutcomeKey = "";
@@ -308,6 +311,7 @@ export class MatchHud {
     this.selectedMap = opts.mapId;
     this.selectedLeader = opts.leaderId;
     this.selectedAi = opts.aiBot;
+    this.selectedDisasters = opts.initialDisasters ?? "light";
     this.showSetup = opts.initialShowSetup === true;
 
     const root = document.createElement("div");
@@ -406,6 +410,18 @@ export class MatchHud {
       loadBtn.id = "hud-load-replay-btn";
       loadBtn.addEventListener("click", () => fileInput.click());
       rightGroup.append(fileInput, loadBtn);
+    }
+    if (opts.onOpenMultiplayer) {
+      const onlineBtn = makeButton("Online", {
+        background: UI.panel,
+        borderColor: UI.accent,
+        color: UI.accent,
+        padding: "5px 8px",
+        fontWeight: "700",
+      });
+      onlineBtn.id = "hud-online-btn";
+      onlineBtn.addEventListener("click", () => opts.onOpenMultiplayer?.());
+      rightGroup.appendChild(onlineBtn);
     }
     if (opts.onOpenSettings) {
       const settingsBtn = makeButton("Settings", {
@@ -696,6 +712,19 @@ export class MatchHud {
         this.selectedAi = val;
       },
     );
+    makeLabeledSelect(
+      dialog,
+      "Disasters",
+      [
+        { value: "off", label: "Off" },
+        { value: "light", label: "Light (Recommended)" },
+        { value: "chaos", label: "Chaos (All Hazards)" },
+      ],
+      this.selectedDisasters,
+      (val) => {
+        this.selectedDisasters = val === "off" || val === "chaos" ? val : "light";
+      },
+    );
 
     const modalActions = makeRow("8px");
     modalActions.style.marginTop = "4px";
@@ -712,7 +741,12 @@ export class MatchHud {
     startBtn.id = "hud-start-match-btn";
     startBtn.addEventListener("click", () => {
       this.toggleSetup(false);
-      this.opts.onNewMatch({ map: this.selectedMap, leader: this.selectedLeader, ai: this.selectedAi });
+      this.opts.onNewMatch({
+        map: this.selectedMap,
+        leader: this.selectedLeader,
+        ai: this.selectedAi,
+        disasters: this.selectedDisasters,
+      });
     });
     modalActions.append(cancelBtn, startBtn);
     dialog.appendChild(modalActions);
@@ -761,7 +795,12 @@ export class MatchHud {
     });
     playAgainBtn.id = "hud-play-again-btn";
     playAgainBtn.addEventListener("click", () => {
-      this.opts.onNewMatch({ map: this.selectedMap, leader: this.selectedLeader, ai: this.selectedAi });
+      this.opts.onNewMatch({
+        map: this.selectedMap,
+        leader: this.selectedLeader,
+        ai: this.selectedAi,
+        disasters: this.selectedDisasters,
+      });
     });
     outcomeBox.append(this.outcomeTitleEl, this.outcomeDetailEl, playAgainBtn);
     this.outcomeOverlay.appendChild(outcomeBox);

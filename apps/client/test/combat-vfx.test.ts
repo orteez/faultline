@@ -132,6 +132,7 @@ describe("CombatVfx", () => {
         { index: 0, x: 20, y: 20, hubId: NO_ENTITY },
         { index: 1, x: 100, y: 100, hubId: 7 },
       ],
+      activeDisaster: null,
       pendingPowers: [
         {
           powerId: "seismic_slam",
