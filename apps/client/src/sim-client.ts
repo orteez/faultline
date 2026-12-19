@@ -17,6 +17,8 @@ import {
   type HostOptions,
   initShared,
   type MatchStatePayload,
+  type RecordedTurn,
+  type ReplayDataPayload,
   SHARED_SNAPSHOT_BYTES,
   type SimConfig,
   type SimEvent,
@@ -57,6 +59,8 @@ export interface SimClientOptions {
   benchScene?: "units300";
   /** Optional biome metadata passed through to the worker init message. */
   biome?: string;
+  /** Optional recorded replay turns for deterministic in-browser playback (ADR-0014). */
+  replayTurns?: RecordedTurn[];
 }
 
 export class SimClient {
@@ -101,6 +105,7 @@ export class SimClient {
   private prevBuf: ArrayBuffer | null = null;
   private curBuf: ArrayBuffer | null = null;
   private readonly onVisibilityChange: (() => void) | null = null;
+  private readonly replayResolvers: ((data: ReplayDataPayload) => void)[] = [];
 
   constructor(config: SimConfig, localPlayer: number, opts: SimClientOptions = {}) {
     this.worker =
@@ -121,6 +126,7 @@ export class SimClient {
       aiPlayers: opts.aiPlayers,
       benchScene: opts.benchScene,
       biome: opts.biome,
+      replayTurns: opts.replayTurns,
     });
     if (typeof document !== "undefined") {
       const sync = () => this.post({ type: "visibility", hidden: document.visibilityState === "hidden" });
@@ -152,6 +158,19 @@ export class SimClient {
   /** Explicit pause (menu). Hiding the tab does NOT pause: the sim keeps running (FL-035). */
   setRunning(running: boolean): void {
     this.post({ type: "setRunning", running });
+  }
+
+  /** Scales local-mode loopback clock speed (1, 2, or 4) for replay playback. */
+  setSpeed(multiplier: number): void {
+    this.post({ type: "setSpeed", multiplier });
+  }
+
+  /** Requests a snapshot of recorded turns and checkpoints from the sim worker. */
+  exportReplay(): Promise<ReplayDataPayload> {
+    return new Promise<ReplayDataPayload>((resolve) => {
+      this.replayResolvers.push(resolve);
+      this.post({ type: "exportReplay" });
+    });
   }
 
   /**
@@ -277,6 +296,11 @@ export class SimClient {
         const { type: _type, ...state } = msg;
         this.matchState = state;
         this.onMatchState(state);
+        return;
+      }
+      case "replayData": {
+        const { type: _type, ...payload } = msg;
+        for (const resolve of this.replayResolvers.splice(0)) resolve(payload);
         return;
       }
       case "heartbeat":

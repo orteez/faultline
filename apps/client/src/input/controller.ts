@@ -16,7 +16,7 @@ import type { SimClient, WorldInfo } from "../sim-client.ts";
 import { CELL_SIZE, LEVEL_HEIGHT } from "../terrain-mesh.ts";
 import { ControlGroups, DoubleTap } from "./control-groups.ts";
 import { type HeightGrid, pickGround } from "./ground-pick.ts";
-import { Action, GroupVerb, groupVerb, isAttackMoveModifier, keyAction } from "./keybinds.ts";
+import { Action, DEFAULT_KEYBINDS, GroupVerb, groupVerb, isAttackMoveModifier, keyAction } from "./keybinds.ts";
 import { buildOrderCommands, buildStopCommands, type OrderTarget, resolveSmartOrder, SmartOrder } from "./orders.ts";
 import { SelectionOverlay } from "./overlay.ts";
 import {
@@ -46,6 +46,10 @@ export interface InputDeps {
   info: WorldInfo;
   localPlayer: number;
   scene: Scene;
+  keybinds?: Readonly<Record<string, Action>>;
+  onSelect?: (count: number) => void;
+  onOrder?: (order: SmartOrder) => void;
+  onTerraform?: (mode: "raise" | "lower" | "ramp") => void;
 }
 
 export class InputController {
@@ -79,9 +83,11 @@ export class InputController {
   private readonly clickTap = new DoubleTap();
   private drag: { x: number; y: number; active: boolean } | null = null;
   private readonly v = new Vector3();
+  private binds: Readonly<Record<string, Action>>;
 
   constructor(deps: InputDeps) {
     this.d = deps;
+    this.binds = deps.keybinds ?? DEFAULT_KEYBINDS;
     this.overlay = new SelectionOverlay(deps.scene);
     const { info, sim } = deps;
     this.grid = {
@@ -200,6 +206,12 @@ export class InputController {
     } else if (mods.shift) this.selection.toggle(this.cur.id[row]);
     else this.selection.set([this.cur.id[row]]);
     this.lastSelectMs = performance.now() - t0;
+    if (this.selection.size > 0) this.d.onSelect?.(this.selection.size);
+  }
+
+  /** Updates active keybindings live (Settings panel rebinding). */
+  setKeybinds(binds: Readonly<Record<string, Action>>): void {
+    this.binds = binds;
   }
 
   /** Box-selects a canvas-pixel rectangle. Exposed for tests / automation. */
@@ -210,6 +222,7 @@ export class InputController {
     if (add) this.selection.addAll(ids);
     else this.selection.set(ids);
     this.lastSelectMs = performance.now() - t0;
+    if (this.selection.size > 0) this.d.onSelect?.(this.selection.size);
   }
 
   /** Smart order at a canvas pixel. Returns the order kind issued. */
@@ -233,6 +246,7 @@ export class InputController {
     this.d.sim.send(cmds);
     this.ordersSent += cmds.length;
     this.overlay.marker(target.x, this.groundAt(target.x, target.z), target.z, order);
+    this.d.onOrder?.(order);
     return order;
   }
 
@@ -306,6 +320,7 @@ export class InputController {
     if (!hit) return;
     const t = this.cur;
     const dozer = this.selection.ids.find((id) => t.row[id] >= 0 && t.type[t.row[id]] === EntityType.Dozer);
+    if (this.terraformMode !== "off") this.d.onTerraform?.(this.terraformMode);
     this.d.sim.send([
       {
         kind: CommandKind.Terraform,
@@ -323,7 +338,7 @@ export class InputController {
 
   private onKeyDown(e: KeyboardEvent): void {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-    const { action, group } = keyAction(e.code);
+    const { action, group } = keyAction(e.code, this.binds);
     switch (action) {
       case Action.Group: {
         e.preventDefault();

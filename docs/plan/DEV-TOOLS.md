@@ -85,7 +85,8 @@ palettes, team colours, toon ramps and VFX tokens in `src/`. Import the tokens f
 | LUT generator | `pnpm gen:lut`: regenerates `packages/fixed/src/lut.generated.ts` (a `SIM_VERSION` bump if the output changes) |
 | Changesets | `pnpm changeset`: records a package change for the changelog |
 | Relay | `cd server && go run ./cmd/relay`: lockstep relay on `RELAY_ADDR` (default `:8080`) |
-| Client | `pnpm dev`: playable 1v1 demo at http://localhost:5173 (`?map=sunlit-canyon&leader=terra&ai=terraformer&perf`) |
+| Relay loadgen (ADR-0025) | `cd server && go run ./cmd/loadgen --inprocess --matches 20 --duration 2s --json` (capacity & netem soak) |
+| Client | `pnpm dev`: playable 1v1 demo at http://localhost:5173 (`?map=sunlit-canyon&leader=terra&ai=terraformer&perf`, `?replay=1`) |
 | Fuzzing (ADR-0022) | `fast-check` properties run inside `pnpm test` (`protocol`, `map`, `devkit`); Go fuzzers: `cd server && go test -fuzz=FuzzDecodeBody ./internal/protocol` |
 | Render bench (ADR-0024) | `pnpm --filter @faultline/determinism-e2e test -- --project=chromium test/bench-render.spec.ts` (`?bench=units300`, exports `artifacts/render-bench/chromium.json`) |
 | Dev container / VS Code | `.devcontainer/devcontainer.json` (Node 22, pnpm, Go 1.24); `.vscode/` has extensions, format-on-save and launch configs (client in Chrome, Go relay) |

@@ -2,7 +2,7 @@
  * Tactical bottom-left minimap rendered onto a 2D `<canvas>` with an offscreen terrain buffer.
  * Coordinate conversion helpers are exported separately so unit tests stay DOM-free.
  */
-import { BIOMES, type BiomeId, hexToRgb, type Rgb, TEAM_COLORS, UI } from "@faultline/art-tokens";
+import { BIOMES, type BiomeId, hexToRgb, type Rgb, TEAM_COLORS, type TeamPaletteId, UI } from "@faultline/art-tokens";
 import {
   EntityType,
   type MatchStatePayload,
@@ -32,6 +32,7 @@ export interface MinimapOptions {
   biome?: BiomeId;
   localPlayer: number;
   sizePx?: number;
+  teamPalette?: TeamPaletteId;
   onPan: (wx: number, wz: number) => void;
   onOrder: (wx: number, wz: number, attackMove: boolean) => void;
 }
@@ -80,6 +81,7 @@ export class Minimap {
   private readonly sizePx: number;
   private readonly biome: BiomeId;
   private readonly localPlayer: number;
+  private teamPaletteId: TeamPaletteId;
   private readonly onPan: (wx: number, wz: number) => void;
   private readonly onOrder: (wx: number, wz: number, attackMove: boolean) => void;
 
@@ -105,6 +107,7 @@ export class Minimap {
     this.sizePx = opts.sizePx ?? DEFAULT_MINIMAP_SIZE_PX;
     this.biome = opts.biome ?? "canyon";
     this.localPlayer = opts.localPlayer;
+    this.teamPaletteId = opts.teamPalette ?? "default";
     this.onPan = opts.onPan;
     this.onOrder = opts.onOrder;
     this.heights = opts.heights;
@@ -156,6 +159,10 @@ export class Minimap {
 
     this.refreshTerrain(opts.heights, opts.terrain, opts.flags);
     this.bindEvents();
+  }
+
+  setTeamPalette(palette: TeamPaletteId): void {
+    this.teamPaletteId = palette;
   }
 
   /** Rebuilds the offscreen terrain texture after chunk edits. */
@@ -219,7 +226,7 @@ export class Minimap {
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(this.terrainCanvas, 0, 0, size, size);
 
-    const teamPalette = TEAM_COLORS.default;
+    const teamPalette = TEAM_COLORS[this.teamPaletteId];
     const scaleX = this.worldW > 0 ? size / this.worldW : 1;
 
     if (matchState) {

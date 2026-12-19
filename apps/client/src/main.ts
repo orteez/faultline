@@ -1,10 +1,11 @@
 /**
- * Boot shell. Deliberately tiny: paints immediately, resolves map/leader/AI options,
+ * Boot shell. Deliberately tiny: paints immediately, resolves map/leader/AI/replay options,
  * starts the sim worker (map generation runs in parallel), then lazy-loads three.js + HUD.
  */
 import type { BiomeId } from "@faultline/art-tokens";
-import type { SimConfig } from "@faultline/sim";
+import type { RecordedTurn, SimConfig } from "@faultline/sim";
 import { pickLoreTip } from "./lore-tips.ts";
+import type { ClientReplayDoc } from "./replay/client-replay.ts";
 import { SimClient, type WorldInfo } from "./sim-client.ts";
 
 const LOCAL_PLAYER = 0;
@@ -23,15 +24,16 @@ const seed = Number.parseInt(params.get("seed") ?? "", 10);
 const resolvedSeed = Number.isFinite(seed) ? seed >>> 0 : 20261216;
 const benchParam = params.get("bench");
 const isBenchUnits300 = benchParam === "units300";
+const isReplayMode = params.get("replay") === "1";
 
 const rawLeader = (params.get("leader") ?? "terra").toLowerCase();
 const playerLeader = VALID_LEADERS.has(rawLeader) ? rawLeader : "terra";
 const aiLeader = VANGUARD_LEADERS.has(playerLeader) ? "mara" : "rook";
 
-const rawAi = (params.get("ai") ?? (isBenchUnits300 ? "none" : "terraformer")).toLowerCase();
+const rawAi = (params.get("ai") ?? (isBenchUnits300 || isReplayMode ? "none" : "terraformer")).toLowerCase();
 const aiBot = VALID_BOTS.has(rawAi) ? rawAi : "terraformer";
 
-const requestedMap = params.get("map") ?? (isBenchUnits300 ? "procedural" : "sunlit-canyon");
+const requestedMap = params.get("map") ?? (isBenchUnits300 || isReplayMode ? "procedural" : "sunlit-canyon");
 
 boot.textContent = `FAULTLINE · loading…\n${pickLoreTip(resolvedSeed)}`;
 boot.style.whiteSpace = "pre-line";
@@ -42,9 +44,44 @@ interface ResolvedBoot {
   config: SimConfig;
   mapId: string;
   biome: BiomeId;
+  replayDoc?: ClientReplayDoc;
+  replayTurns?: RecordedTurn[];
 }
 
 async function resolveBoot(): Promise<ResolvedBoot> {
+  if (isReplayMode) {
+    const { parseClientReplay, REPLAY_STORAGE_KEY } = await import("./replay/client-replay.ts");
+    const raw = (() => {
+      try {
+        return sessionStorage.getItem(REPLAY_STORAGE_KEY);
+      } catch {
+        return null;
+      }
+    })();
+    if (raw) {
+      try {
+        const doc = parseClientReplay(raw);
+        document.title = `Replay: ${doc.name} · Faultline`;
+        return {
+          config: {
+            seed: doc.seed,
+            width: doc.config.width,
+            height: doc.config.height,
+            players: doc.config.players,
+            startingSupply: doc.config.startingSupply,
+            chargeTerraform: doc.config.chargeTerraform,
+          },
+          mapId: doc.name,
+          biome: "canyon",
+          replayDoc: doc,
+          replayTurns: doc.commands,
+        };
+      } catch (err) {
+        console.warn("?replay=1 failed to parse pending replay; starting normal match", err);
+      }
+    }
+  }
+
   const players = [
     { leader: playerLeader, team: 0 },
     { leader: aiLeader, team: 1 },
@@ -105,9 +142,10 @@ async function resolveBoot(): Promise<ResolvedBoot> {
 
 const resolved = await resolveBoot();
 const sim = new SimClient(resolved.config, LOCAL_PLAYER, {
-  aiPlayers: aiBot === "none" ? undefined : [{ slot: 1, bot: aiBot, intervalTicks: 10 }],
+  aiPlayers: resolved.replayTurns || aiBot === "none" ? undefined : [{ slot: 1, bot: aiBot, intervalTicks: 10 }],
   benchScene: isBenchUnits300 ? "units300" : undefined,
   biome: resolved.biome,
+  replayTurns: resolved.replayTurns,
 });
 
 const worldReady = new Promise<WorldInfo>((resolve) => {
@@ -122,7 +160,9 @@ async function run(): Promise<void> {
     biome: resolved.biome,
     mapId: resolved.mapId,
     leaderId: playerLeader,
-    aiBot,
+    aiBot: resolved.replayTurns ? "none" : aiBot,
+    replayDoc: resolved.replayDoc,
+    isBench: isBenchUnits300,
   });
   boot.hidden = true;
   canvas.focus();

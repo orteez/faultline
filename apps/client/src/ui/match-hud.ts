@@ -2,7 +2,7 @@
  * Playable RTS HUD, Command Card, Match Setup modal, and Victory/Defeat banner.
  * Pure query/formatting helpers are exported separately so unit tests stay DOM-free.
  */
-import { TEAM_COLORS, UI } from "@faultline/art-tokens";
+import { TEAM_COLORS, type TeamPaletteId, UI } from "@faultline/art-tokens";
 import {
   BUILDING_INDEX,
   BUILDINGS,
@@ -57,6 +57,10 @@ export interface MatchHudOptions {
   getTerraformMode: () => TerraformMode;
   onNewMatch: (opts: { map: string; leader: string; ai: string }) => void;
   initialShowSetup?: boolean;
+  initialTeamPalette?: TeamPaletteId;
+  onOpenSettings?: () => void;
+  onExportReplay?: () => void;
+  onLoadReplayFile?: (file: File) => void;
 }
 
 const NEUTRAL_TEAM = 255;
@@ -288,6 +292,7 @@ export class MatchHud {
   private readonly outcomeDetailEl: HTMLDivElement;
 
   private activePowerSlot: number | null = null;
+  private teamPalette: TeamPaletteId;
   private showSetup: boolean;
   private selectedMap: string;
   private selectedLeader: string;
@@ -299,6 +304,7 @@ export class MatchHud {
 
   constructor(opts: MatchHudOptions) {
     this.opts = opts;
+    this.teamPalette = opts.initialTeamPalette ?? "default";
     this.selectedMap = opts.mapId;
     this.selectedLeader = opts.leaderId;
     this.selectedAi = opts.aiBot;
@@ -371,7 +377,46 @@ export class MatchHud {
     centerGroup.appendChild(cpWrap);
     topBar.appendChild(centerGroup);
 
-    const rightGroup = makeRow("8px");
+    const rightGroup = makeRow("6px");
+    if (opts.onExportReplay) {
+      const saveBtn = makeButton("Save Replay", {
+        background: UI.panel,
+        borderColor: UI.panelBorder,
+        padding: "5px 8px",
+      });
+      saveBtn.id = "hud-save-replay-btn";
+      saveBtn.addEventListener("click", () => opts.onExportReplay?.());
+      rightGroup.appendChild(saveBtn);
+    }
+    if (opts.onLoadReplayFile) {
+      const fileInput = document.createElement("input");
+      fileInput.type = "file";
+      fileInput.accept = ".json,application/json";
+      fileInput.style.display = "none";
+      fileInput.addEventListener("change", () => {
+        const f = fileInput.files?.[0];
+        if (f) opts.onLoadReplayFile?.(f);
+        fileInput.value = "";
+      });
+      const loadBtn = makeButton("Load Replay", {
+        background: UI.panel,
+        borderColor: UI.panelBorder,
+        padding: "5px 8px",
+      });
+      loadBtn.id = "hud-load-replay-btn";
+      loadBtn.addEventListener("click", () => fileInput.click());
+      rightGroup.append(fileInput, loadBtn);
+    }
+    if (opts.onOpenSettings) {
+      const settingsBtn = makeButton("Settings", {
+        background: UI.panel,
+        borderColor: UI.panelBorder,
+        padding: "5px 8px",
+      });
+      settingsBtn.id = "hud-settings-btn";
+      settingsBtn.addEventListener("click", () => opts.onOpenSettings?.());
+      rightGroup.appendChild(settingsBtn);
+    }
     const newMatchBtn = makeButton("New Match", {
       background: UI.panel,
       borderColor: UI.panelBorder,
@@ -973,13 +1018,21 @@ export class MatchHud {
     }
   }
 
+  setTeamPalette(palette: TeamPaletteId): void {
+    this.teamPalette = palette;
+    if (this.latestState) {
+      const p = this.latestState.players.find((pl) => pl.slot === this.opts.localPlayer);
+      this.renderControlPoints(this.latestState, p?.team ?? 0);
+    }
+  }
+
   private renderControlPoints(state: MatchStatePayload | null, myTeam: number): void {
     this.cpDotsEl.replaceChildren();
     if (!state || state.controlPoints.length === 0) {
       this.cpHoldEl.textContent = "";
       return;
     }
-    const palette = TEAM_COLORS.default;
+    const palette = TEAM_COLORS[this.teamPalette];
     for (const cp of state.controlPoints) {
       const dot = document.createElement("span");
       const ownerColor =
