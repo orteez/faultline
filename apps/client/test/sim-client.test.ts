@@ -1,0 +1,169 @@
+import { type FromWorker, SNAPSHOT_HEADER, SNAPSHOT_STRIDE, TICK_MS, type ToWorker } from "@faultline/sim";
+import { type HostEnv, SimHost } from "@faultline/sim/worker";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SimClient } from "../src/sim-client.ts";
+
+interface Timer {
+  id: number;
+  at: number;
+  fn: () => void;
+}
+
+class InProcessWorker {
+  onmessage: ((ev: MessageEvent<FromWorker>) => void) | null = null;
+  terminated = false;
+  releasedBuffers: ArrayBuffer[] = [];
+  private timers: Timer[] = [];
+  private seq = 0;
+  private t = 0;
+  readonly host: SimHost;
+
+  constructor() {
+    const env: HostEnv = {
+      now: () => this.t,
+      wake: (fn, ms) => {
+        const id = ++this.seq;
+        this.timers.push({ id, at: this.t + ms, fn });
+        return id;
+      },
+      cancel: (handle) => {
+        this.timers = this.timers.filter((x) => x.id !== handle);
+      },
+      post: (msg, transfer) => {
+        let delivered = msg;
+        // Simulate real structured-clone transfer detachment on ArrayBuffer transfers.
+        if (msg.type === "snapshot" && msg.buffer && transfer?.includes(msg.buffer)) {
+          const cloned = msg.buffer.slice(0);
+          delivered = { ...msg, buffer: cloned };
+        }
+        this.onmessage?.({ data: delivered } as MessageEvent<FromWorker>);
+      },
+    };
+    this.host = new SimHost(env);
+  }
+
+  postMessage(msg: ToWorker, _transfer?: Transferable[]): void {
+    if (msg.type === "release") {
+      this.releasedBuffers.push(msg.buffer);
+      // Verify the client never released a buffer that is still empty/invalid.
+      expect(msg.buffer.byteLength).toBeGreaterThan(0);
+    }
+    this.host.handle(msg);
+  }
+
+  terminate(): void {
+    this.terminated = true;
+    this.timers.length = 0;
+  }
+
+  runUntil(untilMs: number): void {
+    for (let guard = 0; guard < 100_000; guard++) {
+      let next: Timer | undefined;
+      for (const x of this.timers) {
+        if (x.at <= untilMs && (!next || x.at < next.at || (x.at === next.at && x.id < next.id))) next = x;
+      }
+      if (!next) break;
+      const due = next;
+      this.timers = this.timers.filter((x) => x !== due);
+      this.t = Math.max(this.t, due.at);
+      due.fn();
+    }
+    this.t = Math.max(this.t, untilMs);
+  }
+}
+
+function snapWords(view: Int32Array): number[] {
+  return Array.from(view.subarray(0, SNAPSHOT_HEADER + view[1] * SNAPSHOT_STRIDE));
+}
+
+describe("SimClient render bridge (FL-024)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("produces identical snapshots and checkpoint hashes across SAB and transfer transports", () => {
+    const run = (isolated: boolean) => {
+      vi.stubGlobal("crossOriginIsolated", isolated);
+      const fake = new InProcessWorker();
+      const seenTicks: number[] = [];
+      const seenSnapshots: { tick: number; words: number[] }[] = [];
+      const client = new SimClient({ seed: 77 }, 0, {
+        worker: fake as unknown as Worker,
+        forceTransfer: !isolated,
+      });
+      const origOnMessage = fake.onmessage;
+      fake.onmessage = (ev) => {
+        origOnMessage?.(ev);
+        if (ev.data.type === "snapshot") {
+          seenTicks.push(client.cur[0]);
+          seenSnapshots.push({ tick: client.cur[0], words: snapWords(client.cur) });
+          // Both `prev` and `cur` must remain readable (never detached).
+          expect(client.prev.byteLength).toBeGreaterThan(0);
+          expect(client.cur.byteLength).toBeGreaterThan(0);
+          expect(client.cur.buffer).not.toBe(client.prev.buffer);
+        }
+      };
+
+      fake.runUntil(110 * TICK_MS);
+      const result = {
+        transport: client.transport,
+        seenTicks,
+        seenSnapshots,
+        hashes: Array.from(client.hashes.entries()),
+        lastHashTick: client.lastHashTick,
+        lastHash: client.lastHash,
+        maxBridgeMs: client.maxBridgeMs,
+        bridgeSamples: client.bridgeSamples,
+        releasedCount: fake.releasedBuffers.length,
+        pollWhenClean: client.pollShared(),
+      };
+      client.dispose();
+      expect(fake.terminated).toBe(true);
+      return result;
+    };
+
+    const sab = run(true);
+    const xfer = run(false);
+
+    expect(sab.transport).toBe("SharedArrayBuffer");
+    expect(xfer.transport).toBe("transfer");
+    expect(sab.bridgeSamples).toBeGreaterThan(50);
+    expect(xfer.bridgeSamples).toBeGreaterThan(50);
+    expect(sab.maxBridgeMs).toBeLessThan(2);
+    expect(xfer.maxBridgeMs).toBeLessThan(2);
+    expect(sab.pollWhenClean).toBe(false);
+    // Transfer path holds prev + cur and releases every older buffer back to the worker.
+    expect(xfer.releasedCount).toBe(xfer.bridgeSamples - 2);
+    expect(sab.hashes).toEqual(xfer.hashes);
+    expect(sab.hashes.map(([tick]) => tick)).toEqual([50, 100]);
+    expect(sab.lastHashTick).toBe(100);
+    expect(sab.lastHash).toBe(xfer.lastHash);
+    expect(sab.seenSnapshots).toEqual(xfer.seenSnapshots);
+  });
+
+  it("pollShared claims newly published SAB snapshots directly without postMessage", () => {
+    vi.stubGlobal("crossOriginIsolated", true);
+    const fake = new InProcessWorker();
+    let suppressSnapshotMsgs = false;
+    const client = new SimClient({ seed: 91 }, 0, {
+      worker: fake as unknown as Worker,
+    });
+    const orig = fake.onmessage;
+    fake.onmessage = (ev) => {
+      if (suppressSnapshotMsgs && ev.data.type === "snapshot") return;
+      orig?.(ev);
+    };
+
+    fake.runUntil(2 * TICK_MS);
+    expect(client.cur[0]).toBeGreaterThanOrEqual(2);
+    const tickBefore = client.cur[0];
+
+    suppressSnapshotMsgs = true;
+    fake.runUntil(5 * TICK_MS);
+    expect(client.cur[0]).toBe(tickBefore);
+    expect(client.pollShared()).toBe(true);
+    expect(client.cur[0]).toBeGreaterThan(tickBefore);
+    expect(client.pollShared()).toBe(false);
+    client.dispose();
+  });
+});

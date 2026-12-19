@@ -9,7 +9,19 @@ import { HASH_INTERVAL_TICKS, TICK_MS } from "../src/constants.ts";
 import { LoopbackRelay } from "../src/loopback.ts";
 import { hubCell } from "../src/mapgen.ts";
 import { Sim, type SimConfig } from "../src/sim.ts";
-import { type HostEnv, SimHost } from "../src/worker.ts";
+import {
+  claimShared,
+  initShared,
+  publishShared,
+  readShared,
+  SHARED_SNAPSHOT_BYTES,
+  SNAPSHOT_HEADER,
+  SNAPSHOT_INTS,
+  SNAPSHOT_STRIDE,
+  sharedViews,
+  writeSnapshot,
+} from "../src/snapshot.ts";
+import { type HostEnv, MAX_TRANSFER_BUFFERS, SimHost } from "../src/worker.ts";
 import type { FromWorker, ToWorker, WorkerMode } from "../src/worker-protocol.ts";
 
 const CONFIG: SimConfig = { seed: 42 };
@@ -358,5 +370,111 @@ describe("SimHost lockstep mode", () => {
     expect(sim.tick).toBe(120);
     expect(sim.stateHash()).toBe(direct.stateHash());
     expect(env.of("hash").map((h) => h.tick)).toEqual([50, 100]);
+  });
+});
+
+describe("FL-024 render bridge (triple-buffered SAB & transfer pool)", () => {
+  it("triple-buffered SAB keeps disjoint writer/middle/reader slots and survives slow readers", () => {
+    const sab = new SharedArrayBuffer(SHARED_SNAPSHOT_BYTES);
+    initShared(sab);
+    const { ctrl } = sharedViews(sab);
+    const into = new Int32Array(SNAPSHOT_INTS);
+
+    // Nothing published yet.
+    expect(claimShared(sab)).toBeNull();
+    expect(readShared(sab, into)).toBe(-1);
+    expect(new Set([ctrl[0] & 3, ctrl[2], ctrl[3]]).size).toBe(3);
+
+    const sim = new Sim(CONFIG);
+    // Publish 5 ticks while reader is paused (slow reader overwrites only MIDDLE).
+    for (let i = 0; i < 5; i++) {
+      sim.step();
+      publishShared(sim, sab, sim.stateHash());
+      expect(new Set([ctrl[0] & 3, ctrl[2], ctrl[3]]).size).toBe(3);
+    }
+
+    const expected = new Int32Array(SNAPSHOT_INTS);
+    const expectedWords = writeSnapshot(sim, expected, sim.stateHash());
+
+    const claimed = claimShared(sab);
+    expect(claimed).not.toBeNull();
+    expect(claimed?.seq).toBe(5);
+    expect(Array.from(claimed?.view.subarray(0, expectedWords) ?? [])).toEqual(
+      Array.from(expected.subarray(0, expectedWords)),
+    );
+    expect(new Set([ctrl[0] & 3, ctrl[2], ctrl[3]]).size).toBe(3);
+
+    // No new publish: claimShared returns null, readShared returns the last claimed snapshot.
+    expect(claimShared(sab)).toBeNull();
+    expect(readShared(sab, into)).toBe(5);
+    expect(Array.from(into.subarray(0, expectedWords))).toEqual(Array.from(expected.subarray(0, expectedWords)));
+  });
+
+  it("transfer pool grows up to MAX_TRANSFER_BUFFERS=4 when buffers are held and resumes cleanly on release", () => {
+    const held: ArrayBuffer[] = [];
+    const env = new FakeEnv();
+    const origPost = env.post.bind(env);
+    env.post = (msg: FromWorker) => {
+      if (msg.type === "snapshot" && msg.buffer) held.push(msg.buffer);
+      else origPost(msg);
+    };
+    const host = new SimHost(env);
+    env.host = host;
+    host.handle({ type: "init", config: CONFIG, mode: "local", localPlayer: 0, inputDelayTicks: 3 });
+
+    // Pump 6 ticks without releasing any buffer: pool caps at MAX_TRANSFER_BUFFERS.
+    for (let t = 0; t < 6; t++) env.runUntil(msAt(t));
+    expect(MAX_TRANSFER_BUFFERS).toBe(4);
+    expect(held.length).toBe(MAX_TRANSFER_BUFFERS);
+
+    // Releasing buffers restores delivery with zero drops.
+    const toReturn = held.splice(0, 2);
+    for (const buffer of toReturn) host.handle({ type: "release", buffer });
+    env.runUntil(msAt(6));
+    env.runUntil(msAt(7));
+    expect(held.length).toBe(4);
+  });
+
+  it("bridge conformance: SAB and transfer modes emit byte-identical snapshot sequences and hashes", () => {
+    const run = (useSab: boolean) => {
+      const sab = useSab ? new SharedArrayBuffer(SHARED_SNAPSHOT_BYTES) : undefined;
+      const snaps: { tick: number; words: number[] }[] = [];
+      const env = new FakeEnv();
+      const origPost = env.post.bind(env);
+      env.post = (msg: FromWorker) => {
+        if (msg.type === "snapshot") {
+          if (msg.buffer) {
+            const view = new Int32Array(msg.buffer);
+            const len = SNAPSHOT_HEADER + view[1] * SNAPSHOT_STRIDE;
+            snaps.push({ tick: msg.tick, words: Array.from(view.subarray(0, len)) });
+            env.host.handle({ type: "release", buffer: msg.buffer });
+          } else if (sab) {
+            const into = new Int32Array(SNAPSHOT_INTS);
+            expect(readShared(sab, into)).toBeGreaterThan(0);
+            const len = SNAPSHOT_HEADER + into[1] * SNAPSHOT_STRIDE;
+            snaps.push({ tick: msg.tick, words: Array.from(into.subarray(0, len)) });
+          }
+          return;
+        }
+        origPost(msg);
+      };
+      const host = new SimHost(env);
+      env.host = host;
+      host.handle({ type: "init", config: CONFIG, mode: "local", localPlayer: 0, inputDelayTicks: 3, sab });
+      const sim = host.sim as Sim;
+      for (let i = 0; i < 6; i++) {
+        env.runUntil(msAt(5 + i * 15));
+        host.handle({ type: "commands", commands: dig(sim, i) });
+      }
+      env.runUntil(msAt(110));
+      return { snaps, hashes: env.of("hash") };
+    };
+
+    const sabRun = run(true);
+    const xferRun = run(false);
+    expect(sabRun.hashes.map((h) => h.tick)).toEqual([50, 100]);
+    expect(sabRun.hashes).toEqual(xferRun.hashes);
+    expect(sabRun.snaps.length).toBeGreaterThan(50);
+    expect(sabRun.snaps).toEqual(xferRun.snaps);
   });
 });

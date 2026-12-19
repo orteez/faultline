@@ -44,51 +44,79 @@ export function writeSnapshot(sim: Sim, out: Int32Array, hash = 0): number {
 }
 
 /**
- * SharedArrayBuffer layout: Int32 control words then two snapshot slots.
- *   ctrl[0] = index of the latest complete slot (-1 = none)
- *   ctrl[1] = sequence number (incremented after each publish)
+ * SharedArrayBuffer layout: lock-free triple buffer (ADR-0006).
+ *   ctrl[0] = MIDDLE (`slotIndex | dirtyBit`, where `dirtyBit = 4`; initial `1`)
+ *   ctrl[1] = SEQ (incremented by the worker after each publish; initial `0`)
+ *   ctrl[2] = WRITER_SLOT (worker-private slot index; initial `0`)
+ *   ctrl[3] = READER_SLOT (main-thread-private slot index; initial `2`)
+ * Followed by three full snapshot slots (`slots[0..2]`).
  */
+export const SHARED_SLOTS = 3;
 export const SHARED_CTRL_INTS = 4;
-export const SHARED_SNAPSHOT_BYTES = (SHARED_CTRL_INTS + 2 * SNAPSHOT_INTS) * 4;
+export const SHARED_SNAPSHOT_BYTES = (SHARED_CTRL_INTS + SHARED_SLOTS * SNAPSHOT_INTS) * 4;
 
-export function sharedViews(sab: SharedArrayBuffer): { ctrl: Int32Array; slots: [Int32Array, Int32Array] } {
+const SHARED_SLOT_MASK = 3;
+const SHARED_DIRTY_BIT = 4;
+
+export function sharedViews(sab: SharedArrayBuffer): {
+  ctrl: Int32Array;
+  slots: [Int32Array, Int32Array, Int32Array];
+} {
   const ctrl = new Int32Array(sab, 0, SHARED_CTRL_INTS);
   const s0 = new Int32Array(sab, SHARED_CTRL_INTS * 4, SNAPSHOT_INTS);
   const s1 = new Int32Array(sab, (SHARED_CTRL_INTS + SNAPSHOT_INTS) * 4, SNAPSHOT_INTS);
-  return { ctrl, slots: [s0, s1] };
+  const s2 = new Int32Array(sab, (SHARED_CTRL_INTS + 2 * SNAPSHOT_INTS) * 4, SNAPSHOT_INTS);
+  return { ctrl, slots: [s0, s1, s2] };
 }
 
-/** Worker side: write into the slot that is not the latest, then publish it. */
+/** Worker side: write into the private back slot, swap it into MIDDLE marked dirty, bump SEQ. */
 export function publishShared(sim: Sim, sab: SharedArrayBuffer, hash = 0): void {
   const { ctrl, slots } = sharedViews(sab);
-  const latest = Atomics.load(ctrl, 0);
-  const slot = latest === 0 ? 1 : 0;
-  writeSnapshot(sim, slots[slot], hash);
-  Atomics.store(ctrl, 0, slot);
+  const back = ctrl[2];
+  writeSnapshot(sim, slots[back], hash);
+  const prev = Atomics.exchange(ctrl, 0, back | SHARED_DIRTY_BIT);
+  ctrl[2] = prev & SHARED_SLOT_MASK;
   Atomics.add(ctrl, 1, 1);
 }
 
 /**
- * Main-thread side: copy the latest slot into `into`. Returns the sequence number
- * read, or -1 if nothing is published yet. Copy is retried if the worker published
- * twice during the copy (seqlock-style), which at 20 Hz essentially never happens.
+ * Main-thread side: claim the newest unread snapshot slot in O(1) without copying.
+ * Returns `null` when no new snapshot has been published since the last claim.
+ */
+export function claimShared(sab: SharedArrayBuffer): { view: Int32Array; seq: number } | null {
+  const { ctrl, slots } = sharedViews(sab);
+  if ((Atomics.load(ctrl, 0) & SHARED_DIRTY_BIT) === 0) return null;
+  const front = ctrl[3];
+  const prev = Atomics.exchange(ctrl, 0, front);
+  const claimed = prev & SHARED_SLOT_MASK;
+  ctrl[3] = claimed;
+  return { view: slots[claimed], seq: Atomics.load(ctrl, 1) };
+}
+
+/**
+ * Main-thread side: claim the latest slot (if dirty) and copy active words into `into`.
+ * Returns the sequence number read, or -1 if nothing has been published yet.
  */
 export function readShared(sab: SharedArrayBuffer, into: Int32Array): number {
-  const { ctrl, slots } = sharedViews(sab);
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const seq = Atomics.load(ctrl, 1);
-    const slot = Atomics.load(ctrl, 0);
-    if (slot < 0) return -1;
-    const src = slots[slot];
-    const words = SNAPSHOT_HEADER + src[1] * SNAPSHOT_STRIDE;
-    into.set(src.subarray(0, words));
-    if (Atomics.load(ctrl, 1) - seq < 2) return seq;
+  const claimed = claimShared(sab);
+  if (claimed) {
+    const words = SNAPSHOT_HEADER + claimed.view[1] * SNAPSHOT_STRIDE;
+    into.set(claimed.view.subarray(0, words));
+    return claimed.seq;
   }
-  return Atomics.load(ctrl, 1);
+  const { ctrl, slots } = sharedViews(sab);
+  const seq = Atomics.load(ctrl, 1);
+  if (seq === 0) return -1;
+  const src = slots[ctrl[3]];
+  const words = SNAPSHOT_HEADER + src[1] * SNAPSHOT_STRIDE;
+  into.set(src.subarray(0, words));
+  return seq;
 }
 
 export function initShared(sab: SharedArrayBuffer): void {
   const { ctrl } = sharedViews(sab);
-  Atomics.store(ctrl, 0, -1);
+  Atomics.store(ctrl, 0, 1);
   Atomics.store(ctrl, 1, 0);
+  Atomics.store(ctrl, 2, 0);
+  Atomics.store(ctrl, 3, 2);
 }
