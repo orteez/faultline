@@ -190,6 +190,15 @@ export class TelemetryLogger {
     return this.events.length;
   }
 
+  /** Committed Dozer / direct terraform uses recorded in this session. */
+  get dozerUses(): number {
+    let uses = 0;
+    for (const ev of this.events) {
+      if (ev.t === "terraform" && ev.ok && (ev.source === "dozer" || ev.source === "direct")) uses++;
+    }
+    return uses;
+  }
+
   all(): readonly TelemetryEvent[] {
     return this.events;
   }
