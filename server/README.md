@@ -36,24 +36,43 @@ curl localhost:8080/healthz
 - **Desync detection:** clients send `HASH` every `hashIntervalTicks` (50). When every human player has
   reported, or after a 200-tick window with whatever arrived, hashes are compared. On a mismatch the relay
   broadcasts JSON `desync{tick, hashes[]}` and logs it.
-- **Stall policy:** a player with no inbound traffic for more than 10 s is marked AI-controlled. JSON
-  `takeover{playerId, tick, reason}` is queued on every socket *before* `TURN tick`, so all clients
-  switch on the same tick. The relay then ignores that player's commands. The hidden-tab case is covered
+- **Stall policy:** a player with no inbound traffic for more than 10 s is marked AI-controlled. The
+  relay prepends a system `playerControl` command (`kind = 8`, `player = 0xFF`, `mode = 1`) into the
+  next `TURN` before player commands, so all clients and replays switch on the exact same tick. The
+  relay rejects any client-submitted `playerControl` command and ignores further commands from that
+  player until `caughtUp` returns control (`mode = 0`) in-TURN. `TakeoverEvent` is kept for logging
+  only; the legacy JSON `takeover` message is no longer broadcast. The hidden-tab case is covered
   because the relay clock never waits for anyone.
+- **Snapshots & reconnect (ADR-0014):** the room keeps a bounded ring buffer of emitted turns
+  (`MaxHistoryTurns`, default 24000) and requests a snapshot every `SnapshotInterval` turns (default
+  1200) round-robin from one connected human player via `snapshotRequest`. Accepted `snapshotUpload`
+  payloads (up to 2 MiB raw; validated against pending/judged checkpoint hashes at that tick) are
+  cached for reconnect. When a player reconnects with `hello.resume = true`, the relay replies with
+  `welcome` (`startTick` set to the snapshot tick, or 0 without a snapshot), optional `resumeSnapshot`,
+  and contiguous buffered `TURN` frames up to the live stream. Sending `caughtUp` refreshes liveness
+  and hands AI-controlled slots back to human via an in-TURN `playerControl` command (`mode = 0`).
+  Empty matches stay alive for `EmptyGracePeriod` (default 30 s) before cleanup.
 - **Rate limits:** per-player token bucket (20 cmd/s sustained, burst 40), at most 16 commands per
-  player per turn, `targetTick` at most 40 ticks ahead, body at most 512 B, frame at most 64 KiB. A send
-  queue overflow (stalled reader) drops that socket instead of blocking the turn loop.
-- **Handshake:** `protocolVersion` must equal the relay's. `simVersion` and `contentVersion` must equal the
-  first joiner's. A rejection sends `reject{reason}` and closes with `4000 + reason index`.
+  player per turn, `targetTick` at most 40 ticks ahead, body at most 512 B, binary frame at most
+  64 KiB, text frame at most 4 MiB (for base64 `snapshotUpload`). A send queue overflow (stalled
+  reader) drops that socket instead of blocking the turn loop.
+- **Handshake (`PROTOCOL_VERSION = 2`):** `protocolVersion` must equal the relay's. `simVersion` and
+  `contentVersion` must equal the first joiner's. When `wsserver.Options.TokenVerifier` is configured,
+  `hello.token` is checked before `Join`/`Rejoin` (returning `playerSlot >= 0` also pins resumed
+  connections to that slot). A rejection sends `reject{reason}` and closes with `4000 + reason index`.
 
 ### Relay-defined JSON control messages (not in the deterministic stream)
 
-| type | fields | when |
-|---|---|---|
-| `start` | `startTick`, `players[]` | all expected players joined |
-| `inputDelay` | `ticks` | adaptive delay hint changed |
-| `takeover` | `playerId`, `tick`, `reason` | silence > 10 s, sent before `TURN tick` |
-| `desync` | `tick`, `hashes[{playerId,hash}]` | checkpoint mismatch |
+| type | direction | fields | when |
+|---|---|---|---|
+| `start` | S→C | `startTick`, `players[]` | all expected players joined |
+| `inputDelay` | S→C | `ticks` | adaptive delay hint changed |
+| `desync` | S→C | `tick`, `hashes[{playerId,hash}]` | checkpoint mismatch |
+| `quickPing` | C→S→all | `playerId`, `kind`, `x`, `y`, `tick` | tactical ping (`attack`/`defend`/`terraform`/`omw`/`danger`); relay overwrites `playerId` and `tick` |
+| `snapshotRequest` | S→1C | `tick` | every `SnapshotInterval` turns, round-robin among connected humans |
+| `snapshotUpload` | C→S | `tick`, `hash`, `dataBase64` | reply to `snapshotRequest` (raw data ≤ 2 MiB) |
+| `resumeSnapshot` | S→1C | `tick`, `hash`, `dataBase64`, `currentTurn` | sent after `welcome` on `resume` when a snapshot is cached |
+| `caughtUp` | C→S | `tick`, `hash` | reconnecting client caught up; hands AI slot back in-TURN |
 
 ## Configuration
 
@@ -91,7 +110,5 @@ The image is multi-stage, builds a static binary (CGO off), and runs on `distrol
 
 ## TODO
 
-- Reconnect: keep the room for a grace period, and resume via snapshot plus fast-forward (ADR-0014). Today a room is freed once every socket has left.
-- Hello `token` validation against the api (guest accounts).
+- Wire `wsserver.Options.TokenVerifier` in `cmd/relay` to signed tokens issued by `cmd/api`.
 - Command log persistence for replays, spectator fan-out, `/metrics`.
-- Takeover/hand-back as an in-turn system command once WIRE.md defines one (see ADR-0010 section 4).

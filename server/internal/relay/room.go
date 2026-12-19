@@ -33,7 +33,19 @@ type Config struct {
 	CommandBurst       int           // token bucket size
 	MaxCommandsPerTurn int           // per player per turn
 	MaxFutureTicks     uint32        // reject targetTick further ahead than this
+	MaxHistoryTurns    int           // emitted turns kept for reconnect fast-forward (24000)
+	SnapshotInterval   uint32        // request snapshot every N turns (1200)
 	Seed               uint32
+}
+
+// maxSnapshotBytes is the maximum accepted snapshot payload size (2 MiB).
+const maxSnapshotBytes = 2 << 20
+
+// Snapshot is a cached simulation snapshot used to resume reconnecting players.
+type Snapshot struct {
+	Tick uint32
+	Hash uint32
+	Data []byte
 }
 
 // DefaultConfig returns production defaults (see docs/adr netcode ADR).
@@ -50,6 +62,8 @@ func DefaultConfig() Config {
 		CommandBurst:       40,
 		MaxCommandsPerTurn: 16,
 		MaxFutureTicks:     40,
+		MaxHistoryTurns:    24000,
+		SnapshotInterval:   1200,
 	}
 }
 
@@ -88,20 +102,29 @@ func (c Config) withDefaults() Config {
 	if c.MaxFutureTicks == 0 {
 		c.MaxFutureTicks = d.MaxFutureTicks
 	}
+	if c.MaxHistoryTurns <= 0 {
+		c.MaxHistoryTurns = d.MaxHistoryTurns
+	}
+	if c.SnapshotInterval == 0 {
+		c.SnapshotInterval = d.SnapshotInterval
+	}
 	return c
 }
 
 // Errors returned by Room methods.
 var (
-	ErrUnknownPlayer   = errors.New("relay: unknown player")
-	ErrNotStarted      = errors.New("relay: match not started")
-	ErrRateLimited     = errors.New("relay: command rate limit exceeded")
-	ErrTooFarAhead     = errors.New("relay: targetTick too far ahead")
-	ErrAIControlled    = errors.New("relay: player is AI-controlled")
-	ErrBadHashTick     = errors.New("relay: hash tick is not a checkpoint or not yet simulated")
-	ErrAlreadyStarted  = errors.New("relay: match already started")
-	ErrTurnFull        = errors.New("relay: too many commands for one turn")
-	ErrCommandTooLarge = errors.New("relay: command body too large")
+	ErrUnknownPlayer    = errors.New("relay: unknown player")
+	ErrNotStarted       = errors.New("relay: match not started")
+	ErrRateLimited      = errors.New("relay: command rate limit exceeded")
+	ErrTooFarAhead      = errors.New("relay: targetTick too far ahead")
+	ErrAIControlled     = errors.New("relay: player is AI-controlled")
+	ErrBadHashTick      = errors.New("relay: hash tick is not a checkpoint or not yet simulated")
+	ErrAlreadyStarted   = errors.New("relay: match already started")
+	ErrTurnFull         = errors.New("relay: too many commands for one turn")
+	ErrCommandTooLarge  = errors.New("relay: command body too large")
+	ErrForbiddenCommand = errors.New("relay: forbidden command kind")
+	ErrSnapshotInvalid  = errors.New("relay: invalid snapshot")
+	ErrSnapshotConflict = errors.New("relay: snapshot hash conflicts with checkpoint")
 )
 
 // Event is something the transport must deliver. Target nil = broadcast.
@@ -133,11 +156,18 @@ type DesyncEvent struct {
 	Hashes []protocol.PlayerHash // ordered by player id
 }
 
-func (StartEvent) isEvent()      {}
-func (TurnEvent) isEvent()       {}
-func (InputDelayEvent) isEvent() {}
-func (TakeoverEvent) isEvent()   {}
-func (DesyncEvent) isEvent()     {}
+// SnapshotRequestEvent asks one connected human player to upload a snapshot for Tick.
+type SnapshotRequestEvent struct {
+	Player PlayerID
+	Tick   uint32
+}
+
+func (StartEvent) isEvent()           {}
+func (TurnEvent) isEvent()            {}
+func (InputDelayEvent) isEvent()      {}
+func (TakeoverEvent) isEvent()        {}
+func (DesyncEvent) isEvent()          {}
+func (SnapshotRequestEvent) isEvent() {}
 
 type player struct {
 	id        PlayerID
@@ -161,34 +191,40 @@ type Stats struct {
 
 // Room is one match. All methods are safe for concurrent use.
 type Room struct {
-	mu       sync.Mutex
-	id       string
-	cfg      Config
-	clock    Clock
-	versions *protocol.Versions // set by first joiner
-	players  []*player
-	started  bool
-	nextTurn uint32 // next TURN to broadcast
-	pending  map[uint32][]protocol.Command
-	perTurn  map[uint32][]int // per-player command counts for a pending turn
-	hashes   map[uint32]map[PlayerID]uint32
-	delay    int
-	lastDrop uint32 // turn of last input-delay decrease (hysteresis)
-	desynced bool
-	stats    Stats
+	mu          sync.Mutex
+	id          string
+	cfg         Config
+	clock       Clock
+	versions    *protocol.Versions // set by first joiner
+	players     []*player
+	started     bool
+	nextTurn    uint32 // next TURN to broadcast
+	pending     map[uint32][]protocol.Command
+	perTurn     map[uint32][]int // per-player command counts for a pending turn
+	hashes      map[uint32]map[PlayerID]uint32
+	checkpoints map[uint32]uint32 // judged checkpoint hashes for snapshot validation
+	history     []protocol.Turn   // bounded ring buffer of emitted turns
+	histHead    int               // index of oldest turn once len(history) == MaxHistoryTurns
+	snapshot    *Snapshot         // latest accepted snapshot (nil if none)
+	lastSnapRR  int               // round-robin cursor for SnapshotRequestEvent
+	delay       int
+	lastDrop    uint32 // turn of last input-delay decrease (hysteresis)
+	desynced    bool
+	stats       Stats
 }
 
 // NewRoom creates an empty room.
 func NewRoom(id string, cfg Config, clock Clock) *Room {
 	cfg = cfg.withDefaults()
 	return &Room{
-		id:      id,
-		cfg:     cfg,
-		clock:   clock,
-		pending: map[uint32][]protocol.Command{},
-		perTurn: map[uint32][]int{},
-		hashes:  map[uint32]map[PlayerID]uint32{},
-		delay:   cfg.MinInputDelay,
+		id:          id,
+		cfg:         cfg,
+		clock:       clock,
+		pending:     map[uint32][]protocol.Command{},
+		perTurn:     map[uint32][]int{},
+		hashes:      map[uint32]map[PlayerID]uint32{},
+		checkpoints: map[uint32]uint32{},
+		delay:       cfg.MinInputDelay,
 	}
 }
 
@@ -296,6 +332,196 @@ func (r *Room) NextTurn() uint32 {
 	return r.nextTurn
 }
 
+// Versions returns a copy of the match version triple if set.
+func (r *Room) Versions() protocol.Versions {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.versions == nil {
+		return protocol.Versions{}
+	}
+	return *r.versions
+}
+
+// TurnLog returns a copy of recorded non-empty turns in chronological order.
+func (r *Room) TurnLog() []protocol.Turn {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []protocol.Turn
+	r.forEachHistoryLocked(func(t protocol.Turn) {
+		if len(t.Commands) > 0 {
+			out = append(out, cloneTurn(t))
+		}
+	})
+	return out
+}
+
+func cloneTurn(t protocol.Turn) protocol.Turn {
+	cmds := make([]protocol.Command, len(t.Commands))
+	for i, c := range t.Commands {
+		cmds[i] = protocol.Command{
+			Kind:   c.Kind,
+			Player: c.Player,
+			Body:   append([]byte(nil), c.Body...),
+		}
+	}
+	return protocol.Turn{Tick: t.Tick, Commands: cmds}
+}
+
+func (r *Room) appendHistoryLocked(t protocol.Turn) {
+	if r.cfg.MaxHistoryTurns <= 0 {
+		return
+	}
+	if len(r.history) < r.cfg.MaxHistoryTurns {
+		r.history = append(r.history, t)
+		return
+	}
+	evicted := r.history[r.histHead]
+	delete(r.checkpoints, evicted.Tick)
+	r.history[r.histHead] = t
+	r.histHead = (r.histHead + 1) % r.cfg.MaxHistoryTurns
+}
+
+func (r *Room) forEachHistoryLocked(fn func(protocol.Turn)) {
+	n := len(r.history)
+	for i := 0; i < n; i++ {
+		fn(r.history[(r.histHead+i)%n])
+	}
+}
+
+func (r *Room) prependSystemCommandLocked(turn uint32, c protocol.Command) {
+	r.pending[turn] = append([]protocol.Command{c}, r.pending[turn]...)
+}
+
+func (r *Room) pickSnapshotPlayerLocked() (PlayerID, bool) {
+	n := len(r.players)
+	if n == 0 {
+		return 0, false
+	}
+	start := r.lastSnapRR % n
+	for i := 0; i < n; i++ {
+		idx := (start + i) % n
+		p := r.players[idx]
+		if p.connected && !p.ai {
+			r.lastSnapRR = (idx + 1) % n
+			return p.id, true
+		}
+	}
+	return 0, false
+}
+
+// StoreSnapshot caches a snapshot uploaded by a human player for reconnects.
+func (r *Room) StoreSnapshot(id PlayerID, tick, hash uint32, data []byte) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, err := r.get(id)
+	if err != nil {
+		return err
+	}
+	p.lastSeen = r.clock.Now()
+	if p.ai {
+		return ErrAIControlled
+	}
+	if !r.started {
+		return ErrNotStarted
+	}
+	if tick >= r.nextTurn {
+		return ErrSnapshotInvalid
+	}
+	if len(data) > maxSnapshotBytes {
+		return ErrSnapshotInvalid
+	}
+	if cp, ok := r.checkpoints[tick]; ok && cp != hash {
+		return ErrSnapshotConflict
+	}
+	if pending, ok := r.hashes[tick]; ok {
+		for _, h := range pending {
+			if h != hash {
+				return ErrSnapshotConflict
+			}
+		}
+	}
+	if r.snapshot != nil && tick < r.snapshot.Tick {
+		return nil
+	}
+	r.snapshot = &Snapshot{
+		Tick: tick,
+		Hash: hash,
+		Data: append([]byte(nil), data...),
+	}
+	return nil
+}
+
+// Rejoin validates a reconnecting player's handshake, marks the player
+// connected, and returns a Welcome (StartTick set to the snapshot tick, or 0
+// when no snapshot is cached), a copy of the latest snapshot (nil if none),
+// and buffered turns from snapTick..nextTurn-1.
+func (r *Room) Rejoin(h protocol.Hello) (protocol.Welcome, *Snapshot, []protocol.Turn, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if reason := protocol.CheckVersions(h.Versions(), r.versions); reason != "" {
+		return protocol.Welcome{}, nil, nil, reason
+	}
+	if !r.started {
+		return protocol.Welcome{}, nil, nil, ErrNotStarted
+	}
+	if int(h.PlayerID) >= len(r.players) {
+		return protocol.Welcome{}, nil, nil, ErrUnknownPlayer
+	}
+	p := r.players[h.PlayerID]
+	p.connected = true
+	p.lastSeen = r.clock.Now()
+
+	var snapCopy *Snapshot
+	var fromTick uint32
+	if r.snapshot != nil {
+		snapCopy = &Snapshot{
+			Tick: r.snapshot.Tick,
+			Hash: r.snapshot.Hash,
+			Data: append([]byte(nil), r.snapshot.Data...),
+		}
+		fromTick = r.snapshot.Tick
+	}
+	var buffered []protocol.Turn
+	r.forEachHistoryLocked(func(t protocol.Turn) {
+		if t.Tick >= fromTick && t.Tick < r.nextTurn {
+			buffered = append(buffered, cloneTurn(t))
+		}
+	})
+	w := protocol.Welcome{
+		Type:              "welcome",
+		PlayerID:          uint8(p.id),
+		PlayerCount:       r.cfg.Players,
+		Seed:              r.cfg.Seed,
+		TickHz:            int(time.Second / r.cfg.TickInterval),
+		InputDelayTicks:   r.delay,
+		HashIntervalTicks: int(r.cfg.HashInterval),
+		StartTick:         fromTick,
+	}
+	return w, snapCopy, buffered, nil
+}
+
+// MarkCaughtUp refreshes liveness for a player who finished fast-forwarding.
+// If the player is currently AI-controlled, control returns to human via an
+// in-TURN PlayerControl command prepended into nextTurn.
+func (r *Room) MarkCaughtUp(id PlayerID, tick, hash uint32) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, err := r.get(id)
+	if err != nil {
+		return err
+	}
+	p.lastSeen = r.clock.Now()
+	if p.ai {
+		p.ai = false
+		r.prependSystemCommandLocked(r.nextTurn, protocol.Command{
+			Kind:   protocol.KindPlayerControl,
+			Player: protocol.SystemPlayer,
+			Body:   []byte{uint8(id), protocol.ControlHuman},
+		})
+	}
+	return nil
+}
+
 func (r *Room) get(id PlayerID) (*player, error) {
 	if int(id) >= len(r.players) {
 		return nil, ErrUnknownPlayer
@@ -345,6 +571,9 @@ func (r *Room) Submit(id PlayerID, s protocol.Submit) (uint32, error) {
 		return 0, ErrTooFarAhead
 	}
 	for _, c := range s.Commands {
+		if c.Kind == protocol.KindPlayerControl {
+			return 0, ErrForbiddenCommand
+		}
 		if len(c.Body) > protocol.MaxBodyLen {
 			return 0, ErrCommandTooLarge
 		}
@@ -452,7 +681,13 @@ func (r *Room) ReportHash(id PlayerID, h protocol.Hash) ([]Event, error) {
 func (r *Room) judgeLocked(tick uint32) []Event {
 	m := r.hashes[tick]
 	delete(r.hashes, tick)
-	if len(m) < 2 {
+	if len(m) == 0 {
+		return nil
+	}
+	if len(m) == 1 {
+		for _, h := range m {
+			r.checkpoints[tick] = h
+		}
 		return nil
 	}
 	hs := make([]protocol.PlayerHash, 0, len(m))
@@ -467,6 +702,7 @@ func (r *Room) judgeLocked(tick uint32) []Event {
 			return []Event{DesyncEvent{Tick: tick, Hashes: hs}}
 		}
 	}
+	r.checkpoints[tick] = hs[0].Hash
 	return nil
 }
 
@@ -482,11 +718,20 @@ func (r *Room) Tick() []Event {
 	now := r.clock.Now()
 	var evs []Event
 
+	var sysCmds []protocol.Command
 	for _, p := range r.players {
 		if !p.ai && now.Sub(p.lastSeen) > r.cfg.SilenceTimeout {
 			p.ai = true
+			sysCmds = append(sysCmds, protocol.Command{
+				Kind:   protocol.KindPlayerControl,
+				Player: protocol.SystemPlayer,
+				Body:   []byte{uint8(p.id), protocol.ControlAI},
+			})
 			evs = append(evs, TakeoverEvent{Player: p.id, Tick: r.nextTurn, Reason: "silence"})
 		}
+	}
+	if len(sysCmds) > 0 {
+		r.pending[r.nextTurn] = append(sysCmds, r.pending[r.nextTurn]...)
 	}
 
 	// Adaptive delay: grow immediately, shrink one tick per 5 s at most (ADR-0010 §3).
@@ -512,12 +757,19 @@ func (r *Room) Tick() []Event {
 		evs = append(evs, r.judgeLocked(tick)...)
 	}
 
+	if r.cfg.SnapshotInterval > 0 && r.nextTurn > 0 && r.nextTurn%r.cfg.SnapshotInterval == 0 {
+		if target, ok := r.pickSnapshotPlayerLocked(); ok {
+			evs = append(evs, SnapshotRequestEvent{Player: target, Tick: r.nextTurn})
+		}
+	}
+
 	turn := protocol.Turn{Tick: r.nextTurn, Commands: r.pending[r.nextTurn]}
 	if turn.Commands == nil {
 		turn.Commands = []protocol.Command{}
 	}
 	delete(r.pending, r.nextTurn)
 	delete(r.perTurn, r.nextTurn)
+	r.appendHistoryLocked(cloneTurn(turn))
 	evs = append(evs, TurnEvent{Turn: turn})
 	r.nextTurn++
 	r.stats.Turns++
