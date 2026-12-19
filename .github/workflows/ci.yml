@@ -127,7 +127,7 @@ jobs:
           '
 
   determinism:
-    name: determinism (sim golden replays)
+    name: determinism (cross-browser golden replays)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -140,14 +140,16 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Sim determinism tests (Node)
         run: pnpm --filter @faultline/sim test
-      # TODO(v0.3 Multiplayer Alpha): cross-browser golden-replay hash comparison (ADR-0003).
-      # Run the same golden replays headless in Chromium, Firefox and WebKit via Playwright and
-      # require identical state hashes at every checkpoint, plus a match with the Node result above.
-      #
-      # - run: pnpm exec playwright install --with-deps chromium firefox webkit
-      # - run: pnpm --filter @faultline/determinism-e2e test -- --project=chromium --project=firefox --project=webkit
-      # - name: Compare hashes across engines
-      #   run: node scripts/compare-replay-hashes.mjs artifacts/replay-hashes/*.json
-      # - uses: actions/upload-artifact@v4
-      #   if: failure()
-      #   with: { name: desync-reports, path: artifacts/replay-hashes }
+      - name: Install Playwright browsers (Chromium, Firefox, WebKit)
+        run: pnpm exec playwright install --with-deps chromium firefox webkit
+      - name: Cross-browser golden replays & render bridge E2E (ADR-0020, ADR-0023)
+        run: pnpm --filter @faultline/determinism-e2e test -- --project=chromium --project=firefox --project=webkit
+      - name: Compare hashes across engines
+        run: node scripts/compare-replay-hashes.mjs artifacts/replay-hashes/*.json
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: desync-reports
+          path: |
+            artifacts/replay-hashes
+            tests/determinism-e2e/test-results

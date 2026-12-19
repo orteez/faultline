@@ -1,0 +1,22 @@
+{
+  "name": "@faultline/determinism-e2e",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Cross-browser Web Worker determinism and render-bridge Playwright harness (ADR-0020, ADR-0023).",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "test": "playwright test",
+    "test:determinism": "playwright test test/determinism.spec.ts",
+    "test:bridge": "playwright test test/bridge.spec.ts"
+  },
+  "dependencies": {
+    "@faultline/content": "workspace:*",
+    "@faultline/protocol": "workspace:*",
+    "@faultline/sim": "workspace:*"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.52.0",
+    "vite": "^8.4.4"
+  }
+}
