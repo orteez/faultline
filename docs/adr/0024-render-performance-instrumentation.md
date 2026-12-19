@@ -1,6 +1,6 @@
 # ADR-0024: Render performance instrumentation and a scripted render benchmark
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-17
 - **Deciders:** WS-REN, WS-OPS
 - **Related:** [ADR-0006](0006-sim-worker-and-render-bridge.md), [ADR-0007](0007-rendering-threejs-webgpu.md),

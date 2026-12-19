@@ -17,6 +17,7 @@ import { SCAFFOLD_KINDS, ScaffoldError, type ScaffoldKind, scaffold } from "./co
 import { contentTable, TABLE_NAMES, type TableName } from "./content/tables.ts";
 import { resolveRef } from "./git.ts";
 import { paths } from "./paths.ts";
+import { diffReplays, formatReplayDiff } from "./replay/diff.ts";
 import { encodeFlr } from "./replay/flr.ts";
 import { stringifyReplayDoc } from "./replay/format.ts";
 import {
@@ -59,6 +60,7 @@ export const USAGE = `fl — Faultline developer CLI
 
   fl replay run <file.json|file.flr> [--ticks N] [--every N] [--json]
   fl replay record --script <commands.json> [--seed N] [--ticks N] [--out file.json|file.flr]
+  fl replay diff <a.json|a.flr> <b.json|b.flr|engine-artifact.json> [--json]
 
   fl golden check [--json]              Re-run packages/devkit/golden/*.json and compare hashes.
   fl golden update [--force]            Re-record expected hashes (after a SIM_VERSION bump).
@@ -289,8 +291,15 @@ function cmdReplay(a: ParsedArgs, io: Io): number {
       } else io.out(stringifyReplayDoc(doc));
       return 0;
     }
+    case "diff": {
+      const fileB = a.positionals[2];
+      if (!file || !fileB) throw new UsageError("usage: fl replay diff <a> <b> [--json]");
+      const res = diffReplays(file, fileB);
+      io.out(flagBool(a, "json") ? JSON.stringify(res, null, 2) : formatReplayDiff(res));
+      return res.identical ? 0 : 1;
+    }
     default:
-      throw new UsageError("usage: fl replay <run|record> ...");
+      throw new UsageError("usage: fl replay <run|record|diff> ...");
   }
 }
 
