@@ -1,0 +1,83 @@
+name: Playtest Feedback
+description: Share feedback from a Faultline preview or playtest build (v0.1 / v0.2 exit gates).
+title: "[Playtest] "
+labels: ["playtest", "feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing **Faultline**! Links from the in-build badge pre-fill your build and renderer info.
+        Tip: press **F3** in-game to open the Perf HUD and export perf/telemetry JSON.
+
+  - type: input
+    id: build
+    attributes:
+      label: Build / Channel
+      description: Pre-filled by the in-build feedback link (e.g. `preview (pr-42)` or `playtest (3cd8054)`).
+      placeholder: playtest (3cd8054)
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Browser, Renderer & Transport
+      description: Include browser/OS plus the HUD backend and transport (e.g. `Chrome 131 · WebGPU · SharedArrayBuffer`).
+      placeholder: WebGL2 · transfer · seed=20261216
+    validations:
+      required: false
+
+  - type: dropdown
+    id: terraform-feel
+    attributes:
+      label: "Changing terrain feels good" (1–5, v0.1 exit gate)
+      description: Target is >= 4/5 from >= 4/5 playtesters.
+      options:
+        - "5 — Awesome, feels super responsive"
+        - "4 — Good, minor tweaks wanted"
+        - "3 — Okay, feels flat or fiddly"
+        - "2 — Frustrating / unclear"
+        - "1 — Broken or unplayable"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: dozer-uses
+    attributes:
+      label: How many times did you use the Dozer? (v0.1 exit gate)
+      description: Target is >= 50% of testers using Dozer > 10x in a 10 min sandbox.
+      options:
+        - "0"
+        - "1–5"
+        - "6–10"
+        - "> 10"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: play-again
+    attributes:
+      label: Would you play again? (v0.2 exit gate)
+      options:
+        - "Yes"
+        - "Maybe"
+        - "No"
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: What felt great, confusing, or broken?
+      placeholder: Tell us about camera feel, selection, terraform ghost, rejections, frame drops, etc.
+    validations:
+      required: false
+
+  - type: textarea
+    id: perf-export
+    attributes:
+      label: Perf HUD / Telemetry JSON (optional)
+      description: Paste output from `F3 → Export Perf` or `F3 → Export Log` (opt-in, zero PII per ADR-0018).
+      render: json
+    validations:
+      required: false

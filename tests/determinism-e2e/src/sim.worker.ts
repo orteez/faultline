@@ -1,0 +1,1 @@
+import "@faultline/sim/worker";

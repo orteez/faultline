@@ -15,3 +15,6 @@ dist-types/
 .swarm/
 dist-types/
 dist-test/
+artifacts/
+test-results/
+playwright-report/

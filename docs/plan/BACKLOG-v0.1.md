@@ -8,11 +8,12 @@ Status: **DONE (scaffold)** = delivered by the initial repo scaffold; **DONE** =
 | Bucket | Tickets | Points |
 |---|---|---|
 | Delivered by scaffold | 10 | 47 |
-| Partial | 2 | 6 (remaining) |
-| To do | 28 | 150 |
+| Completed post-scaffold | 30 | 156 |
+| Partial | 0 | 0 |
+| To do | 0 | 0 |
 | **Total** | **40** | **203** |
 
-Capacity check: 5 weeks × ~6 contributors × ~8 pts/wk ≈ 240 pts; open work is 156 pts → ~35% buffer for gate tuning and playtest fixes.
+Capacity check: all 40 v0.1.0 prototype tickets (203 pts) are complete. Ready for v0.1.0 exit-gate playtest validation.
 
 ## Tickets
 
@@ -41,7 +42,7 @@ Capacity check: 5 weeks × ~6 contributors × ~8 pts/wk ≈ 240 pts; open work i
 | FL-021 | Dozer: raise/lower 3×3, ramp, 6 s action, damage interrupt (2 s) | SIM | 5 | FL-015, FL-020 | DONE | commands via protocol; interrupt deterministic (`lastDamagedTick+40`, review R50) |
 | FL-022 | Combat v0: one unit type, attack-move, height bonus (+20% range/vision, -15% dmg from below) | SIM | 5 | FL-015 | DONE (arena PR #2)
 | FL-023 | Turn-driven sim input (local loopback "relay") | NET | 3 | FL-005, FL-008 | DONE
-| FL-024 | Render bridge: SAB when `crossOriginIsolated`, else transferable double buffer | REN | 8 | FL-013 | | both paths covered by Playwright (headers on/off); zero main-thread stalls > 2 ms from transfer |
+| FL-024 | Render bridge: SAB when `crossOriginIsolated`, else transferable double buffer | REN | 8 | FL-013 | DONE | both paths covered by Playwright (headers on/off); zero main-thread stalls > 2 ms from transfer |
 | FL-025 | Render interpolation between last two ticks | REN | 3 | FL-024 | DONE
 | FL-026 | Chunk remesh on dirty events + basic strata coloring + fresh-dirt tint | REN | 5 | FL-024, FL-010 | DONE
 | FL-027 | Instanced unit rendering (one draw per unit type) | REN | 5 | FL-024 | DONE
@@ -50,14 +51,14 @@ Capacity check: 5 weeks × ~6 contributors × ~8 pts/wk ≈ 240 pts; open work i
 | FL-030 | Selection & orders: click, box, shift-add, double-click type, control groups 1–9, right-click smart order | UX | 8 | FL-029, FL-023 | DONE
 | FL-031 | Terraform preview ghost (cost, validity green/red, reason tooltip) | UX | 5 | FL-020, FL-030 | DONE | ghost matches sim result 100% in 500 random edits; red flash on rejection |
 | FL-032 | Golden replay format + recorder/player + 5-replay corpus | OPS | 5 | FL-023, FL-028 | DONE
-| FL-033 | Cross-browser determinism CI (Playwright chromium/firefox/webkit) | OPS | 5 | FL-032 | | identical checkpoint hashes in all 3 engines on every PR; job < 8 min |
+| FL-033 | Cross-browser determinism CI (Playwright chromium/firefox/webkit) | OPS | 5 | FL-032 | DONE | identical checkpoint hashes in all 3 engines on every PR; job < 8 min |
 | FL-034 | Perf HUD + bench scenes (`units300`, `terraform_path_2tick`) | OPS | 5 | FL-027, FL-018 | DONE | exports JSON (frame p50/p95, tick p95, edit→field ticks); CI nightly trend |
 | FL-035 | Worker clock + background tab handling (catch-up, away heartbeat) | SIM | 3 | FL-023 | DONE
 | FL-036 | Terraform juice v0: dust puffs, debris chunks, camera nudge, placeholder thump SFX | REN | 5 | FL-026 | DONE | playtesters rate feel; reduced-motion setting disables nudge |
 | FL-037 | Sandbox map + scenario loader (JSON heightmap, bedrock lanes, 2 hubs) | CON | 3 | FL-009 | DONE (`maps/` + Map Builder)
 | FL-038 | Telemetry v0: local event log (edits, rejections, path rebuild cost) + opt-in export | OPS | 3 | FL-023 | DONE | schema versioned per [ADR-0018](../adr/0018-telemetry-privacy-balance.md); gate metric "Dozer uses/10 min" computable |
-| FL-039 | Per-PR preview deploys + playtest build channel | OPS | 3 | FL-002 | | every PR gets URL; playtest form linked in-build |
-| FL-040 | Style target concept sheets (1 unit/faction, cliff, explosion, power) | ART | 5 | — | | signed-off concept sheet; in-engine target scheduled for v0.2 |
+| FL-039 | Per-PR preview deploys + playtest build channel | OPS | 3 | FL-002 | DONE | every PR gets URL; playtest form linked in-build |
+| FL-040 | Style target concept sheets (1 unit/faction, cliff, explosion, power) | ART | 5 | — | DONE | signed-off concept sheet; in-engine target scheduled for v0.2 |
 
 ## Dependency order (critical chain)
 

@@ -1,7 +1,8 @@
 # Contributing to Faultline
 
 Thanks for helping build Faultline. This guide covers setup, the daily workflows, and the rules that keep a
-deterministic lockstep game in sync across browsers. AI agents should also read [CLAUDE.md](CLAUDE.md).
+deterministic lockstep game in sync across browsers. AI agents should also read [AGENTS.md](AGENTS.md)
+(forwarded by `CLAUDE.md`, `GEMINI.md`, and `.github/copilot-instructions.md`).
 
 ## Setup (2 commands)
 

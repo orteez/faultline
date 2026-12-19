@@ -1,7 +1,8 @@
 # Developer tools
 
 This page lists every tool in the repo, with one line of usage each. All of them run on Node 22 using built-in type
-stripping, so there is no build step. Rules for agents are in [CLAUDE.md](../../CLAUDE.md) and the human workflow is in
+stripping, so there is no build step. Rules for agents are in [AGENTS.md](../../AGENTS.md) (forwarded by `CLAUDE.md`,
+`GEMINI.md`, and `.github/copilot-instructions.md`) and the human workflow is in
 [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 ## `fl`: developer CLI (`packages/devkit`, `@faultline/devkit`)

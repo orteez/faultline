@@ -38,6 +38,8 @@ export interface HostEnv {
   post(msg: FromWorker, transfer?: ArrayBuffer[]): void;
 }
 
+export const MAX_TRANSFER_BUFFERS = 4;
+
 export const HOST_DEFAULTS = {
   /** ADR-0003: catch up at up to 8 ticks per slice. */
   maxTicksPerWake: 8,
@@ -57,6 +59,7 @@ export class SimHost {
   private hidden = false;
   private nextHeartbeatAt = 0;
   private readonly pool: ArrayBuffer[] = [];
+  private allocatedBuffers = 0;
   /** tick → commands, from the loopback or the network relay (lookup only, never iterated). */
   private readonly turns = new Map<number, Command[]>();
   private relayRef: LoopbackRelay | null = null;
@@ -124,7 +127,9 @@ export class SimHost {
         this.setHidden(msg.hidden);
         return;
       case "release":
-        if (msg.buffer.byteLength === SNAPSHOT_BYTES && this.pool.length < 2) this.pool.push(msg.buffer);
+        if (msg.buffer.byteLength === SNAPSHOT_BYTES && this.pool.length < MAX_TRANSFER_BUFFERS) {
+          this.pool.push(msg.buffer);
+        }
         return;
       case "setRunning":
         this.setRunning(msg.running);
@@ -143,8 +148,12 @@ export class SimHost {
     this.sab = msg.sab;
     this.turns.clear();
     this.pool.length = 0;
+    this.allocatedBuffers = 0;
     if (this.sab) initShared(this.sab);
-    else this.pool.push(new ArrayBuffer(SNAPSHOT_BYTES), new ArrayBuffer(SNAPSHOT_BYTES));
+    else {
+      this.pool.push(new ArrayBuffer(SNAPSHOT_BYTES), new ArrayBuffer(SNAPSHOT_BYTES));
+      this.allocatedBuffers = 2;
+    }
     const w = s.world;
     this.env.post({
       type: "ready",
@@ -271,8 +280,12 @@ export class SimHost {
       this.env.post({ type: "snapshot", tick: s.tick, stepMs, behind });
       return;
     }
-    const buffer = this.pool.pop();
-    if (!buffer) return; // main thread still holds both buffers; it keeps the latest one
+    let buffer = this.pool.pop();
+    if (!buffer && this.allocatedBuffers < MAX_TRANSFER_BUFFERS) {
+      buffer = new ArrayBuffer(SNAPSHOT_BYTES);
+      this.allocatedBuffers++;
+    }
+    if (!buffer) return; // main thread still holds all MAX_TRANSFER_BUFFERS buffers; it keeps the latest one
     writeSnapshot(s, new Int32Array(buffer), hash);
     this.env.post({ type: "snapshot", tick: s.tick, buffer, stepMs, behind }, [buffer]);
   }

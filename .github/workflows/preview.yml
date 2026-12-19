@@ -1,0 +1,189 @@
+name: Preview & Playtest Deploys
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  workflow_dispatch:
+
+concurrency:
+  group: preview-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+
+jobs:
+  deploy-playtest:
+    name: playtest channel (main)
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build client & editor (playtest channel)
+        env:
+          VITE_BUILD_CHANNEL: playtest
+          VITE_BUILD_REF: ${{ github.sha }}
+          VITE_PLAYTEST_FORM_URL: https://github.com/${{ github.repository }}/issues/new?template=playtest-feedback.yml
+        run: pnpm --filter @faultline/client --filter @faultline/editor build
+      - name: Stage playtest site
+        shell: bash
+        run: |
+          mkdir -p _site/playtest/editor
+          cp -r apps/client/dist/. _site/playtest/
+          cp -r apps/editor/dist/. _site/playtest/editor/
+          cat > _site/index.html <<EOF
+          <!doctype html>
+          <html lang="en">
+            <head>
+              <meta charset="UTF-8" />
+              <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+              <title>Faultline · Playtest & Previews</title>
+              <style>
+                body { font-family: system-ui, sans-serif; background: #0f1420; color: #eef2ff; max-width: 680px; margin: 48px auto; padding: 0 24px; line-height: 1.5; }
+                a { color: #9fd4ff; }
+                .card { background: #1a2133; border: 1px solid #2c3650; border-radius: 10px; padding: 16px 20px; margin: 16px 0; }
+              </style>
+            </head>
+            <body>
+              <h1>Faultline Playtest Channel</h1>
+              <div class="card">
+                <p><a href="./playtest/"><strong>Play Latest Build</strong></a> · <a href="./playtest/?perf">With Perf HUD</a> · <a href="./playtest/?webgl">Force WebGL2</a></p>
+                <p><a href="./playtest/editor/">Open Map Builder</a></p>
+                <p><a href="https://github.com/${{ github.repository }}/issues/new?template=playtest-feedback.yml">Submit Playtest Feedback</a></p>
+              </div>
+              <p><small>Commit: <code>${{ github.sha }}</code></small></p>
+            </body>
+          </html>
+          EOF
+      - name: Deploy playtest channel to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./_site
+          publish_branch: gh-pages
+          keep_files: true
+          commit_message: "chore(playtest): update playtest channel (${{ github.sha }})"
+
+  deploy-pr-preview:
+    name: PR preview deploy
+    if: github.event_name == 'pull_request' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build client & editor (PR preview)
+        env:
+          VITE_BUILD_CHANNEL: preview
+          VITE_BUILD_REF: pr-${{ github.event.pull_request.number }}
+          VITE_PLAYTEST_FORM_URL: https://github.com/${{ github.repository }}/issues/new?template=playtest-feedback.yml
+        run: pnpm --filter @faultline/client --filter @faultline/editor build
+      - name: Stage PR preview
+        shell: bash
+        run: |
+          mkdir -p _preview/editor
+          cp -r apps/client/dist/. _preview/
+          cp -r apps/editor/dist/. _preview/editor/
+      - name: Upload preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-pr-${{ github.event.pull_request.number }}
+          path: _preview
+          retention-days: 14
+      - name: Deploy PR preview to gh-pages
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./_preview
+          publish_branch: gh-pages
+          destination_dir: pr-${{ github.event.pull_request.number }}
+          keep_files: true
+          commit_message: "chore(preview): deploy pr-${{ github.event.pull_request.number }}"
+      - name: Comment preview URLs on PR
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request.number;
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const pagesBase = `https://${owner}.github.io/${repo}`;
+            const previewUrl = `${pagesBase}/pr-${pr}/`;
+            const playtestUrl = `${pagesBase}/playtest/`;
+            const feedbackUrl = `https://github.com/${owner}/${repo}/issues/new?template=playtest-feedback.yml`;
+            const marker = "<!-- faultline-pr-preview -->";
+            const body = [
+              marker,
+              `### Preview Deploy (PR #${pr})`,
+              "",
+              `- **Client:** ${previewUrl} ([WebGL2](${previewUrl}?webgl) · [Perf HUD](${previewUrl}?perf))`,
+              `- **Map Builder:** ${previewUrl}editor/`,
+              `- **Playtest channel (\`main\`):** ${playtestUrl}`,
+              `- **Playtest feedback form:** ${feedbackUrl}`,
+              "",
+              `_Commit: \`${context.payload.pull_request.head.sha.slice(0, 7)}\`_`,
+            ].join("\n");
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner,
+              repo,
+              issue_number: pr,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body?.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number: pr, body });
+            }
+
+  cleanup-pr-preview:
+    name: cleanup closed PR preview
+    if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Remove pr-<N> from gh-pages if present
+        shell: bash
+        run: |
+          if ! git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            echo "gh-pages branch does not exist yet; nothing to clean up."
+            exit 0
+          fi
+          git fetch origin gh-pages
+          git checkout gh-pages
+          target="pr-${{ github.event.pull_request.number }}"
+          if [ -d "$target" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git rm -rf "$target"
+            git commit -m "chore(preview): remove closed ${target}"
+            git push origin gh-pages
+          else
+            echo "No preview directory ${target} on gh-pages."
+          fi

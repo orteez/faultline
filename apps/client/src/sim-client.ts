@@ -11,10 +11,10 @@ import type { Command } from "@faultline/protocol";
 import {
   CHUNK,
   CHUNK_CELLS,
+  claimShared,
   type FromWorker,
   type HostOptions,
   initShared,
-  readShared,
   SHARED_SNAPSHOT_BYTES,
   type SimConfig,
   type SimEvent,
@@ -45,6 +45,10 @@ export interface SimClientOptions {
   mode?: WorkerMode;
   /** Worker clock tuning (catch-up slice, heartbeat interval). */
   host?: HostOptions;
+  /** Optional injected worker instance (used by unit tests). */
+  worker?: Worker;
+  /** Force the transferable double-buffer path even when crossOriginIsolated (used by tests). */
+  forceTransfer?: boolean;
 }
 
 export class SimClient {
@@ -66,20 +70,32 @@ export class SimClient {
   /** Turns received but not yet simulated; > 0 while catching up (e.g. after a hidden tab). */
   behindTicks = 0;
   inputDelayTicks: number;
+  /** Latest checkpoint hash emitted by the worker. */
+  lastHash = 0;
+  lastHashTick = -1;
+  readonly hashes = new Map<number, number>();
+  /** Bridge receive-side cost metrics (ms). */
+  lastBridgeMs = 0;
+  maxBridgeMs = 0;
+  bridgeSamples = 0;
 
   onTerrain: (chunks: number[]) => void = () => {};
   onEvents: (events: SimEvent[]) => void = () => {};
   onReady: (info: WorldInfo) => void = () => {};
+  onHash: (tick: number, hash: number) => void = () => {};
   /** Worker heartbeat: every `heartbeatMs` while hidden (`away`), once more on return. */
   onHeartbeat: (beat: { tick: number; away: boolean; behind: number }) => void = () => {};
 
   private readonly sab: SharedArrayBuffer | undefined;
-  private lastSeq = -1;
-  private readonly scratch = new Int32Array(SNAPSHOT_INTS);
+  private prevBuf: ArrayBuffer | null = null;
+  private curBuf: ArrayBuffer | null = null;
+  private readonly onVisibilityChange: (() => void) | null = null;
 
   constructor(config: SimConfig, localPlayer: number, opts: SimClientOptions = {}) {
-    this.worker = new Worker(new URL("./sim.worker.ts", import.meta.url), { type: "module", name: "faultline-sim" });
-    this.sab = globalThis.crossOriginIsolated ? new SharedArrayBuffer(SHARED_SNAPSHOT_BYTES) : undefined;
+    this.worker =
+      opts.worker ?? new Worker(new URL("./sim.worker.ts", import.meta.url), { type: "module", name: "faultline-sim" });
+    const useSab = !opts.forceTransfer && Boolean(globalThis.crossOriginIsolated);
+    this.sab = useSab ? new SharedArrayBuffer(SHARED_SNAPSHOT_BYTES) : undefined;
     if (this.sab) initShared(this.sab);
     this.inputDelayTicks = opts.inputDelayTicks ?? DEFAULT_INPUT_DELAY_TICKS;
     this.worker.onmessage = (ev: MessageEvent<FromWorker>) => this.handle(ev.data);
@@ -94,6 +110,7 @@ export class SimClient {
     });
     if (typeof document !== "undefined") {
       const sync = () => this.post({ type: "visibility", hidden: document.visibilityState === "hidden" });
+      this.onVisibilityChange = sync;
       document.addEventListener("visibilitychange", sync);
       if (document.visibilityState === "hidden") sync();
     }
@@ -121,6 +138,34 @@ export class SimClient {
   /** Explicit pause (menu). Hiding the tab does NOT pause: the sim keeps running (FL-035). */
   setRunning(running: boolean): void {
     this.post({ type: "setRunning", running });
+  }
+
+  /**
+   * Polls the lock-free triple-buffered SAB for a newly published snapshot without waiting
+   * for a `postMessage` notification. Returns true when a fresh snapshot was claimed.
+   */
+  pollShared(): boolean {
+    if (!this.sab) return false;
+    const t0 = performance.now();
+    const claimed = claimShared(this.sab);
+    if (!claimed) return false;
+    const words = SNAPSHOT_HEADER + (claimed.view[1] ?? 0) * SNAPSHOT_STRIDE;
+    this.pushSnapshot((into) => into.set(claimed.view.subarray(0, words)));
+    this.recordBridgeCost(performance.now() - t0);
+    return true;
+  }
+
+  dispose(): void {
+    if (this.onVisibilityChange && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.onVisibilityChange);
+    }
+    this.worker.terminate();
+  }
+
+  private recordBridgeCost(ms: number): void {
+    this.lastBridgeMs = ms;
+    if (ms > this.maxBridgeMs) this.maxBridgeMs = ms;
+    this.bridgeSamples++;
   }
 
   private post(msg: ToWorker, transfer: Transferable[] = []): void {
@@ -162,16 +207,28 @@ export class SimClient {
         this.behindTicks = msg.behind;
         const buffer = msg.buffer;
         if (buffer) {
-          const src = new Int32Array(buffer);
-          this.pushSnapshot((into) => into.set(src.subarray(0, SNAPSHOT_HEADER + src[1] * SNAPSHOT_STRIDE)));
-          this.post({ type: "release", buffer }, [buffer]);
-        } else if (this.sab) {
-          const seq = readShared(this.sab, this.scratch);
-          if (seq >= 0 && seq !== this.lastSeq) {
-            this.lastSeq = seq;
-            const scratch = this.scratch;
-            this.pushSnapshot((into) => into.set(scratch.subarray(0, SNAPSHOT_HEADER + scratch[1] * SNAPSHOT_STRIDE)));
+          const t0 = performance.now();
+          const view = new Int32Array(buffer);
+          if (!this.hasSnapshot) {
+            // Copy first snapshot into local `prev` so `prev` and `cur` never alias a detachable buffer.
+            const words = SNAPSHOT_HEADER + (view[1] ?? 0) * SNAPSHOT_STRIDE;
+            this.prev.set(view.subarray(0, words));
+            this.curBuf = buffer;
+            this.cur = view;
+            this.hasSnapshot = true;
+            this.curTime = performance.now();
+          } else {
+            const toRelease = this.prevBuf;
+            this.prevBuf = this.curBuf;
+            this.prev = this.cur;
+            this.curBuf = buffer;
+            this.cur = view;
+            this.curTime = performance.now();
+            if (toRelease) this.post({ type: "release", buffer: toRelease }, [toRelease]);
           }
+          this.recordBridgeCost(performance.now() - t0);
+        } else if (this.sab) {
+          this.pollShared();
         }
         return;
       }
@@ -197,6 +254,10 @@ export class SimClient {
         this.onEvents(msg.events);
         return;
       case "hash":
+        this.lastHashTick = msg.tick;
+        this.lastHash = msg.hash;
+        this.hashes.set(msg.tick, msg.hash);
+        this.onHash(msg.tick, msg.hash);
         return;
       case "heartbeat":
         this.onHeartbeat({ tick: msg.tick, away: msg.away, behind: msg.behind });

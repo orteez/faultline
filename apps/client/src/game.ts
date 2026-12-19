@@ -28,6 +28,7 @@ import { UnitsRenderer } from "./render/units-renderer.ts";
 import type { SimClient, WorldInfo } from "./sim-client.ts";
 import { TelemetryLogger } from "./telemetry/telemetry.ts";
 import { CELL_SIZE, LEVEL_HEIGHT, type TerrainView } from "./terrain-mesh.ts";
+import { PlaytestBadge, resolveBuildMeta } from "./ui/playtest-badge.ts";
 
 const BRUSH_RADIUS = 1;
 
@@ -198,12 +199,20 @@ export async function startGame(
   });
   // Selection, control groups, orders and the terraform brush (FL-030): see input/controller.ts.
   const input = new InputController({ canvas, camera, rts, sim, info, localPlayer, scene });
-  if (
-    import.meta.env.DEV ||
-    new URLSearchParams(location.search).has("debug") ||
-    new URLSearchParams(location.search).has("perf")
-  )
+  const params = new URLSearchParams(location.search);
+  const rawSeed = Number.parseInt(params.get("seed") ?? "", 10);
+  const badge = new PlaytestBadge({
+    meta: resolveBuildMeta(import.meta.env),
+    backend,
+    transport: sim.transport,
+    seed: Number.isFinite(rawSeed) ? rawSeed >>> 0 : undefined,
+    getDozerUses: () => telemetry.dozerUses,
+  });
+
+  if (import.meta.env.DEV || params.has("debug") || params.has("perf") || params.has("e2e"))
     (globalThis as { __faultline?: unknown }).__faultline = {
+      backend,
+      badge,
       input,
       rts,
       sim,
