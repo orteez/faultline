@@ -9,12 +9,14 @@
  */
 import type { Command } from "@faultline/protocol";
 import {
+  type AiPlayerSpec,
   CHUNK,
   CHUNK_CELLS,
   claimShared,
   type FromWorker,
   type HostOptions,
   initShared,
+  type MatchStatePayload,
   SHARED_SNAPSHOT_BYTES,
   type SimConfig,
   type SimEvent,
@@ -49,6 +51,12 @@ export interface SimClientOptions {
   worker?: Worker;
   /** Force the transferable double-buffer path even when crossOriginIsolated (used by tests). */
   forceTransfer?: boolean;
+  /** Optional local-mode AI players driven deterministically inside the worker. */
+  aiPlayers?: AiPlayerSpec[];
+  /** Optional benchmark scene setup (worker host only; zero SIM_VERSION change). */
+  benchScene?: "units300";
+  /** Optional biome metadata passed through to the worker init message. */
+  biome?: string;
 }
 
 export class SimClient {
@@ -78,11 +86,14 @@ export class SimClient {
   lastBridgeMs = 0;
   maxBridgeMs = 0;
   bridgeSamples = 0;
+  /** Latest structured match state (resources, sockets, control points, powers, outcome). */
+  matchState: MatchStatePayload | null = null;
 
   onTerrain: (chunks: number[]) => void = () => {};
   onEvents: (events: SimEvent[]) => void = () => {};
   onReady: (info: WorldInfo) => void = () => {};
   onHash: (tick: number, hash: number) => void = () => {};
+  onMatchState: (state: MatchStatePayload) => void = () => {};
   /** Worker heartbeat: every `heartbeatMs` while hidden (`away`), once more on return. */
   onHeartbeat: (beat: { tick: number; away: boolean; behind: number }) => void = () => {};
 
@@ -107,6 +118,9 @@ export class SimClient {
       inputDelayTicks: this.inputDelayTicks,
       sab: this.sab,
       host: opts.host,
+      aiPlayers: opts.aiPlayers,
+      benchScene: opts.benchScene,
+      biome: opts.biome,
     });
     if (typeof document !== "undefined") {
       const sync = () => this.post({ type: "visibility", hidden: document.visibilityState === "hidden" });
@@ -259,6 +273,12 @@ export class SimClient {
         this.hashes.set(msg.tick, msg.hash);
         this.onHash(msg.tick, msg.hash);
         return;
+      case "matchState": {
+        const { type: _type, ...state } = msg;
+        this.matchState = state;
+        this.onMatchState(state);
+        return;
+      }
       case "heartbeat":
         this.onHeartbeat({ tick: msg.tick, away: msg.away, behind: msg.behind });
         return;

@@ -2,7 +2,9 @@
  * Lazy-loaded game view (three.js). Kept out of the boot chunk so the shell paints
  * and the sim worker starts generating the map while three downloads.
  */
-import { CHUNK, EntityType, SNAPSHOT_HEADER, SNAPSHOT_STRIDE, SnapField } from "@faultline/sim";
+import { BIOMES, type BiomeId } from "@faultline/art-tokens";
+import { CommandKind } from "@faultline/protocol";
+import { CHUNK, EntityType, FLAG_ATTACK_MOVE, SNAPSHOT_HEADER, SNAPSHOT_STRIDE, SnapField } from "@faultline/sim";
 import {
   Color,
   DirectionalLight,
@@ -20,6 +22,8 @@ import { InputController } from "./input/controller.ts";
 import { TerraformPreviewer } from "./input/terraform-preview.ts";
 import { FrameStats } from "./perf/frame-stats.ts";
 import { PerfHud } from "./perf/perf-hud.ts";
+import { CombatVfx } from "./render/combat-vfx.ts";
+import { HealthBars } from "./render/health-bars.ts";
 import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpolation.ts";
 import { TerraformGhost } from "./render/terraform-ghost.ts";
 import { TerraformJuice } from "./render/terraform-juice.ts";
@@ -27,10 +31,20 @@ import { TerrainRenderer } from "./render/terrain-renderer.ts";
 import { UnitsRenderer } from "./render/units-renderer.ts";
 import type { SimClient, WorldInfo } from "./sim-client.ts";
 import { TelemetryLogger } from "./telemetry/telemetry.ts";
-import { CELL_SIZE, LEVEL_HEIGHT, type TerrainView } from "./terrain-mesh.ts";
+import { CELL_SIZE, LEVEL_HEIGHT, makeTerrainPalette, type TerrainView } from "./terrain-mesh.ts";
+import { MatchHud } from "./ui/match-hud.ts";
+import { Minimap } from "./ui/minimap.ts";
 import { PlaytestBadge, resolveBuildMeta } from "./ui/playtest-badge.ts";
 
 const BRUSH_RADIUS = 1;
+
+export interface StartGameOptions {
+  bootStartMs?: number;
+  biome?: BiomeId;
+  mapId?: string;
+  leaderId?: string;
+  aiBot?: string;
+}
 
 export interface GameHandle {
   backend: string;
@@ -61,8 +75,19 @@ export async function startGame(
   sim: SimClient,
   info: WorldInfo,
   localPlayer: number,
-  bootStartMs = performance.now(),
+  opts: StartGameOptions = {},
 ): Promise<GameHandle> {
+  const params = new URLSearchParams(location.search);
+  const bootStartMs = opts.bootStartMs ?? performance.now();
+  const biomeId: BiomeId = opts.biome ?? "canyon";
+  const biome = BIOMES[biomeId];
+  const mapId = opts.mapId ?? "sunlit-canyon";
+  const leaderId = opts.leaderId ?? "terra";
+  const aiBot = opts.aiBot ?? "terraformer";
+
+  const showDebugHud = params.has("debug") || params.has("perf");
+  hud.style.display = showDebugHud ? "block" : "none";
+
   const { renderer, backend } = await createRenderer(canvas);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -71,10 +96,10 @@ export async function startGame(
   const worldH = info.height * CELL_SIZE;
 
   const scene = new Scene();
-  scene.background = new Color(0x9fd4ff);
-  scene.fog = new Fog(0x9fd4ff, 260, 620);
-  scene.add(new HemisphereLight(0xdff2ff, 0x6a5a48, 0.9));
-  const sun = new DirectionalLight(0xfff2dc, 1.9);
+  scene.background = new Color(biome.sky);
+  scene.fog = new Fog(biome.fog, 260, 620);
+  scene.add(new HemisphereLight(new Color(biome.ambient), 0x6a5a48, 0.95));
+  const sun = new DirectionalLight(new Color(biome.sun), biome.sunIntensity * 0.65);
   sun.position.set(-80, 160, 60);
   scene.add(sun);
 
@@ -93,11 +118,11 @@ export async function startGame(
   const telemetry = new TelemetryLogger({ contentVersion: info.contentVersion, tier: perf.tier });
   const readyMs = Math.max(0, performance.now() - bootStartMs);
   telemetry.recordLoad(Math.min(readyMs, 1000), readyMs, backend, sim.transport);
-  telemetry.recordMatchStart("sandbox", new URLSearchParams(location.search).get("map") ?? "procedural", 2);
+  telemetry.recordMatchStart(aiBot === "none" ? "sandbox" : "skirmish", mapId, 2);
 
   const perfHud = new PerfHud({
     stats: perf,
-    initialVisible: new URLSearchParams(location.search).has("perf"),
+    initialVisible: params.has("perf"),
     getReducedMotion: () => rts.settings.reducedMotion,
     setReducedMotion: (enabled) => {
       rts.updateSettings({ reducedMotion: enabled });
@@ -106,7 +131,7 @@ export async function startGame(
     exportTelemetryJson: () => telemetry.exportJson(sim.cur[0] ?? 0, true) ?? "{}",
   });
 
-  // ---------------------------------------------------------------- terrain + units (render/)
+  // ---------------------------------------------------------------- terrain + units + readability VFX
   const view: TerrainView = {
     width: info.width,
     height: info.height,
@@ -115,7 +140,13 @@ export async function startGame(
     terrain: sim.terrain,
     flags: sim.flags,
   };
-  const terrain = new TerrainRenderer(scene, view, { chunk: CHUNK, chunksX: info.chunksX, chunksY: info.chunksY });
+  const terrainPalette = makeTerrainPalette(biomeId);
+  const terrain = new TerrainRenderer(scene, view, {
+    chunk: CHUNK,
+    chunksX: info.chunksX,
+    chunksY: info.chunksY,
+    palette: terrainPalette,
+  });
   const chunkMeshes = terrain.meshes;
   const previewer = new TerraformPreviewer({
     width: info.width,
@@ -127,11 +158,9 @@ export async function startGame(
     anchor: sim.anchor,
     dozerCost: info.dozerCost,
   });
-  sim.onTerrain = (chunks) => {
-    terrain.onTerrain(chunks, performance.now());
-    previewer.syncChunks(chunks, sim.heights, sim.terrain, sim.flags);
-  };
   const units = new UnitsRenderer(scene);
+  const healthBars = new HealthBars(scene);
+  const combatVfx = new CombatVfx(scene);
   const tickClock = new TickClock();
   const history = new SnapshotHistory();
   const interp = new EntityInterpolator();
@@ -141,9 +170,45 @@ export async function startGame(
     return (sim.heights[cz * info.width + cx] as number) * LEVEL_HEIGHT;
   };
 
+  // ---------------------------------------------------------------- minimap (FL-041 / v0.2 demo)
+  const input = new InputController({ canvas, camera, rts, sim, info, localPlayer, scene });
+  const minimap = new Minimap({
+    width: info.width,
+    height: info.height,
+    heights: sim.heights,
+    terrain: sim.terrain,
+    flags: sim.flags,
+    biome: biomeId,
+    localPlayer,
+    onPan: (wx, wz) => {
+      rts.targetX = wx;
+      rts.targetZ = wz;
+    },
+    onOrder: (wx, wz, attackMove) => {
+      const selected = Array.from(input.selection.ids);
+      if (selected.length === 0) return;
+      sim.send([
+        {
+          kind: CommandKind.Move,
+          player: localPlayer,
+          units: selected,
+          x: Math.round(wx * 65536),
+          y: Math.round(wz * 65536),
+          flags: attackMove ? FLAG_ATTACK_MOVE : 0,
+        },
+      ]);
+    },
+  });
+
+  sim.onTerrain = (chunks) => {
+    terrain.onTerrain(chunks, performance.now());
+    previewer.syncChunks(chunks, sim.heights, sim.terrain, sim.flags);
+    minimap.refreshTerrain(sim.heights, sim.terrain, sim.flags);
+  };
+
   // ---------------------------------------------------------------- ghost preview (FL-031) + juice (FL-036)
   const ghost = new TerraformGhost(scene, BRUSH_RADIUS);
-  const juice = new TerraformJuice(scene, "canyon");
+  const juice = new TerraformJuice(scene, biomeId);
   const sfx = new TerraformSfx();
   sim.onEvents = (events) => {
     for (const ev of events) {
@@ -170,7 +235,54 @@ export async function startGame(
     }
   };
 
-  // ---------------------------------------------------------------- input
+  // ---------------------------------------------------------------- match HUD + power targeting
+  let armedPowerSlot: number | null = null;
+  const matchHud = new MatchHud({
+    localPlayer,
+    mapId,
+    leaderId,
+    aiBot,
+    onCommand: (cmd) => sim.send([cmd]),
+    onArmPower: (slot, targeting) => {
+      if (targeting === "global" || targeting === "self") {
+        sim.send([
+          {
+            kind: CommandKind.CastPower,
+            player: localPlayer,
+            slot,
+            cx: Math.floor(info.width / 2),
+            cy: Math.floor(info.height / 2),
+            cx2: 0,
+            cy2: 0,
+          },
+        ]);
+        armedPowerSlot = null;
+        matchHud.setActivePowerSlot(null);
+      } else {
+        armedPowerSlot = armedPowerSlot === slot ? null : slot;
+        matchHud.setActivePowerSlot(armedPowerSlot);
+        if (armedPowerSlot !== null) input.terraformMode = "off";
+      }
+    },
+    onSetTerraform: (mode) => {
+      input.terraformMode = mode;
+      if (mode !== "off") {
+        armedPowerSlot = null;
+        matchHud.setActivePowerSlot(null);
+      }
+    },
+    getTerraformMode: () => input.terraformMode,
+    onNewMatch: (next) => {
+      const nextUrl = new URL(location.href);
+      nextUrl.searchParams.set("map", next.map);
+      nextUrl.searchParams.set("leader", next.leader);
+      nextUrl.searchParams.set("ai", next.ai);
+      nextUrl.searchParams.set("seed", String(Math.floor(Math.random() * 1_000_000)));
+      location.href = nextUrl.toString();
+    },
+  });
+
+  // ---------------------------------------------------------------- pointer picking + power cast
   const raycaster = new Raycaster();
   const ndc = new Vector2();
   let hoverCell: [number, number] | null = null;
@@ -182,7 +294,6 @@ export async function startGame(
     raycaster.setFromCamera(ndc, camera);
     const hit = raycaster.intersectObjects(chunkMeshes, false)[0];
     if (!hit?.face) return null;
-    // Nudge into the cell we hit (walls lie exactly on cell borders).
     const p = hit.point.clone().addScaledVector(hit.face.normal, -0.05);
     const x = Math.floor(p.x / CELL_SIZE);
     const y = Math.floor(p.z / CELL_SIZE);
@@ -197,9 +308,44 @@ export async function startGame(
   canvas.addEventListener("pointerleave", () => {
     hoverCell = null;
   });
-  // Selection, control groups, orders and the terraform brush (FL-030): see input/controller.ts.
-  const input = new InputController({ canvas, camera, rts, sim, info, localPlayer, scene });
-  const params = new URLSearchParams(location.search);
+  canvas.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (armedPowerSlot === null) return;
+      if (e.button === 2) {
+        armedPowerSlot = null;
+        matchHud.setActivePowerSlot(null);
+        return;
+      }
+      if (e.button === 0) {
+        const cell = pick(e.clientX, e.clientY);
+        if (cell) {
+          e.stopPropagation();
+          sim.send([
+            {
+              kind: CommandKind.CastPower,
+              player: localPlayer,
+              slot: armedPowerSlot,
+              cx: cell[0],
+              cy: cell[1],
+              cx2: Math.min(info.width - 1, cell[0] + 6),
+              cy2: cell[1],
+            },
+          ]);
+        }
+        armedPowerSlot = null;
+        matchHud.setActivePowerSlot(null);
+      }
+    },
+    { capture: true },
+  );
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && armedPowerSlot !== null) {
+      armedPowerSlot = null;
+      matchHud.setActivePowerSlot(null);
+    }
+  });
+
   const rawSeed = Number.parseInt(params.get("seed") ?? "", 10);
   const badge = new PlaytestBadge({
     meta: resolveBuildMeta(import.meta.env),
@@ -223,7 +369,13 @@ export async function startGame(
       perf,
       perfHud,
       telemetry,
+      units,
+      healthBars,
+      combatVfx,
+      matchHud,
+      minimap,
     };
+
   window.addEventListener("resize", () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
@@ -259,6 +411,8 @@ export async function startGame(
     const pair = history.sample(tickClock.renderTick(now));
     interp.update(pair.from, pair.to, pair.alpha);
     units.update(pair.to, interp, groundAt);
+    healthBars.update(pair.to, interp, groundAt, input.selection, camera.quaternion);
+    combatVfx.update(dt, pair.to, interp, groundAt, sim.matchState);
     terrain.update(now);
 
     if (hoverCell && input.terraformActive) {
@@ -271,6 +425,8 @@ export async function startGame(
     }
 
     juice.update(dt, groundAt);
+    matchHud.update(sim.matchState, now);
+    minimap.render(pair.to, sim.matchState, rts.targetX, rts.targetZ, 36, now);
 
     renderer.render(scene, camera);
     const cpuMs = performance.now() - t0;
@@ -301,15 +457,18 @@ export async function startGame(
       });
     }
 
-    const supply = Math.floor((cur[4 + localPlayer] ?? 0) / 65536);
-    hud.textContent =
-      `${backend} · ${sim.transport}\n` +
-      `FPS ${fps}  frame ${frameMs.toFixed(1)} ms\n` +
-      `tick ${cur[0]}  step ${sim.lastStepMs.toFixed(2)} ms\n` +
-      `supply ${supply}  entities ${cur[1]}\n` +
-      `draws ${renderer.info.render.drawCalls} (units ${units.drawCalls})  remesh ${terrain.stats.ms.toFixed(2)} ms\n` +
-      `selected ${input.selection.size}  select ${input.lastSelectMs.toFixed(3)} ms  [F3 perf]` +
-      (input.terraformActive ? `\nbrush: ${input.terraformMode}` : "");
+    if (showDebugHud) {
+      const supply = Math.floor((cur[4 + localPlayer] ?? 0) / 65536);
+      hud.textContent =
+        `${backend} · ${sim.transport} · ${mapId}\n` +
+        `FPS ${fps}  frame ${frameMs.toFixed(1)} ms\n` +
+        `tick ${cur[0]}  step ${sim.lastStepMs.toFixed(2)} ms\n` +
+        `supply ${supply}  entities ${cur[1]}\n` +
+        `draws ${renderer.info.render.drawCalls} (units ${units.drawCalls})  remesh ${terrain.stats.ms.toFixed(2)} ms\n` +
+        `selected ${input.selection.size}  select ${input.lastSelectMs.toFixed(3)} ms  [F3 perf]` +
+        (input.terraformActive ? `\nbrush: ${input.terraformMode}` : "") +
+        (armedPowerSlot !== null ? `\npower slot ${armedPowerSlot + 1}: click target` : "");
+    }
   });
 
   return { backend };

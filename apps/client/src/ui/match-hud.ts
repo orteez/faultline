@@ -1,0 +1,1318 @@
+/**
+ * Playable RTS HUD, Command Card, Match Setup modal, and Victory/Defeat banner.
+ * Pure query/formatting helpers are exported separately so unit tests stay DOM-free.
+ */
+import { TEAM_COLORS, UI } from "@faultline/art-tokens";
+import {
+  BUILDING_INDEX,
+  BUILDINGS,
+  type BuildingDef,
+  LEADERS,
+  POWERS,
+  type Power,
+  RULES,
+  UNIT_INDEX,
+  UNITS,
+  type UnitDef,
+} from "@faultline/content";
+import { type Command, CommandKind } from "@faultline/protocol";
+import {
+  DEFAULT_TUNING,
+  type MatchStateHub,
+  type MatchStatePayload,
+  type MatchStatePlayer,
+  NO_ENTITY,
+  SLOTS_PER_HUB,
+  SOCKET_UPGRADE,
+  SOCKETS_PER_HUB,
+  TICK_HZ,
+} from "@faultline/sim";
+
+export type PowerDef = Power;
+export type TerraformMode = "off" | "raise" | "lower" | "ramp";
+
+export interface PowerAvailability {
+  unlocked: boolean;
+  ready: boolean;
+  afford: boolean;
+  cooldownSec: number;
+}
+
+export interface ControlSummary {
+  mine: number;
+  enemy: number;
+  neutral: number;
+  holdSec: number | null;
+  holdingTeam: number | null;
+}
+
+export interface MatchHudOptions {
+  localPlayer: number;
+  mapId: string;
+  leaderId: string;
+  aiBot: string;
+  onCommand: (cmd: Command) => void;
+  onArmPower: (slot: number, targeting: PowerDef["targeting"]) => void;
+  onSetTerraform: (mode: TerraformMode) => void;
+  getTerraformMode: () => TerraformMode;
+  onNewMatch: (opts: { map: string; leader: string; ai: string }) => void;
+  initialShowSetup?: boolean;
+}
+
+const NEUTRAL_TEAM = 255;
+const RENDER_THROTTLE_MS = 100;
+
+const BUILD_CARD_IDS = [
+  "extractor",
+  "reactor",
+  "barracks",
+  "foundry",
+  "airpad",
+  "leader_shrine",
+  "turret_ground",
+  "turret_air",
+] as const;
+
+const PRODUCER_GROUPS = [
+  { id: "barracks", label: "Barracks" },
+  { id: "foundry", label: "Foundry" },
+  { id: "airpad", label: "Airpad" },
+] as const;
+
+const MAP_OPTIONS = [
+  { id: "sunlit-canyon", label: "Sunlit Canyon" },
+  { id: "crystal-marsh", label: "Crystal Marsh" },
+  { id: "snow-ridge", label: "Snow Ridge" },
+  { id: "overgrown-city", label: "Overgrown City" },
+  { id: "procedural", label: "Procedural" },
+] as const;
+
+const AI_OPTIONS = [
+  { id: "terraformer", label: "Terraformer AI" },
+  { id: "rush", label: "Rush AI" },
+  { id: "boom", label: "Boom AI" },
+  { id: "turtle", label: "Turtle AI" },
+  { id: "none", label: "None (Sandbox)" },
+] as const;
+
+const TERRAFORM_BUTTONS: readonly { mode: TerraformMode; label: string; key: string }[] = [
+  { mode: "raise", label: "Raise", key: "R" },
+  { mode: "lower", label: "Lower", key: "L" },
+  { mode: "ramp", label: "Ramp", key: "T" },
+  { mode: "off", label: "Off", key: "Esc" },
+];
+
+const SHORT_BUILDING_NAMES: Readonly<Record<string, string>> = {
+  extractor: "Ext",
+  reactor: "Rct",
+  barracks: "Brk",
+  foundry: "Fnd",
+  airpad: "Air",
+  leader_shrine: "Shr",
+  turret_ground: "T·G",
+  turret_air: "T·A",
+  turret_anchor: "T·N",
+};
+
+const BUILDING_BY_ID: ReadonlyMap<string, BuildingDef> = new Map(BUILDINGS.map((b) => [b.id, b]));
+const POWER_BY_ID: ReadonlyMap<string, PowerDef> = new Map(POWERS.map((p) => [p.id, p]));
+const LEADER_BY_ID = new Map(LEADERS.map((l) => [l.id, l]));
+
+const UNITS_BY_FACTION_PRODUCER: Readonly<
+  Record<"vanguard" | "verdant", Readonly<Record<string, readonly UnitDef[]>>>
+> = {
+  vanguard: groupUnitsForFaction("vanguard"),
+  verdant: groupUnitsForFaction("verdant"),
+};
+
+function groupUnitsForFaction(faction: "vanguard" | "verdant"): Record<string, UnitDef[]> {
+  const out: Record<string, UnitDef[]> = { barracks: [], foundry: [], airpad: [] };
+  for (const unit of UNITS) {
+    if (unit.faction !== faction) continue;
+    const list = out[unit.producedAt];
+    if (list) list.push(unit);
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ pure helpers
+
+/** Returns the player's primary hub (preferring a completed hub), or `null` if none remain. */
+export function findPlayerHub(state: MatchStatePayload, player: number): MatchStateHub | null {
+  let fallback: MatchStateHub | null = null;
+  for (const hub of state.hubs) {
+    if (hub.owner !== player) continue;
+    if (hub.buildLeft <= 0) return hub;
+    if (fallback === null) fallback = hub;
+  }
+  return fallback;
+}
+
+/** Returns the first free socket (`0..4`) or turret slot (`5..8`) on `hub`, or `-1` when full. */
+export function findFreeSocket(hub: MatchStateHub, slotType: "socket" | "turret"): number {
+  const start = slotType === "socket" ? 0 : SOCKETS_PER_HUB;
+  const end = slotType === "socket" ? SOCKETS_PER_HUB : SLOTS_PER_HUB;
+  for (let slot = start; slot < end; slot++) {
+    const entry = hub.sockets.find((s) => s.slot === slot);
+    if (entry && entry.entityId === NO_ENTITY && entry.buildingId === null) {
+      return slot;
+    }
+  }
+  return -1;
+}
+
+/** Returns the entityId of the completed producer matching `buildingId` with the shortest queue. */
+export function findBestProducer(hub: MatchStateHub, buildingId: string): number | null {
+  let bestId: number | null = null;
+  let bestQueue = Number.POSITIVE_INFINITY;
+  let bestSlot = Number.POSITIVE_INFINITY;
+  for (const sock of hub.sockets) {
+    if (sock.entityId === NO_ENTITY || sock.buildingId !== buildingId || sock.buildLeft > 0) continue;
+    const qLen = sock.prodQueue.length;
+    if (qLen < bestQueue || (qLen === bestQueue && sock.slot < bestSlot)) {
+      bestQueue = qLen;
+      bestSlot = sock.slot;
+      bestId = sock.entityId;
+    }
+  }
+  return bestId;
+}
+
+/** Computes unlock, cooldown, and Command Energy affordability for one leader power slot. */
+export function powerAvailability(player: MatchStatePlayer, power: PowerDef, tick: number): PowerAvailability {
+  const unlocked = player.lp >= power.unlockLp;
+  const cooldownUntil = player.cooldownUntil[power.slot] ?? 0;
+  const remainingTicks = Math.max(0, cooldownUntil - tick);
+  const ready = remainingTicks === 0;
+  const cooldownSec = remainingTicks === 0 ? 0 : Math.ceil(remainingTicks / TICK_HZ);
+  const afford = player.ce >= power.ceCost;
+  return { unlocked, ready, afford, cooldownSec };
+}
+
+/** Formats a 20 Hz simulation tick as `MM:SS`. */
+export function formatMatchClock(tick: number): string {
+  const totalSec = Math.floor(Math.max(0, tick) / TICK_HZ);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+/** Summarizes control point ownership and active hold victory countdown. */
+export function formatControlSummary(state: MatchStatePayload, myTeam: number): ControlSummary {
+  let mine = 0;
+  let enemy = 0;
+  let neutral = 0;
+  for (const cp of state.controlPoints) {
+    if (cp.ownerTeam === NEUTRAL_TEAM) neutral++;
+    else if (cp.ownerTeam === myTeam) mine++;
+    else enemy++;
+  }
+
+  let holdingTeam: number | null = null;
+  let earliestSince = Number.POSITIVE_INFINITY;
+  for (let team = 0; team < state.holdSince.length; team++) {
+    const since = state.holdSince[team] ?? -1;
+    if (since >= 0 && since < earliestSince) {
+      earliestSince = since;
+      holdingTeam = team;
+    }
+  }
+
+  const holdSec =
+    holdingTeam === null ? null : Math.ceil(Math.max(0, RULES.win.holdTicks - (state.tick - earliestSince)) / TICK_HZ);
+  return { mine, enemy, neutral, holdSec, holdingTeam };
+}
+
+// ------------------------------------------------------------------ HUD class
+
+interface PowerSlotRefs {
+  button: HTMLButtonElement;
+  title: HTMLSpanElement;
+  meta: HTMLSpanElement;
+  badge: HTMLSpanElement;
+}
+
+interface BuildButtonRefs {
+  def: BuildingDef;
+  index: number;
+  button: HTMLButtonElement;
+  cost: HTMLSpanElement;
+}
+
+interface TrainButtonRefs {
+  def: UnitDef;
+  index: number;
+  button: HTMLButtonElement;
+  meta: HTMLSpanElement;
+  queue: HTMLSpanElement;
+}
+
+export class MatchHud {
+  private readonly opts: MatchHudOptions;
+  private readonly root: HTMLDivElement;
+
+  // Top bar refs
+  private readonly supplyEl: HTMLSpanElement;
+  private readonly powerEl: HTMLSpanElement;
+  private readonly popEl: HTMLSpanElement;
+  private readonly tierEl: HTMLSpanElement;
+  private readonly lpEl: HTMLSpanElement;
+  private readonly ceEl: HTMLSpanElement;
+  private readonly clockEl: HTMLSpanElement;
+  private readonly cpDotsEl: HTMLDivElement;
+  private readonly cpHoldEl: HTMLSpanElement;
+
+  // Command card refs
+  private readonly tabBuildBtn: HTMLButtonElement;
+  private readonly tabTrainBtn: HTMLButtonElement;
+  private readonly buildPanel: HTMLDivElement;
+  private readonly trainPanel: HTMLDivElement;
+  private readonly socketChips: HTMLDivElement[] = [];
+  private readonly buildButtons: BuildButtonRefs[] = [];
+  private readonly upgradeBtn: HTMLButtonElement;
+  private readonly trainGroupsContainer: HTMLDivElement;
+  private trainButtons: TrainButtonRefs[] = [];
+  private renderedFaction: "vanguard" | "verdant" | null = null;
+  private readonly powerSlots: PowerSlotRefs[] = [];
+  private readonly terraformButtons = new Map<TerraformMode, HTMLButtonElement>();
+
+  // Setup modal refs
+  private readonly setupOverlay: HTMLDivElement;
+  private readonly mapSelect: HTMLSelectElement;
+  private readonly leaderSelect: HTMLSelectElement;
+  private readonly aiSelect: HTMLSelectElement;
+
+  // Outcome banner refs
+  private readonly outcomeOverlay: HTMLDivElement;
+  private readonly outcomeTitleEl: HTMLDivElement;
+  private readonly outcomeDetailEl: HTMLDivElement;
+
+  private activePowerSlot: number | null = null;
+  private showSetup: boolean;
+  private selectedMap: string;
+  private selectedLeader: string;
+  private selectedAi: string;
+  private latestState: MatchStatePayload | null = null;
+  private lastRenderMs = Number.NEGATIVE_INFINITY;
+  private lastOutcomeKey = "";
+  private disposed = false;
+
+  constructor(opts: MatchHudOptions) {
+    this.opts = opts;
+    this.selectedMap = opts.mapId;
+    this.selectedLeader = opts.leaderId;
+    this.selectedAi = opts.aiBot;
+    this.showSetup = opts.initialShowSetup === true;
+
+    const root = document.createElement("div");
+    root.id = "match-hud";
+    Object.assign(root.style, {
+      position: "fixed",
+      inset: "0",
+      zIndex: "18",
+      pointerEvents: "none",
+      fontFamily: "system-ui, -apple-system, 'Segoe UI', sans-serif",
+      color: UI.text,
+      userSelect: "none",
+    });
+    this.root = root;
+
+    // ---------------------------------------------------------------- Top bar
+    const topBar = document.createElement("header");
+    topBar.id = "hud-top-bar";
+    Object.assign(topBar.style, {
+      position: "fixed",
+      top: "0",
+      left: "0",
+      right: "0",
+      height: "42px",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: "12px",
+      padding: "0 12px",
+      background: `linear-gradient(180deg, ${UI.panel}f2 0%, ${UI.bg}e6 100%)`,
+      borderBottom: `1px solid ${UI.panelBorder}`,
+      boxShadow: "0 2px 12px rgb(0 0 0 / 45%)",
+      pointerEvents: "auto",
+      boxSizing: "border-box",
+    });
+
+    const resourcesGroup = makeRow("10px");
+    this.supplyEl = makeStatPill(resourcesGroup, "S", UI.supply, "Supply");
+    this.powerEl = makeStatPill(resourcesGroup, "P", UI.power, "Power (Reactors)");
+    this.popEl = makeStatPill(resourcesGroup, "POP", UI.text, "Population used / cap");
+    this.tierEl = makeStatPill(resourcesGroup, "TIER", UI.accent, "Tech Tier");
+    this.lpEl = makeStatPill(resourcesGroup, "LP", UI.leaderPoints, "Leader Points");
+    this.ceEl = makeStatPill(resourcesGroup, "CE", UI.commandEnergy, "Command Energy");
+    topBar.appendChild(resourcesGroup);
+
+    const centerGroup = makeRow("10px");
+    this.clockEl = document.createElement("span");
+    this.clockEl.textContent = "00:00";
+    Object.assign(this.clockEl.style, {
+      font: "700 13px/1 ui-monospace, SFMono-Regular, Menlo, monospace",
+      color: UI.text,
+      minWidth: "46px",
+      textAlign: "center",
+    });
+    centerGroup.appendChild(this.clockEl);
+
+    const cpWrap = makeRow("5px");
+    cpWrap.title = `Hold ${RULES.win.controlPointsToHold}/${RULES.win.controlPointsTotal} control points to win`;
+    this.cpDotsEl = makeRow("4px");
+    this.cpHoldEl = document.createElement("span");
+    Object.assign(this.cpHoldEl.style, {
+      font: "600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace",
+      color: UI.accent,
+      minWidth: "36px",
+    });
+    cpWrap.append(this.cpDotsEl, this.cpHoldEl);
+    centerGroup.appendChild(cpWrap);
+    topBar.appendChild(centerGroup);
+
+    const rightGroup = makeRow("8px");
+    const newMatchBtn = makeButton("New Match", {
+      background: UI.panel,
+      borderColor: UI.panelBorder,
+      padding: "5px 10px",
+    });
+    newMatchBtn.id = "hud-new-match-btn";
+    newMatchBtn.addEventListener("click", () => this.toggleSetup());
+    rightGroup.appendChild(newMatchBtn);
+    topBar.appendChild(rightGroup);
+    root.appendChild(topBar);
+
+    // ---------------------------------------------------------------- Command Card (bottom-right)
+    const card = document.createElement("section");
+    card.id = "hud-command-card";
+    Object.assign(card.style, {
+      position: "fixed",
+      right: "8px",
+      bottom: "42px",
+      width: "356px",
+      maxWidth: "calc(100vw - 212px)",
+      display: "flex",
+      flexDirection: "column",
+      gap: "6px",
+      padding: "8px",
+      borderRadius: "10px",
+      background: `${UI.bg}eb`,
+      border: `1px solid ${UI.panelBorder}`,
+      boxShadow: "0 8px 24px rgb(0 0 0 / 50%)",
+      pointerEvents: "auto",
+      boxSizing: "border-box",
+    });
+
+    // Tab header (Build | Train)
+    const tabsRow = makeRow("4px");
+    this.tabBuildBtn = makeButton("Build", { flex: "1", padding: "4px 8px", fontSize: "11px" });
+    this.tabTrainBtn = makeButton("Train", { flex: "1", padding: "4px 8px", fontSize: "11px" });
+    this.tabBuildBtn.addEventListener("click", () => this.setTab("build"));
+    this.tabTrainBtn.addEventListener("click", () => this.setTab("train"));
+    tabsRow.append(this.tabBuildBtn, this.tabTrainBtn);
+    card.appendChild(tabsRow);
+
+    // Build panel
+    this.buildPanel = document.createElement("div");
+    Object.assign(this.buildPanel.style, { display: "flex", flexDirection: "column", gap: "5px" });
+
+    const socketsBar = document.createElement("div");
+    Object.assign(socketsBar.style, {
+      display: "grid",
+      gridTemplateColumns: "repeat(9, minmax(0, 1fr))",
+      gap: "3px",
+    });
+    socketsBar.title = "Hub sockets 1–5 (buildings) and turret slots 6–9";
+    for (let i = 0; i < SLOTS_PER_HUB; i++) {
+      const chip = document.createElement("div");
+      Object.assign(chip.style, {
+        height: "18px",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: "3px",
+        fontSize: "9px",
+        fontWeight: "700",
+        background: UI.panel,
+        border: `1px solid ${i < SOCKETS_PER_HUB ? UI.panelBorder : `${UI.accent}66`}`,
+        color: UI.textDim,
+      });
+      chip.textContent = i < SOCKETS_PER_HUB ? `${i + 1}` : `T${i - SOCKETS_PER_HUB + 1}`;
+      socketsBar.appendChild(chip);
+      this.socketChips.push(chip);
+    }
+    this.buildPanel.appendChild(socketsBar);
+
+    const buildGrid = document.createElement("div");
+    Object.assign(buildGrid.style, {
+      display: "grid",
+      gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+      gap: "4px",
+    });
+    for (const id of BUILD_CARD_IDS) {
+      const def = BUILDING_BY_ID.get(id);
+      const index = BUILDING_INDEX.get(id);
+      if (!def || index === undefined) continue;
+      const btn = makeButton("", {
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "flex-start",
+        gap: "2px",
+        padding: "5px 6px",
+        minHeight: "38px",
+        textAlign: "left",
+      });
+      btn.title = `${def.name} — ${def.role}${def.requiresResourceNode ? " (needs nearby node)" : ""}`;
+      const nameEl = document.createElement("span");
+      nameEl.textContent = compactBuildingLabel(def);
+      Object.assign(nameEl.style, { fontSize: "10px", fontWeight: "700", color: UI.text, lineHeight: "1.1" });
+      const costEl = document.createElement("span");
+      costEl.textContent = `${def.costSupply}S`;
+      Object.assign(costEl.style, {
+        fontSize: "10px",
+        color: UI.supply,
+        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+      });
+      btn.append(nameEl, costEl);
+      btn.addEventListener("click", () => this.handleBuildClick(def, index));
+      buildGrid.appendChild(btn);
+      this.buildButtons.push({ def, index, button: btn, cost: costEl });
+    }
+    this.buildPanel.appendChild(buildGrid);
+
+    this.upgradeBtn = makeButton("Upgrade → T2", {
+      width: "100%",
+      padding: "5px 8px",
+      fontSize: "11px",
+      borderColor: `${UI.accent}88`,
+    });
+    this.upgradeBtn.addEventListener("click", () => this.handleUpgradeClick());
+    this.buildPanel.appendChild(this.upgradeBtn);
+    card.appendChild(this.buildPanel);
+
+    // Train panel
+    this.trainPanel = document.createElement("div");
+    Object.assign(this.trainPanel.style, { display: "none", flexDirection: "column", gap: "4px" });
+    this.trainGroupsContainer = document.createElement("div");
+    Object.assign(this.trainGroupsContainer.style, { display: "flex", flexDirection: "column", gap: "4px" });
+    this.trainPanel.appendChild(this.trainGroupsContainer);
+    card.appendChild(this.trainPanel);
+
+    // Powers strip (slots 0..3)
+    const powersSection = document.createElement("div");
+    Object.assign(powersSection.style, {
+      display: "flex",
+      flexDirection: "column",
+      gap: "3px",
+      paddingTop: "4px",
+      borderTop: `1px solid ${UI.panelBorder}`,
+    });
+    const powersGrid = document.createElement("div");
+    Object.assign(powersGrid.style, {
+      display: "grid",
+      gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+      gap: "4px",
+    });
+    for (let slot = 0; slot < 4; slot++) {
+      const btn = makeButton("", {
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "flex-start",
+        gap: "2px",
+        padding: "4px 5px",
+        minHeight: "46px",
+        textAlign: "left",
+        position: "relative",
+      });
+      const topLine = document.createElement("div");
+      Object.assign(topLine.style, {
+        display: "flex",
+        justifyContent: "space-between",
+        width: "100%",
+        fontSize: "9px",
+        color: slot === 3 ? UI.accent : UI.textDim,
+        fontWeight: "700",
+      });
+      const slotTag = document.createElement("span");
+      slotTag.textContent = slot === 3 ? "ULT" : `P${slot + 1}`;
+      const badge = document.createElement("span");
+      topLine.append(slotTag, badge);
+
+      const title = document.createElement("span");
+      Object.assign(title.style, {
+        fontSize: "10px",
+        fontWeight: "700",
+        color: UI.text,
+        whiteSpace: "nowrap",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        width: "100%",
+      });
+
+      const meta = document.createElement("span");
+      Object.assign(meta.style, {
+        fontSize: "9px",
+        color: UI.commandEnergy,
+        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+      });
+      btn.append(topLine, title, meta);
+      btn.addEventListener("click", () => this.handlePowerClick(slot));
+      powersGrid.appendChild(btn);
+      this.powerSlots.push({ button: btn, title, meta, badge });
+    }
+    powersSection.appendChild(powersGrid);
+    card.appendChild(powersSection);
+
+    // Terraform strip
+    const terraRow = document.createElement("div");
+    Object.assign(terraRow.style, {
+      display: "grid",
+      gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+      gap: "4px",
+      paddingTop: "4px",
+      borderTop: `1px solid ${UI.panelBorder}`,
+    });
+    for (const tb of TERRAFORM_BUTTONS) {
+      const btn = makeButton(`${tb.label} (${tb.key})`, {
+        padding: "4px 4px",
+        fontSize: "10px",
+        textAlign: "center",
+      });
+      btn.dataset.terraform = tb.mode;
+      btn.addEventListener("click", () => {
+        this.opts.onSetTerraform(tb.mode);
+        this.refreshTerraformButtons();
+      });
+      terraRow.appendChild(btn);
+      this.terraformButtons.set(tb.mode, btn);
+    }
+    card.appendChild(terraRow);
+    root.appendChild(card);
+
+    // ---------------------------------------------------------------- Match Setup Modal
+    this.setupOverlay = document.createElement("div");
+    this.setupOverlay.id = "hud-setup-modal";
+    Object.assign(this.setupOverlay.style, {
+      position: "fixed",
+      inset: "0",
+      display: this.showSetup ? "grid" : "none",
+      placeItems: "center",
+      background: "rgb(8 12 20 / 72%)",
+      backdropFilter: "blur(4px)",
+      zIndex: "40",
+      pointerEvents: "auto",
+    });
+
+    const dialog = document.createElement("div");
+    Object.assign(dialog.style, {
+      width: "min(360px, calc(100vw - 32px))",
+      padding: "18px",
+      borderRadius: "12px",
+      background: UI.panel,
+      border: `1px solid ${UI.panelBorder}`,
+      boxShadow: "0 18px 48px rgb(0 0 0 / 60%)",
+      display: "flex",
+      flexDirection: "column",
+      gap: "12px",
+    });
+    const dialogTitle = document.createElement("div");
+    dialogTitle.textContent = "Match Setup";
+    Object.assign(dialogTitle.style, { fontSize: "16px", fontWeight: "800", letterSpacing: "0.03em" });
+    dialog.appendChild(dialogTitle);
+
+    this.mapSelect = makeLabeledSelect(
+      dialog,
+      "Map",
+      MAP_OPTIONS.map((m) => ({ value: m.id, label: m.label })),
+      this.selectedMap,
+      (val) => {
+        this.selectedMap = val;
+      },
+    );
+    this.leaderSelect = makeLabeledSelect(
+      dialog,
+      "Leader",
+      LEADERS.map((l) => ({
+        value: l.id,
+        label: `${l.name} — ${l.faction === "vanguard" ? "Vanguard" : "Verdant"} (${l.playstyle})`,
+      })),
+      this.selectedLeader,
+      (val) => {
+        this.selectedLeader = val;
+      },
+    );
+    this.aiSelect = makeLabeledSelect(
+      dialog,
+      "AI Opponent",
+      AI_OPTIONS.map((a) => ({ value: a.id, label: a.label })),
+      this.selectedAi,
+      (val) => {
+        this.selectedAi = val;
+      },
+    );
+
+    const modalActions = makeRow("8px");
+    modalActions.style.marginTop = "4px";
+    const cancelBtn = makeButton("Close", { flex: "1", padding: "8px 12px" });
+    cancelBtn.addEventListener("click", () => this.toggleSetup(false));
+    const startBtn = makeButton("Start Match", {
+      flex: "1",
+      padding: "8px 12px",
+      background: UI.accent,
+      color: UI.bg,
+      borderColor: UI.accent,
+      fontWeight: "800",
+    });
+    startBtn.id = "hud-start-match-btn";
+    startBtn.addEventListener("click", () => {
+      this.toggleSetup(false);
+      this.opts.onNewMatch({ map: this.selectedMap, leader: this.selectedLeader, ai: this.selectedAi });
+    });
+    modalActions.append(cancelBtn, startBtn);
+    dialog.appendChild(modalActions);
+    this.setupOverlay.appendChild(dialog);
+    root.appendChild(this.setupOverlay);
+
+    // ---------------------------------------------------------------- Victory / Defeat Banner
+    this.outcomeOverlay = document.createElement("div");
+    this.outcomeOverlay.id = "hud-outcome-banner";
+    Object.assign(this.outcomeOverlay.style, {
+      position: "fixed",
+      inset: "0",
+      display: "none",
+      placeItems: "center",
+      background: "rgb(8 12 20 / 68%)",
+      backdropFilter: "blur(3px)",
+      zIndex: "35",
+      pointerEvents: "auto",
+    });
+
+    const outcomeBox = document.createElement("div");
+    Object.assign(outcomeBox.style, {
+      minWidth: "280px",
+      padding: "24px 28px",
+      borderRadius: "12px",
+      background: UI.panel,
+      border: `1px solid ${UI.panelBorder}`,
+      boxShadow: "0 20px 56px rgb(0 0 0 / 65%)",
+      display: "flex",
+      flexDirection: "column",
+      alignItems: "center",
+      gap: "10px",
+      textAlign: "center",
+    });
+    this.outcomeTitleEl = document.createElement("div");
+    Object.assign(this.outcomeTitleEl.style, { fontSize: "28px", fontWeight: "900", letterSpacing: "0.08em" });
+    this.outcomeDetailEl = document.createElement("div");
+    Object.assign(this.outcomeDetailEl.style, { fontSize: "13px", color: UI.textDim });
+    const playAgainBtn = makeButton("Play Again", {
+      marginTop: "6px",
+      padding: "8px 20px",
+      background: UI.accent,
+      color: UI.bg,
+      borderColor: UI.accent,
+      fontWeight: "800",
+    });
+    playAgainBtn.id = "hud-play-again-btn";
+    playAgainBtn.addEventListener("click", () => {
+      this.opts.onNewMatch({ map: this.selectedMap, leader: this.selectedLeader, ai: this.selectedAi });
+    });
+    outcomeBox.append(this.outcomeTitleEl, this.outcomeDetailEl, playAgainBtn);
+    this.outcomeOverlay.appendChild(outcomeBox);
+    root.appendChild(this.outcomeOverlay);
+
+    document.body.appendChild(root);
+
+    this.setTab("build");
+    this.refreshTerraformButtons();
+    this.renderState(null);
+  }
+
+  /** Throttled state refresh (~10 Hz, immediate when outcome changes). */
+  update(state: MatchStatePayload | null, nowMs = performance.now()): void {
+    if (this.disposed) return;
+    this.latestState = state;
+    const outcomeKey = state?.outcome
+      ? `${state.outcome.winnerTeam}:${state.outcome.reason}:${state.outcome.tick}`
+      : "";
+    const outcomeChanged = outcomeKey !== this.lastOutcomeKey;
+    if (!outcomeChanged && nowMs - this.lastRenderMs < RENDER_THROTTLE_MS) return;
+    this.lastRenderMs = nowMs;
+    this.lastOutcomeKey = outcomeKey;
+    this.renderState(state);
+  }
+
+  setActivePowerSlot(slot: number | null): void {
+    this.activePowerSlot = slot;
+    if (this.latestState) {
+      const player = this.findLocalPlayer(this.latestState);
+      this.renderPowers(player, this.latestState.tick);
+    } else {
+      this.renderPowers(null, 0);
+    }
+  }
+
+  toggleSetup(force?: boolean): void {
+    this.showSetup = force ?? !this.showSetup;
+    this.setupOverlay.style.display = this.showSetup ? "grid" : "none";
+    if (this.showSetup) {
+      this.mapSelect.value = this.selectedMap;
+      this.leaderSelect.value = this.selectedLeader;
+      this.aiSelect.value = this.selectedAi;
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.root.remove();
+  }
+
+  private setTab(tab: "build" | "train"): void {
+    const buildActive = tab === "build";
+    this.buildPanel.style.display = buildActive ? "flex" : "none";
+    this.trainPanel.style.display = buildActive ? "none" : "flex";
+    styleTabButton(this.tabBuildBtn, buildActive);
+    styleTabButton(this.tabTrainBtn, !buildActive);
+  }
+
+  private findLocalPlayer(state: MatchStatePayload): MatchStatePlayer | null {
+    return state.players.find((p) => p.slot === this.opts.localPlayer) ?? null;
+  }
+
+  private getLeaderPowers(player: MatchStatePlayer | null): (PowerDef | null)[] {
+    const id = player?.leader || this.selectedLeader;
+    const leader = LEADER_BY_ID.get(id);
+    if (!leader) return [null, null, null, null];
+    const ids = [...leader.powers, leader.ultimate];
+    return ids.map((pid) => POWER_BY_ID.get(pid) ?? null);
+  }
+
+  private handleBuildClick(def: BuildingDef, index: number): void {
+    const state = this.latestState;
+    if (!state) return;
+    const hub = findPlayerHub(state, this.opts.localPlayer);
+    if (!hub || hub.buildLeft > 0) return;
+    const slotType = def.slot === "turret" ? "turret" : "socket";
+    const freeSocket = findFreeSocket(hub, slotType);
+    if (freeSocket < 0) return;
+    this.opts.onCommand({
+      kind: CommandKind.Build,
+      player: this.opts.localPlayer,
+      hub: hub.id,
+      socket: freeSocket,
+      buildingType: index,
+    });
+  }
+
+  private handleUpgradeClick(): void {
+    const state = this.latestState;
+    if (!state) return;
+    const hub = findPlayerHub(state, this.opts.localPlayer);
+    if (!hub || hub.buildLeft > 0) return;
+    this.opts.onCommand({
+      kind: CommandKind.Build,
+      player: this.opts.localPlayer,
+      hub: hub.id,
+      socket: SOCKET_UPGRADE,
+      buildingType: 0,
+    });
+  }
+
+  private handleTrainClick(def: UnitDef, index: number): void {
+    const state = this.latestState;
+    if (!state) return;
+    const producer = this.findProducerForPlayer(state, def.producedAt);
+    if (producer === null) return;
+    this.opts.onCommand({
+      kind: CommandKind.Train,
+      player: this.opts.localPlayer,
+      building: producer,
+      unitType: index,
+      count: 1,
+    });
+  }
+
+  private findProducerForPlayer(state: MatchStatePayload, buildingId: string): number | null {
+    const primary = findPlayerHub(state, this.opts.localPlayer);
+    if (primary) {
+      const id = findBestProducer(primary, buildingId);
+      if (id !== null) return id;
+    }
+    let bestId: number | null = null;
+    let bestLen = Number.POSITIVE_INFINITY;
+    for (const hub of state.hubs) {
+      if (hub.owner !== this.opts.localPlayer) continue;
+      for (const sock of hub.sockets) {
+        if (sock.entityId === NO_ENTITY || sock.buildingId !== buildingId || sock.buildLeft > 0) continue;
+        if (sock.prodQueue.length < bestLen) {
+          bestLen = sock.prodQueue.length;
+          bestId = sock.entityId;
+        }
+      }
+    }
+    return bestId;
+  }
+
+  private handlePowerClick(slot: number): void {
+    const state = this.latestState;
+    const player = state ? this.findLocalPlayer(state) : null;
+    const power = this.getLeaderPowers(player)[slot] ?? null;
+    if (!power) return;
+    if (player && state) {
+      const avail = powerAvailability(player, power, state.tick);
+      if (this.activePowerSlot !== slot && (!avail.unlocked || !avail.ready || !avail.afford)) return;
+    }
+    this.opts.onArmPower(slot, power.targeting);
+  }
+
+  private renderState(state: MatchStatePayload | null): void {
+    const player = state ? this.findLocalPlayer(state) : null;
+    const hub = state ? findPlayerHub(state, this.opts.localPlayer) : null;
+    const faction: "vanguard" | "verdant" = player?.faction === 1 ? "verdant" : "vanguard";
+
+    // Top bar
+    if (player && state) {
+      this.supplyEl.textContent = String(player.supply);
+      this.powerEl.textContent = String(player.power);
+      this.popEl.textContent = `${player.popUsed}/${player.popCap}`;
+      this.tierEl.textContent =
+        player.upgradeLeft > 0 ? `T${player.tier} (${Math.ceil(player.upgradeLeft / TICK_HZ)}s)` : `T${player.tier}`;
+      this.lpEl.textContent = String(player.lp);
+      this.ceEl.textContent = String(player.ce);
+      this.clockEl.textContent = formatMatchClock(state.tick);
+      this.renderControlPoints(state, player.team);
+    } else {
+      this.supplyEl.textContent = "--";
+      this.powerEl.textContent = "--";
+      this.popEl.textContent = "--/--";
+      this.tierEl.textContent = "T1";
+      this.lpEl.textContent = "--";
+      this.ceEl.textContent = "--";
+      this.clockEl.textContent = formatMatchClock(state?.tick ?? 0);
+      this.renderControlPoints(state, 0);
+    }
+
+    // Build section
+    this.renderSockets(hub);
+    const hasCompletedHub = hub !== null && hub.buildLeft <= 0;
+    const freeSocket = hasCompletedHub ? findFreeSocket(hub, "socket") : -1;
+    const freeTurret = hasCompletedHub ? findFreeSocket(hub, "turret") : -1;
+    const ownedBuildingCounts = countOwnedBuildings(state, this.opts.localPlayer);
+    for (const ref of this.buildButtons) {
+      const slotFree = ref.def.slot === "turret" ? freeTurret >= 0 : freeSocket >= 0;
+      const canAfford = player !== null && player.supply >= ref.def.costSupply;
+      const maxed =
+        ref.def.maxPerPlayer !== undefined && (ownedBuildingCounts.get(ref.def.id) ?? 0) >= ref.def.maxPerPlayer;
+      const enabled = hasCompletedHub && slotFree && canAfford && !maxed;
+      ref.button.disabled = !enabled;
+      ref.button.style.opacity = enabled ? "1" : "0.48";
+      ref.button.style.cursor = enabled ? "pointer" : "not-allowed";
+      ref.cost.textContent = maxed ? "MAX" : `${ref.def.costSupply}S`;
+    }
+
+    // Tier upgrade button
+    if (!player) {
+      this.upgradeBtn.disabled = true;
+      this.upgradeBtn.style.opacity = "0.48";
+      this.upgradeBtn.textContent = "Upgrade Tier";
+    } else if (player.tier >= 3) {
+      this.upgradeBtn.disabled = true;
+      this.upgradeBtn.style.opacity = "0.6";
+      this.upgradeBtn.textContent = "Tech Tier 3 (Max)";
+    } else if (player.upgradeLeft > 0) {
+      this.upgradeBtn.disabled = true;
+      this.upgradeBtn.style.opacity = "0.75";
+      this.upgradeBtn.textContent = `Upgrading → T${player.tier + 1} (${Math.ceil(player.upgradeLeft / TICK_HZ)}s)`;
+    } else {
+      const reqPower = RULES.reactorsForTier[player.tier] ?? 0;
+      const cost = DEFAULT_TUNING.tierUpgradeCostSupply[player.tier - 1] ?? 0;
+      const canUpgrade = hasCompletedHub && player.power >= reqPower && player.supply >= cost;
+      this.upgradeBtn.disabled = !canUpgrade;
+      this.upgradeBtn.style.opacity = canUpgrade ? "1" : "0.48";
+      this.upgradeBtn.style.cursor = canUpgrade ? "pointer" : "not-allowed";
+      this.upgradeBtn.textContent = `Upgrade → T${player.tier + 1} · ${cost}S · ${reqPower}P`;
+    }
+
+    // Train section
+    if (this.renderedFaction !== faction) {
+      this.rebuildTrainButtons(faction);
+    }
+    const queueCounts = countQueuedUnits(state, this.opts.localPlayer);
+    for (const ref of this.trainButtons) {
+      const hasProducer = state !== null && this.findProducerForPlayer(state, ref.def.producedAt) !== null;
+      const tierOk = player !== null && player.tier >= ref.def.tier;
+      const afford = player !== null && player.supply >= ref.def.costSupply;
+      const popOk = player !== null && player.popUsed + ref.def.pop <= player.popCap;
+      const enabled = hasProducer && tierOk && afford && popOk;
+      ref.button.disabled = !enabled;
+      ref.button.style.opacity = enabled ? "1" : "0.45";
+      ref.button.style.cursor = enabled ? "pointer" : "not-allowed";
+      const q = queueCounts.get(ref.def.id) ?? 0;
+      ref.queue.textContent = q > 0 ? `×${q}` : "";
+      ref.queue.style.display = q > 0 ? "inline" : "none";
+    }
+
+    // Powers & Terraform
+    this.renderPowers(player, state?.tick ?? 0);
+    this.refreshTerraformButtons();
+
+    // Outcome banner
+    if (state?.outcome) {
+      const { winnerTeam, reason, tick } = state.outcome;
+      const isDraw = winnerTeam < 0;
+      const isVictory = !isDraw && player !== null && winnerTeam === player.team;
+      this.outcomeTitleEl.textContent = isDraw ? "DRAW" : isVictory ? "VICTORY" : "DEFEAT";
+      this.outcomeTitleEl.style.color = isDraw ? UI.accent : isVictory ? UI.ok : UI.danger;
+      const reasonLabel =
+        reason === "elimination" ? "Elimination" : reason === "control" ? "Control Victory" : "Time Limit";
+      this.outcomeDetailEl.textContent = `${reasonLabel} · ${formatMatchClock(tick)}`;
+      this.outcomeOverlay.style.display = "grid";
+    } else {
+      this.outcomeOverlay.style.display = "none";
+    }
+  }
+
+  private renderControlPoints(state: MatchStatePayload | null, myTeam: number): void {
+    this.cpDotsEl.replaceChildren();
+    if (!state || state.controlPoints.length === 0) {
+      this.cpHoldEl.textContent = "";
+      return;
+    }
+    const palette = TEAM_COLORS.default;
+    for (const cp of state.controlPoints) {
+      const dot = document.createElement("span");
+      const ownerColor =
+        cp.ownerTeam === NEUTRAL_TEAM ? UI.panelBorder : (palette[cp.ownerTeam % palette.length] ?? UI.text);
+      const borderColor =
+        cp.capTeam !== NEUTRAL_TEAM && cp.progressPct > 0
+          ? (palette[cp.capTeam % palette.length] ?? UI.text)
+          : ownerColor;
+      Object.assign(dot.style, {
+        width: "10px",
+        height: "10px",
+        borderRadius: "50%",
+        display: "inline-block",
+        background: ownerColor,
+        border: `2px solid ${borderColor}`,
+        boxSizing: "border-box",
+      });
+      dot.title =
+        cp.ownerTeam === NEUTRAL_TEAM ? `CP ${cp.index + 1}: Neutral` : `CP ${cp.index + 1}: Team ${cp.ownerTeam + 1}`;
+      this.cpDotsEl.appendChild(dot);
+    }
+    const summary = formatControlSummary(state, myTeam);
+    if (summary.holdingTeam !== null && summary.holdSec !== null) {
+      this.cpHoldEl.textContent = `${summary.holdSec}s`;
+      this.cpHoldEl.style.color = summary.holdingTeam === myTeam ? UI.ok : UI.danger;
+    } else {
+      this.cpHoldEl.textContent = `${summary.mine}/${state.controlPoints.length}`;
+      this.cpHoldEl.style.color = UI.textDim;
+    }
+  }
+
+  private renderSockets(hub: MatchStateHub | null): void {
+    for (let i = 0; i < this.socketChips.length; i++) {
+      const chip = this.socketChips[i];
+      if (!chip) continue;
+      const entry = hub?.sockets.find((s) => s.slot === i);
+      if (!entry || entry.entityId === NO_ENTITY || entry.buildingId === null) {
+        chip.textContent = i < SOCKETS_PER_HUB ? `${i + 1}` : `T${i - SOCKETS_PER_HUB + 1}`;
+        chip.style.background = UI.panel;
+        chip.style.color = UI.textDim;
+        chip.style.borderColor = i < SOCKETS_PER_HUB ? UI.panelBorder : `${UI.accent}66`;
+        chip.title = i < SOCKETS_PER_HUB ? `Socket ${i + 1}: Empty` : `Turret slot ${i - SOCKETS_PER_HUB + 1}: Empty`;
+      } else {
+        const building = BUILDING_BY_ID.get(entry.buildingId);
+        const abbr = SHORT_BUILDING_NAMES[entry.buildingId] ?? entry.buildingId.slice(0, 3);
+        const buildingUp = entry.buildLeft > 0;
+        chip.textContent = abbr;
+        chip.style.background = buildingUp ? `${UI.accent}2e` : `${UI.ok}28`;
+        chip.style.color = buildingUp ? UI.accent : UI.ok;
+        chip.style.borderColor = buildingUp ? UI.accent : `${UI.ok}88`;
+        chip.title = `${building?.name ?? entry.buildingId}${
+          buildingUp ? ` (${Math.ceil(entry.buildLeft / TICK_HZ)}s)` : " (ready)"
+        }`;
+      }
+    }
+  }
+
+  private rebuildTrainButtons(faction: "vanguard" | "verdant"): void {
+    this.renderedFaction = faction;
+    this.trainButtons = [];
+    this.trainGroupsContainer.replaceChildren();
+    const groups = UNITS_BY_FACTION_PRODUCER[faction];
+    for (const group of PRODUCER_GROUPS) {
+      const unitList = groups[group.id] ?? [];
+      if (unitList.length === 0) continue;
+      const row = document.createElement("div");
+      Object.assign(row.style, { display: "flex", flexDirection: "column", gap: "2px" });
+      const label = document.createElement("div");
+      label.textContent = group.label;
+      Object.assign(label.style, {
+        fontSize: "9px",
+        fontWeight: "700",
+        color: UI.textDim,
+        textTransform: "uppercase",
+        letterSpacing: "0.06em",
+      });
+      const grid = document.createElement("div");
+      Object.assign(grid.style, {
+        display: "grid",
+        gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+        gap: "3px",
+      });
+      for (const def of unitList) {
+        const index = UNIT_INDEX.get(def.id);
+        if (index === undefined) continue;
+        const btn = makeButton("", {
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "flex-start",
+          gap: "1px",
+          padding: "4px 5px",
+          textAlign: "left",
+        });
+        btn.title = `${def.name} · T${def.tier} · ${def.costSupply} Supply · ${def.pop} Pop · HP ${def.hp}`;
+        const top = document.createElement("div");
+        Object.assign(top.style, {
+          display: "flex",
+          justifyContent: "space-between",
+          width: "100%",
+          gap: "2px",
+        });
+        const name = document.createElement("span");
+        name.textContent = def.name;
+        Object.assign(name.style, {
+          fontSize: "10px",
+          fontWeight: "700",
+          color: UI.text,
+          whiteSpace: "nowrap",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+        });
+        const queue = document.createElement("span");
+        Object.assign(queue.style, {
+          fontSize: "9px",
+          fontWeight: "800",
+          color: UI.accent,
+          display: "none",
+        });
+        top.append(name, queue);
+
+        const meta = document.createElement("span");
+        const tierPrefix = def.tier > 1 ? `T${def.tier} ` : "";
+        meta.textContent = `${tierPrefix}${def.costSupply}S · ${def.pop}p`;
+        Object.assign(meta.style, {
+          fontSize: "9px",
+          color: UI.supply,
+          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+        });
+        btn.append(top, meta);
+        btn.addEventListener("click", () => this.handleTrainClick(def, index));
+        grid.appendChild(btn);
+        this.trainButtons.push({ def, index, button: btn, meta, queue });
+      }
+      row.append(label, grid);
+      this.trainGroupsContainer.appendChild(row);
+    }
+  }
+
+  private renderPowers(player: MatchStatePlayer | null, tick: number): void {
+    const powers = this.getLeaderPowers(player);
+    for (let slot = 0; slot < 4; slot++) {
+      const ref = this.powerSlots[slot];
+      if (!ref) continue;
+      const power = powers[slot] ?? null;
+      const armed = this.activePowerSlot === slot;
+      if (!power) {
+        ref.title.textContent = "—";
+        ref.meta.textContent = "";
+        ref.badge.textContent = "";
+        ref.button.disabled = true;
+        ref.button.style.opacity = "0.4";
+        continue;
+      }
+      ref.title.textContent = power.name;
+      ref.button.title = `${power.name}: ${power.description} (${power.ceCost} CE, unlocks at ${power.unlockLp} LP)`;
+      if (!player) {
+        ref.meta.textContent = `${power.ceCost}CE`;
+        ref.badge.textContent = `${power.unlockLp}LP`;
+        ref.button.disabled = true;
+        ref.button.style.opacity = "0.45";
+        ref.button.style.borderColor = UI.panelBorder;
+        continue;
+      }
+      const avail = powerAvailability(player, power, tick);
+      const canClick = armed || (avail.unlocked && avail.ready && avail.afford);
+      ref.button.disabled = !canClick;
+      ref.button.style.cursor = canClick ? "pointer" : "not-allowed";
+      ref.button.style.opacity = armed || (avail.unlocked && avail.ready && avail.afford) ? "1" : "0.48";
+      ref.button.style.borderColor = armed ? UI.accent : canClick ? `${UI.commandEnergy}88` : UI.panelBorder;
+      ref.button.style.background = armed ? `${UI.accent}28` : UI.panel;
+      if (!avail.unlocked) {
+        ref.badge.textContent = `${power.unlockLp}LP`;
+        ref.badge.style.color = UI.leaderPoints;
+        ref.meta.textContent = `${power.ceCost}CE`;
+        ref.meta.style.color = UI.textDim;
+      } else if (!avail.ready) {
+        ref.badge.textContent = `${avail.cooldownSec}s`;
+        ref.badge.style.color = UI.danger;
+        ref.meta.textContent = `${power.ceCost}CE`;
+        ref.meta.style.color = UI.textDim;
+      } else {
+        ref.badge.textContent = armed ? "ARM" : "RDY";
+        ref.badge.style.color = armed ? UI.accent : UI.ok;
+        ref.meta.textContent = `${power.ceCost}CE`;
+        ref.meta.style.color = avail.afford ? UI.commandEnergy : UI.danger;
+      }
+    }
+  }
+
+  private refreshTerraformButtons(): void {
+    const active = this.opts.getTerraformMode();
+    for (const [mode, btn] of this.terraformButtons) {
+      const isActive = mode === active;
+      btn.style.background = isActive && mode !== "off" ? `${UI.accent}33` : UI.panel;
+      btn.style.borderColor = isActive && mode !== "off" ? UI.accent : UI.panelBorder;
+      btn.style.color = isActive && mode !== "off" ? UI.accent : UI.text;
+    }
+  }
+}
+
+// ------------------------------------------------------------------ DOM helpers
+
+function countOwnedBuildings(state: MatchStatePayload | null, player: number): Map<string, number> {
+  const counts = new Map<string, number>();
+  if (!state) return counts;
+  for (const hub of state.hubs) {
+    if (hub.owner !== player) continue;
+    for (const sock of hub.sockets) {
+      if (sock.entityId === NO_ENTITY || !sock.buildingId) continue;
+      counts.set(sock.buildingId, (counts.get(sock.buildingId) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+function countQueuedUnits(state: MatchStatePayload | null, player: number): Map<string, number> {
+  const counts = new Map<string, number>();
+  if (!state) return counts;
+  for (const hub of state.hubs) {
+    if (hub.owner !== player) continue;
+    for (const sock of hub.sockets) {
+      if (sock.entityId === NO_ENTITY) continue;
+      for (const unitId of sock.prodQueue) {
+        counts.set(unitId, (counts.get(unitId) ?? 0) + 1);
+      }
+    }
+  }
+  return counts;
+}
+
+function compactBuildingLabel(def: BuildingDef): string {
+  switch (def.id) {
+    case "leader_shrine":
+      return "Shrine";
+    case "turret_ground":
+      return "Turret G";
+    case "turret_air":
+      return "Turret A";
+    case "turret_anchor":
+      return "Anchor";
+    default:
+      return def.name;
+  }
+}
+
+function makeRow(gap: string): HTMLDivElement {
+  const div = document.createElement("div");
+  Object.assign(div.style, { display: "flex", alignItems: "center", gap });
+  return div;
+}
+
+function makeStatPill(parent: HTMLElement, label: string, color: string, title: string): HTMLSpanElement {
+  const pill = document.createElement("div");
+  pill.title = title;
+  Object.assign(pill.style, {
+    display: "flex",
+    alignItems: "baseline",
+    gap: "4px",
+    padding: "3px 7px",
+    borderRadius: "6px",
+    background: `${UI.bg}c0`,
+    border: `1px solid ${UI.panelBorder}`,
+  });
+  const key = document.createElement("span");
+  key.textContent = label;
+  Object.assign(key.style, { fontSize: "9px", fontWeight: "700", color: UI.textDim, letterSpacing: "0.04em" });
+  const val = document.createElement("span");
+  val.textContent = "--";
+  Object.assign(val.style, {
+    font: "700 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace",
+    color,
+  });
+  pill.append(key, val);
+  parent.appendChild(pill);
+  return val;
+}
+
+function makeButton(text: string, extraStyle: Partial<CSSStyleDeclaration> = {}): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = text;
+  Object.assign(btn.style, {
+    borderRadius: "5px",
+    border: `1px solid ${UI.panelBorder}`,
+    background: UI.panel,
+    color: UI.text,
+    fontSize: "11px",
+    fontWeight: "600",
+    fontFamily: "inherit",
+    cursor: "pointer",
+    boxSizing: "border-box",
+    ...extraStyle,
+  });
+  return btn;
+}
+
+function styleTabButton(btn: HTMLButtonElement, active: boolean): void {
+  btn.style.background = active ? `${UI.accent}2b` : UI.panel;
+  btn.style.borderColor = active ? UI.accent : UI.panelBorder;
+  btn.style.color = active ? UI.accent : UI.textDim;
+}
+
+function makeLabeledSelect(
+  parent: HTMLElement,
+  labelText: string,
+  options: readonly { value: string; label: string }[],
+  initialValue: string,
+  onChange: (value: string) => void,
+): HTMLSelectElement {
+  const wrap = document.createElement("label");
+  Object.assign(wrap.style, { display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px" });
+  const label = document.createElement("span");
+  label.textContent = labelText;
+  Object.assign(label.style, { color: UI.textDim, fontWeight: "600" });
+  const select = document.createElement("select");
+  Object.assign(select.style, {
+    padding: "7px 8px",
+    borderRadius: "6px",
+    border: `1px solid ${UI.panelBorder}`,
+    background: UI.bg,
+    color: UI.text,
+    fontSize: "13px",
+    fontFamily: "inherit",
+  });
+  for (const opt of options) {
+    const el = document.createElement("option");
+    el.value = opt.value;
+    el.textContent = opt.label;
+    select.appendChild(el);
+  }
+  select.value = initialValue;
+  select.addEventListener("change", () => onChange(select.value));
+  wrap.append(label, select);
+  parent.appendChild(wrap);
+  return select;
+}

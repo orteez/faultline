@@ -1,0 +1,660 @@
+/**
+ * Combat tracers, control-point beacons, expansion-pad rings, and leader-power telegraphs.
+ *
+ * Pure helpers (`telegraphOpacity`, `leaderSignatureHex`, `TracerPool`) are three/DOM-free
+ * so they can be unit tested directly. `CombatVfx` drives pooled meshes with minimal GPU draws
+ * and zero per-frame allocations inside `update`.
+ */
+import { LEADERS, type LeaderId, RELATION_COLORS, type TeamPaletteId, UI, VFX } from "@faultline/art-tokens";
+import { UNITS } from "@faultline/content";
+import {
+  EntityType,
+  MAX_ENTITIES,
+  type MatchStatePayload,
+  NO_ENTITY,
+  SNAPSHOT_HEADER,
+  SNAPSHOT_STRIDE,
+  SnapEntityFlag,
+  SnapField,
+} from "@faultline/sim";
+import {
+  BoxGeometry,
+  CircleGeometry,
+  Color,
+  CylinderGeometry,
+  InstancedBufferAttribute,
+  InstancedMesh,
+  Matrix4,
+  Mesh,
+  MeshBasicNodeMaterial,
+  type Object3D,
+  Quaternion,
+  RingGeometry,
+  Vector3,
+} from "three/webgpu";
+import type { EntityInterpolator } from "./interpolation.ts";
+import { type GroundSampler, teamColorsLinear } from "./units-renderer.ts";
+
+export const TRACER_FIRE_INTERVAL_S = 0.35;
+export const TRACER_LIFETIME_S = 0.18;
+export const MAX_TRACERS = 128;
+export const MAX_CONTROL_POINTS = 5;
+export const MAX_PADS = 16;
+export const MAX_TELEGRAPHS = 16;
+
+const FALLBACK_SIGNATURE_HEX = "#ffb020";
+const PAD_RING_RADIUS = 3.8;
+const SPIRE_HEIGHT = 12;
+
+/** Pulsing telegraph opacity between `VFX.telegraph.minAlpha` and `VFX.telegraph.maxAlpha`. */
+export function telegraphOpacity(elapsedSec: number): number {
+  const { pulseHz, minAlpha, maxAlpha } = VFX.telegraph;
+  const wave = 0.5 + 0.5 * Math.sin(elapsedSec * pulseHz * Math.PI * 2);
+  return minAlpha + (maxAlpha - minAlpha) * wave;
+}
+
+/** Signature VFX hex colour for a leader id, or amber fallback when unknown. */
+export function leaderSignatureHex(leaderId: string): string {
+  if (Object.hasOwn(LEADERS, leaderId)) {
+    return LEADERS[leaderId as LeaderId].signature;
+  }
+  return FALLBACK_SIGNATURE_HEX;
+}
+
+export interface TracerPoolOptions {
+  capacity?: number;
+  fireIntervalSec?: number;
+  lifetimeSec?: number;
+  maxAttackerId?: number;
+}
+
+/**
+ * Allocation-free ring pool of active combat tracers with per-attacker fire throttling.
+ */
+export class TracerPool {
+  readonly capacity: number;
+  readonly fireIntervalSec: number;
+  readonly lifetimeSec: number;
+  readonly active: Uint8Array;
+  readonly x0: Float32Array;
+  readonly y0: Float32Array;
+  readonly z0: Float32Array;
+  readonly x1: Float32Array;
+  readonly y1: Float32Array;
+  readonly z1: Float32Array;
+  readonly age: Float32Array;
+  readonly owner: Uint8Array;
+  activeCount = 0;
+
+  private readonly lastFireAt: Float32Array;
+  private cursor = 0;
+  private clock = 0;
+
+  constructor(opts: TracerPoolOptions = {}) {
+    this.capacity = Math.max(1, opts.capacity ?? MAX_TRACERS);
+    this.fireIntervalSec = opts.fireIntervalSec ?? TRACER_FIRE_INTERVAL_S;
+    this.lifetimeSec = opts.lifetimeSec ?? TRACER_LIFETIME_S;
+    const maxAttackerId = Math.max(1, opts.maxAttackerId ?? MAX_ENTITIES);
+
+    this.active = new Uint8Array(this.capacity);
+    this.x0 = new Float32Array(this.capacity);
+    this.y0 = new Float32Array(this.capacity);
+    this.z0 = new Float32Array(this.capacity);
+    this.x1 = new Float32Array(this.capacity);
+    this.y1 = new Float32Array(this.capacity);
+    this.z1 = new Float32Array(this.capacity);
+    this.age = new Float32Array(this.capacity);
+    this.owner = new Uint8Array(this.capacity);
+    this.lastFireAt = new Float32Array(maxAttackerId).fill(Number.NEGATIVE_INFINITY);
+  }
+
+  /** Advance tracer ages and expire finished bolts. */
+  advance(dt: number): void {
+    const safeDt = dt > 0 && Number.isFinite(dt) ? dt : 0;
+    this.clock += safeDt;
+    let alive = 0;
+    for (let i = 0; i < this.capacity; i++) {
+      if (this.active[i] === 0) continue;
+      const nextAge = (this.age[i] as number) + safeDt;
+      if (nextAge >= this.lifetimeSec) {
+        this.active[i] = 0;
+        this.age[i] = 0;
+      } else {
+        this.age[i] = nextAge;
+        alive++;
+      }
+    }
+    this.activeCount = alive;
+  }
+
+  /** Attempts to spawn a tracer for `attackerId`; returns false if throttled. */
+  tryFire(
+    attackerId: number,
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number,
+    owner: number,
+  ): boolean {
+    if (attackerId >= 0 && attackerId < this.lastFireAt.length) {
+      if (this.clock - (this.lastFireAt[attackerId] as number) < this.fireIntervalSec) {
+        return false;
+      }
+      this.lastFireAt[attackerId] = this.clock;
+    }
+
+    const slot = this.cursor;
+    this.cursor = (slot + 1) % this.capacity;
+    if (this.active[slot] === 0) this.activeCount++;
+    this.active[slot] = 1;
+    this.x0[slot] = x0;
+    this.y0[slot] = y0;
+    this.z0[slot] = z0;
+    this.x1[slot] = x1;
+    this.y1[slot] = y1;
+    this.z1[slot] = z1;
+    this.age[slot] = 0;
+    this.owner[slot] = owner & 0xff;
+    return true;
+  }
+
+  clear(): void {
+    this.active.fill(0);
+    this.age.fill(0);
+    this.lastFireAt.fill(Number.NEGATIVE_INFINITY);
+    this.cursor = 0;
+    this.clock = 0;
+    this.activeCount = 0;
+  }
+}
+
+const MUZZLE_LIFT_BY_DEF: Float32Array = (() => {
+  const arr = new Float32Array(UNITS.length);
+  for (let i = 0; i < UNITS.length; i++) {
+    switch (UNITS[i]?.role) {
+      case "super":
+        arr[i] = 3.2;
+        break;
+      case "aircraft":
+        arr[i] = 3.6;
+        break;
+      case "mainTank":
+      case "antiAir":
+      case "artillery":
+      case "scout":
+        arr[i] = 1.15;
+        break;
+      case "terraformer":
+        arr[i] = 1.0;
+        break;
+      default:
+        arr[i] = 0.85;
+        break;
+    }
+  }
+  return arr;
+})();
+
+function muzzleLift(type: number, def: number): number {
+  switch (type) {
+    case EntityType.Hub:
+      return 2.9;
+    case EntityType.Building:
+      return 1.9;
+    case EntityType.Dozer:
+      return 1.0;
+    case EntityType.Unit:
+      return def >= 0 && def < MUZZLE_LIFT_BY_DEF.length ? (MUZZLE_LIFT_BY_DEF[def] as number) : 0.85;
+    default:
+      return 0.85;
+  }
+}
+
+interface ControlPointVisual {
+  ring: Mesh;
+  progress: Mesh;
+  spire: Mesh;
+  ringMat: MeshBasicNodeMaterial;
+  progressMat: MeshBasicNodeMaterial;
+  spireMat: MeshBasicNodeMaterial;
+}
+
+interface TelegraphVisual {
+  ring: Mesh;
+  fill: Mesh;
+  ringMat: MeshBasicNodeMaterial;
+  fillMat: MeshBasicNodeMaterial;
+}
+
+export class CombatVfx {
+  readonly tracers = new TracerPool({ capacity: MAX_TRACERS });
+  readonly tracerMesh: InstancedMesh;
+  readonly padMesh: InstancedMesh;
+  readonly controlPoints: ControlPointVisual[] = [];
+  readonly telegraphs: TelegraphVisual[] = [];
+
+  private readonly tracerGeom: BoxGeometry;
+  private readonly tracerMat: MeshBasicNodeMaterial;
+  private readonly tracerColorAttr: InstancedBufferAttribute;
+
+  private readonly cpRingGeom: RingGeometry;
+  private readonly cpDiscGeom: CircleGeometry;
+  private readonly cpSpireGeom: CylinderGeometry;
+
+  private readonly padRingGeom: RingGeometry;
+  private readonly padMat: MeshBasicNodeMaterial;
+
+  private readonly teleRingGeom: RingGeometry;
+  private readonly teleDiscGeom: CircleGeometry;
+
+  private readonly idToIndex = new Int32Array(MAX_ENTITIES).fill(-1);
+  private readonly neutralColor = new Color(RELATION_COLORS.neutral);
+  private readonly zAxis = new Vector3(0, 0, 1);
+  private readonly dir = new Vector3();
+  private readonly pos = new Vector3();
+  private readonly scale = new Vector3();
+  private readonly quat = new Quaternion();
+  private readonly mat = new Matrix4();
+
+  private palette: TeamPaletteId = "default";
+  private teamRgb: Float32Array;
+  private elapsedSec = 0;
+
+  constructor(parent: Object3D, palette: TeamPaletteId = "default") {
+    this.palette = palette;
+    this.teamRgb = teamColorsLinear(palette);
+
+    // 1. Combat tracer instanced pool.
+    this.tracerGeom = new BoxGeometry(0.18, 0.18, 1);
+    this.tracerMat = new MeshBasicNodeMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.94,
+      depthWrite: false,
+    });
+    this.tracerColorAttr = new InstancedBufferAttribute(new Float32Array(MAX_TRACERS * 3), 3);
+    this.tracerMesh = new InstancedMesh(this.tracerGeom, this.tracerMat, MAX_TRACERS);
+    this.tracerMesh.instanceColor = this.tracerColorAttr;
+    this.tracerMesh.name = "vfx:tracers";
+    this.tracerMesh.count = 0;
+    this.tracerMesh.visible = false;
+    this.tracerMesh.frustumCulled = false;
+    this.tracerMesh.renderOrder = 8;
+    parent.add(this.tracerMesh);
+
+    // 2. Control point beacon pool (5 points).
+    this.cpRingGeom = new RingGeometry(0.88, 1.0, 36);
+    this.cpRingGeom.rotateX(-Math.PI / 2);
+    this.cpDiscGeom = new CircleGeometry(0.86, 36);
+    this.cpDiscGeom.rotateX(-Math.PI / 2);
+    this.cpSpireGeom = new CylinderGeometry(0.28, 0.72, SPIRE_HEIGHT, 8);
+    for (let i = 0; i < MAX_CONTROL_POINTS; i++) {
+      const ringMat = new MeshBasicNodeMaterial({
+        color: this.neutralColor,
+        transparent: true,
+        opacity: 0.78,
+        depthWrite: false,
+      });
+      const progressMat = new MeshBasicNodeMaterial({
+        color: this.neutralColor,
+        transparent: true,
+        opacity: 0.28,
+        depthWrite: false,
+      });
+      const spireMat = new MeshBasicNodeMaterial({
+        color: this.neutralColor,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+      });
+      const ring = new Mesh(this.cpRingGeom, ringMat);
+      ring.name = `vfx:cp-ring:${i}`;
+      ring.visible = false;
+      ring.renderOrder = 2;
+
+      const progress = new Mesh(this.cpDiscGeom, progressMat);
+      progress.name = `vfx:cp-progress:${i}`;
+      progress.visible = false;
+      progress.renderOrder = 1;
+
+      const spire = new Mesh(this.cpSpireGeom, spireMat);
+      spire.name = `vfx:cp-spire:${i}`;
+      spire.visible = false;
+      spire.renderOrder = 3;
+
+      parent.add(ring, progress, spire);
+      this.controlPoints.push({ ring, progress, spire, ringMat, progressMat, spireMat });
+    }
+
+    // 3. Expansion pad rings (single instanced draw call).
+    this.padRingGeom = new RingGeometry(0.76, 1.0, 24);
+    this.padRingGeom.rotateX(-Math.PI / 2);
+    this.padMat = new MeshBasicNodeMaterial({
+      color: UI.supply,
+      transparent: true,
+      opacity: 0.38,
+      depthWrite: false,
+    });
+    this.padMesh = new InstancedMesh(this.padRingGeom, this.padMat, MAX_PADS);
+    this.padMesh.name = "vfx:pads";
+    this.padMesh.count = 0;
+    this.padMesh.visible = false;
+    this.padMesh.frustumCulled = false;
+    this.padMesh.renderOrder = 1;
+    parent.add(this.padMesh);
+
+    // 4. Leader power telegraph rings pool.
+    this.teleRingGeom = new RingGeometry(0.9, 1.0, 36);
+    this.teleRingGeom.rotateX(-Math.PI / 2);
+    this.teleDiscGeom = new CircleGeometry(0.89, 36);
+    this.teleDiscGeom.rotateX(-Math.PI / 2);
+    for (let i = 0; i < MAX_TELEGRAPHS; i++) {
+      const ringMat = new MeshBasicNodeMaterial({
+        color: FALLBACK_SIGNATURE_HEX,
+        transparent: true,
+        opacity: VFX.telegraph.minAlpha,
+        depthWrite: false,
+      });
+      const fillMat = new MeshBasicNodeMaterial({
+        color: FALLBACK_SIGNATURE_HEX,
+        transparent: true,
+        opacity: VFX.telegraph.minAlpha * 0.4,
+        depthWrite: false,
+      });
+      const ring = new Mesh(this.teleRingGeom, ringMat);
+      ring.name = `vfx:telegraph-ring:${i}`;
+      ring.visible = false;
+      ring.renderOrder = 5;
+
+      const fill = new Mesh(this.teleDiscGeom, fillMat);
+      fill.name = `vfx:telegraph-fill:${i}`;
+      fill.visible = false;
+      fill.renderOrder = 4;
+
+      parent.add(ring, fill);
+      this.telegraphs.push({ ring, fill, ringMat, fillMat });
+    }
+  }
+
+  update(
+    dt: number,
+    snapshot: Int32Array,
+    interp: EntityInterpolator,
+    ground: GroundSampler,
+    matchState: MatchStatePayload | null,
+    teamPalette?: TeamPaletteId,
+  ): void {
+    const safeDt = dt > 0 && Number.isFinite(dt) ? dt : 0;
+    this.elapsedSec += safeDt;
+
+    if (teamPalette !== undefined && teamPalette !== this.palette) {
+      this.palette = teamPalette;
+      this.teamRgb = teamColorsLinear(teamPalette);
+    }
+
+    this.updateTracers(safeDt, snapshot, interp, ground);
+    this.updateObjectives(matchState, ground);
+  }
+
+  private updateTracers(dt: number, snapshot: Int32Array, interp: EntityInterpolator, ground: GroundSampler): void {
+    this.tracers.advance(dt);
+
+    const n = snapshot[1] as number;
+    const lookup = this.idToIndex;
+    for (let i = 0; i < n; i++) {
+      const id = snapshot[SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE + SnapField.Id] as number;
+      if (id >= 0 && id < lookup.length) lookup[id] = i;
+    }
+
+    for (let i = 0; i < n; i++) {
+      const o = SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE;
+      const flags = snapshot[o + SnapField.Flags] as number;
+      if ((flags & SnapEntityFlag.Engaged) === 0) continue;
+      const targetId = snapshot[o + SnapField.TargetId] as number;
+      if (targetId === NO_ENTITY || targetId < 0 || targetId >= lookup.length) continue;
+      const ti = lookup[targetId] as number;
+      if (ti < 0) continue;
+
+      const to = SNAPSHOT_HEADER + ti * SNAPSHOT_STRIDE;
+      const id = snapshot[o + SnapField.Id] as number;
+      const owner = snapshot[o + SnapField.Owner] as number;
+      const ax = interp.x[i] as number;
+      const az = interp.z[i] as number;
+      const ay =
+        ground(ax, az) + muzzleLift(snapshot[o + SnapField.Type] as number, snapshot[o + SnapField.Def] as number);
+      const tx = interp.x[ti] as number;
+      const tz = interp.z[ti] as number;
+      const ty =
+        ground(tx, tz) + muzzleLift(snapshot[to + SnapField.Type] as number, snapshot[to + SnapField.Def] as number);
+
+      this.tracers.tryFire(id, ax, ay, az, tx, ty, tz, owner);
+    }
+
+    // Clear only touched lookup entries (matches EntityInterpolator).
+    for (let i = 0; i < n; i++) {
+      const id = snapshot[SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE + SnapField.Id] as number;
+      if (id >= 0 && id < lookup.length) lookup[id] = -1;
+    }
+
+    const pool = this.tracers;
+    const matArr = this.tracerMesh.instanceMatrix.array as Float32Array;
+    const colArr = this.tracerColorAttr.array as Float32Array;
+    const team = this.teamRgb;
+    const teams = team.length / 3;
+    const invLife = pool.lifetimeSec > 0 ? 1 / pool.lifetimeSec : 1;
+
+    let count = 0;
+    for (let i = 0; i < pool.capacity; i++) {
+      if (pool.active[i] === 0) continue;
+      const ax = pool.x0[i] as number;
+      const ay = pool.y0[i] as number;
+      const az = pool.z0[i] as number;
+      const dx = (pool.x1[i] as number) - ax;
+      const dy = (pool.y1[i] as number) - ay;
+      const dz = (pool.z1[i] as number) - az;
+      const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (dist < 0.01) continue;
+
+      const invDist = 1 / dist;
+      this.dir.set(dx * invDist, dy * invDist, dz * invDist);
+      this.quat.setFromUnitVectors(this.zAxis, this.dir);
+
+      const boltLen = Math.min(dist, Math.max(1.4, dist * 0.4));
+      const travel = Math.max(0, dist - boltLen);
+      const t = Math.min(1, Math.max(0, (pool.age[i] as number) * invLife));
+      const midDist = boltLen * 0.5 + travel * t;
+
+      this.pos.set(ax + this.dir.x * midDist, ay + this.dir.y * midDist, az + this.dir.z * midDist);
+      this.scale.set(1, 1, boltLen);
+      this.mat.compose(this.pos, this.quat, this.scale);
+      this.mat.toArray(matArr, count * 16);
+
+      const owner = pool.owner[i] as number;
+      const teamIdx = ((owner % teams) + teams) % teams;
+      const ci = count * 3;
+      colArr[ci] = Math.min(1, (team[teamIdx * 3] as number) * 1.15 + 0.18);
+      colArr[ci + 1] = Math.min(1, (team[teamIdx * 3 + 1] as number) * 1.15 + 0.18);
+      colArr[ci + 2] = Math.min(1, (team[teamIdx * 3 + 2] as number) * 1.15 + 0.18);
+      count++;
+    }
+
+    this.tracerMesh.count = count;
+    this.tracerMesh.visible = count > 0;
+    if (count > 0) {
+      markPrefix(this.tracerMesh.instanceMatrix, count * 16);
+      markPrefix(this.tracerColorAttr, count * 3);
+    }
+  }
+
+  private updateObjectives(matchState: MatchStatePayload | null, ground: GroundSampler): void {
+    const team = this.teamRgb;
+    const teams = team.length / 3;
+
+    // Control points.
+    const cps = matchState?.controlPoints;
+    const cpCount = cps ? Math.min(cps.length, this.controlPoints.length) : 0;
+    for (let i = 0; i < this.controlPoints.length; i++) {
+      const vis = this.controlPoints[i] as ControlPointVisual;
+      if (i >= cpCount || !cps) {
+        vis.ring.visible = false;
+        vis.progress.visible = false;
+        vis.spire.visible = false;
+        continue;
+      }
+      const cp = cps[i];
+      if (!cp) {
+        vis.ring.visible = false;
+        vis.progress.visible = false;
+        vis.spire.visible = false;
+        continue;
+      }
+      const gy = ground(cp.x, cp.y);
+      const r = Math.max(1, cp.radius);
+      const owned = cp.ownerTeam >= 0 && cp.ownerTeam < 255;
+
+      if (owned) {
+        const ti = ((cp.ownerTeam % teams) + teams) % teams;
+        vis.ringMat.color.setRGB(team[ti * 3] as number, team[ti * 3 + 1] as number, team[ti * 3 + 2] as number);
+        vis.spireMat.color.setRGB(team[ti * 3] as number, team[ti * 3 + 1] as number, team[ti * 3 + 2] as number);
+      } else {
+        vis.ringMat.color.copy(this.neutralColor);
+        vis.spireMat.color.copy(this.neutralColor);
+      }
+
+      vis.ring.position.set(cp.x, gy + 0.18, cp.y);
+      vis.ring.scale.set(r, r, r);
+      vis.ring.visible = true;
+
+      vis.spire.position.set(cp.x, gy + SPIRE_HEIGHT * 0.5, cp.y);
+      vis.spire.visible = true;
+
+      const pct = Math.min(100, Math.max(0, cp.progressPct));
+      if (pct > 0) {
+        const progTeam = cp.capTeam >= 0 && cp.capTeam < 255 ? cp.capTeam : cp.ownerTeam;
+        if (progTeam >= 0 && progTeam < 255) {
+          const ti = ((progTeam % teams) + teams) % teams;
+          vis.progressMat.color.setRGB(team[ti * 3] as number, team[ti * 3 + 1] as number, team[ti * 3 + 2] as number);
+        } else {
+          vis.progressMat.color.copy(this.neutralColor);
+        }
+        const pr = r * (pct / 100);
+        vis.progress.position.set(cp.x, gy + 0.14, cp.y);
+        vis.progress.scale.set(pr, pr, pr);
+        vis.progress.visible = true;
+      } else {
+        vis.progress.visible = false;
+      }
+    }
+
+    // Expansion pads (hidden once claimed by a hub).
+    const pads = matchState?.pads;
+    const padArr = this.padMesh.instanceMatrix.array as Float32Array;
+    let padCount = 0;
+    if (pads) {
+      for (let i = 0; i < pads.length && padCount < MAX_PADS; i++) {
+        const pad = pads[i];
+        if (!pad || pad.hubId !== NO_ENTITY) continue;
+        const gy = ground(pad.x, pad.y);
+        const m = padCount * 16;
+        padArr[m] = PAD_RING_RADIUS;
+        padArr[m + 1] = 0;
+        padArr[m + 2] = 0;
+        padArr[m + 3] = 0;
+        padArr[m + 4] = 0;
+        padArr[m + 5] = PAD_RING_RADIUS;
+        padArr[m + 6] = 0;
+        padArr[m + 7] = 0;
+        padArr[m + 8] = 0;
+        padArr[m + 9] = 0;
+        padArr[m + 10] = PAD_RING_RADIUS;
+        padArr[m + 11] = 0;
+        padArr[m + 12] = pad.x;
+        padArr[m + 13] = gy + 0.15;
+        padArr[m + 14] = pad.y;
+        padArr[m + 15] = 1;
+        padCount++;
+      }
+    }
+    this.padMesh.count = padCount;
+    this.padMesh.visible = padCount > 0;
+    if (padCount > 0) markPrefix(this.padMesh.instanceMatrix, padCount * 16);
+
+    // Leader power telegraphs.
+    const powers = matchState?.pendingPowers;
+    const teleCount = powers ? Math.min(powers.length, this.telegraphs.length) : 0;
+    const alpha = telegraphOpacity(this.elapsedSec);
+    const fillAlpha = Math.min(VFX.maxAlphaOverUnits, alpha * 0.45);
+    for (let i = 0; i < this.telegraphs.length; i++) {
+      const vis = this.telegraphs[i] as TelegraphVisual;
+      if (i >= teleCount || !powers) {
+        vis.ring.visible = false;
+        vis.fill.visible = false;
+        continue;
+      }
+      const pw = powers[i];
+      if (!pw) {
+        vis.ring.visible = false;
+        vis.fill.visible = false;
+        continue;
+      }
+      const gy = ground(pw.x, pw.y);
+      const r = Math.max(1, pw.radiusM);
+      const hex = leaderSignatureHex(pw.leaderId);
+      vis.ringMat.color.set(hex);
+      vis.ringMat.opacity = alpha;
+      vis.ring.position.set(pw.x, gy + 0.24, pw.y);
+      vis.ring.scale.set(r, r, r);
+      vis.ring.visible = true;
+
+      const total = Math.max(1, pw.totalTicks);
+      const progress = Math.min(1, Math.max(0.05, 1 - pw.remainingTicks / total));
+      const fillR = r * progress;
+      vis.fillMat.color.set(hex);
+      vis.fillMat.opacity = fillAlpha;
+      vis.fill.position.set(pw.x, gy + 0.2, pw.y);
+      vis.fill.scale.set(fillR, fillR, fillR);
+      vis.fill.visible = true;
+    }
+  }
+
+  dispose(): void {
+    this.tracerMesh.removeFromParent();
+    this.tracerMesh.dispose();
+    this.tracerGeom.dispose();
+    this.tracerMat.dispose();
+
+    for (const cp of this.controlPoints) {
+      cp.ring.removeFromParent();
+      cp.progress.removeFromParent();
+      cp.spire.removeFromParent();
+      cp.ringMat.dispose();
+      cp.progressMat.dispose();
+      cp.spireMat.dispose();
+    }
+    this.cpRingGeom.dispose();
+    this.cpDiscGeom.dispose();
+    this.cpSpireGeom.dispose();
+
+    this.padMesh.removeFromParent();
+    this.padMesh.dispose();
+    this.padRingGeom.dispose();
+    this.padMat.dispose();
+
+    for (const t of this.telegraphs) {
+      t.ring.removeFromParent();
+      t.fill.removeFromParent();
+      t.ringMat.dispose();
+      t.fillMat.dispose();
+    }
+    this.teleRingGeom.dispose();
+    this.teleDiscGeom.dispose();
+  }
+}
+
+function markPrefix(attr: InstancedBufferAttribute, floats: number): void {
+  attr.clearUpdateRanges();
+  attr.addUpdateRange(0, floats);
+  attr.needsUpdate = true;
+}
