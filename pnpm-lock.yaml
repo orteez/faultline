@@ -20,6 +20,9 @@ importers:
       '@types/node':
         specifier: ^22.20.8
         version: 22.20.8
+      fast-check:
+        specifier: ^4.0.0
+        version: 4.11.1
       typescript:
         specifier: ~5.9.3
         version: 5.9.3
@@ -29,9 +32,15 @@ importers:
 
   apps/client:
     dependencies:
+      '@faultline/arena':
+        specifier: workspace:*
+        version: link:../../packages/arena
       '@faultline/art-tokens':
         specifier: workspace:*
         version: link:../../packages/art-tokens
+      '@faultline/content':
+        specifier: workspace:*
+        version: link:../../packages/content
       '@faultline/fixed':
         specifier: workspace:*
         version: link:../../packages/fixed
@@ -673,6 +682,10 @@ packages:
     resolution: {integrity: sha512-KfYbmpRm0VbLjEvVa9yGwCi9GI34xvi7A/HXYWQO65CSD2u3MczUJSuwXKFIxlGsgBQizV9q5J9NHj4VG0n+pA==}
     engines: {node: '>=12.0.0'}
 
+  fast-check@4.11.1:
+    resolution: {integrity: sha512-Kj5b8mS4aSm19XLX0jMewF+uixh57G8Uw2kE5vhjXETUuJzAQ6r3j3c3intUplKjbw4q8nq9UkBHeSHw4gw5tA==}
+    engines: {node: '>=12.17.0'}
+
   fast-string-truncated-width@3.0.3:
     resolution: {integrity: sha512-0jjjIEL6+0jag3l2XWWizO64/aZVtpiGE3t0Zgqxv0DPuxiMjvB3M24fCyhZUO4KomJQPj3LTSUnDP3GpdwC0g==}
 
@@ -856,6 +869,9 @@ packages:
 
   property-graph@4.1.0:
     resolution: {integrity: sha512-AvPcP7XECNWy4LGmFQ77k7un4lSKM4eS29PTvW4ck95uYeLxXPWJM7hLuBqK91FaHqCcgJvIUCuNJjjxKE7VKQ==}
+
+  pure-rand@8.4.2:
+    resolution: {integrity: sha512-vvuOGgcuPJAirlHvuQw1TrOiw7ptaIXXmIbNuiNOY6lNGJJH49PQ1Kj4nd783nPdQhQdicgOjVI2yI/9BD6/Ng==}
 
   rolldown@1.5.1:
     resolution: {integrity: sha512-KWyt0TfYKmhdnGQk1+fXT2KWrH6bwdBL3hbUk4or2hA5NO3pVaKSY4905CwzntZi1pXIp9tcKNazviqlm0JAwQ==}
@@ -1455,6 +1471,10 @@ snapshots:
 
   expect-type@1.4.0: {}
 
+  fast-check@4.11.1:
+    dependencies:
+      pure-rand: 8.4.2
+
   fast-string-truncated-width@3.0.3: {}
 
   fast-string-width@3.0.2:
@@ -1599,6 +1619,8 @@ snapshots:
       source-map-js: 1.3.0
 
   property-graph@4.1.0: {}
+
+  pure-rand@8.4.2: {}
 
   rolldown@1.5.1:
     dependencies:

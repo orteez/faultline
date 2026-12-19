@@ -12,6 +12,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./bots": {
+      "types": "./src/bots/browser.ts",
+      "default": "./src/bots/browser.ts"
     }
   },
   "scripts": {

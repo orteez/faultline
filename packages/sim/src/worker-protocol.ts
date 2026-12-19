@@ -3,7 +3,92 @@
  * The sim never blocks the main thread: all calls are fire-and-forget messages.
  */
 import type { Command } from "@faultline/protocol";
-import type { SimConfig, SimEvent } from "./sim.ts";
+import type { MatchEndReason, SimConfig, SimEvent } from "./sim.ts";
+
+export interface AiPlayerSpec {
+  slot: number;
+  bot: string;
+  intervalTicks?: number;
+}
+
+export interface MatchStatePlayer {
+  slot: number;
+  team: number;
+  faction: number;
+  leader: string;
+  supply: number;
+  power: number;
+  popUsed: number;
+  popCap: number;
+  tier: number;
+  upgradeLeft: number;
+  lp: number;
+  ce: number;
+  cooldownUntil: number[];
+  eliminated: boolean;
+}
+
+export interface MatchStateSocket {
+  slot: number;
+  entityId: number;
+  buildingId: string | null;
+  buildLeft: number;
+  prodQueue: string[];
+  prodProgress: number;
+}
+
+export interface MatchStateHub {
+  id: number;
+  owner: number;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  buildLeft: number;
+  sockets: MatchStateSocket[];
+}
+
+export interface MatchStateControlPoint {
+  index: number;
+  x: number;
+  y: number;
+  radius: number;
+  ownerTeam: number;
+  capTeam: number;
+  progressPct: number;
+}
+
+export interface MatchStatePendingPower {
+  powerId: string;
+  leaderId: string;
+  player: number;
+  team: number;
+  cx: number;
+  cy: number;
+  x: number;
+  y: number;
+  radiusM: number;
+  remainingTicks: number;
+  totalTicks: number;
+}
+
+export interface MatchStatePad {
+  index: number;
+  x: number;
+  y: number;
+  hubId: number;
+}
+
+export interface MatchStatePayload {
+  tick: number;
+  holdSince: number[];
+  outcome: { winnerTeam: number; reason: MatchEndReason; tick: number } | null;
+  players: MatchStatePlayer[];
+  hubs: MatchStateHub[];
+  controlPoints: MatchStateControlPoint[];
+  pendingPowers: MatchStatePendingPower[];
+  pads: MatchStatePad[];
+}
 
 export type WorkerMode =
   /**
@@ -35,6 +120,12 @@ export type ToWorker =
       /** Present when the page is crossOriginIsolated: SAB snapshot path. */
       sab?: SharedArrayBuffer;
       host?: HostOptions;
+      /** Optional local-mode AI players driven inside the worker via `registerBotFactory`. */
+      aiPlayers?: AiPlayerSpec[];
+      /** Optional benchmark scene setup applied strictly in the worker host (no SIM_VERSION bump). */
+      benchScene?: "units300";
+      /** Optional biome metadata echoed back for client theming. */
+      biome?: string;
     }
   /**
    * Local player input. Local mode: submitted to the loopback relay for
@@ -88,6 +179,7 @@ export type FromWorker =
   | ({ type: "terrain"; tick: number } & TerrainPayload)
   | { type: "events"; tick: number; events: SimEvent[] }
   | { type: "hash"; tick: number; hash: number }
+  | ({ type: "matchState" } & MatchStatePayload)
   /**
    * Liveness from the worker clock (not throttled like main-thread timers). Emitted every
    * `heartbeatMs` while the page is hidden (`away: true`), and once with `away: false` when

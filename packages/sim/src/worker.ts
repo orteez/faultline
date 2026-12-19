@@ -22,11 +22,36 @@
  */
 import { CONTENT_VERSION } from "@faultline/content";
 import type { Command } from "@faultline/protocol";
-import { CHUNK, CHUNK_CELLS, HASH_INTERVAL_TICKS, TICK_MS } from "./constants.ts";
+import { CHUNK, CHUNK_CELLS, HASH_INTERVAL_TICKS, PROD_QUEUE_MAX, SLOTS_PER_HUB, TICK_MS } from "./constants.ts";
+import { EntityType, NO_ENTITY } from "./entities.ts";
 import { LoopbackRelay } from "./loopback.ts";
 import { Sim } from "./sim.ts";
 import { initShared, publishShared, SNAPSHOT_BYTES, writeSnapshot } from "./snapshot.ts";
-import type { FromWorker, TerrainPayload, ToWorker, WorkerMode } from "./worker-protocol.ts";
+import type {
+  FromWorker,
+  MatchStateControlPoint,
+  MatchStateHub,
+  MatchStatePad,
+  MatchStatePayload,
+  MatchStatePendingPower,
+  MatchStatePlayer,
+  MatchStateSocket,
+  TerrainPayload,
+  ToWorker,
+  WorkerMode,
+} from "./worker-protocol.ts";
+
+export type BotDriver = (sim: Sim) => Command[];
+export type BotFactory = (slot: number, botName: string, seed: number) => BotDriver;
+
+let registeredBotFactory: BotFactory | undefined;
+
+/** Registers a bot factory used by the worker bootstrap for local-mode `aiPlayers`. */
+export function registerBotFactory(factory: BotFactory): void {
+  registeredBotFactory = factory;
+}
+
+const MATCH_STATE_INTERVAL_TICKS = 4;
 
 /** Everything the host needs from its environment. Tests pass a fake clock here. */
 export interface HostEnv {
@@ -67,9 +92,13 @@ export class SimHost {
   private timerAt = Number.POSITIVE_INFINITY;
 
   private readonly env: HostEnv;
+  private readonly botFactoryOverride: BotFactory | undefined;
+  private readonly aiDrivers: { slot: number; interval: number; drive: BotDriver }[] = [];
+  private outcomeSent = false;
 
-  constructor(env: HostEnv) {
+  constructor(env: HostEnv, botFactory?: BotFactory) {
     this.env = env;
+    this.botFactoryOverride = botFactory;
   }
 
   get sim(): Sim | null {
@@ -139,6 +168,7 @@ export class SimHost {
 
   private init(msg: Extract<ToWorker, { type: "init" }>): void {
     const s = new Sim(msg.config);
+    if (msg.benchScene === "units300") spawnBenchUnits300(s);
     this.simRef = s;
     this.mode = msg.mode;
     this.localPlayer = msg.localPlayer;
@@ -149,6 +179,19 @@ export class SimHost {
     this.turns.clear();
     this.pool.length = 0;
     this.allocatedBuffers = 0;
+    this.aiDrivers.length = 0;
+    this.outcomeSent = false;
+    const factory = this.botFactoryOverride ?? registeredBotFactory;
+    if (this.mode === "local" && factory && msg.aiPlayers) {
+      for (const ai of msg.aiPlayers) {
+        if (ai.slot < 0 || ai.slot >= s.config.players) continue;
+        this.aiDrivers.push({
+          slot: ai.slot,
+          interval: Math.max(1, ai.intervalTicks ?? 10),
+          drive: factory(ai.slot, ai.bot, msg.config.seed),
+        });
+      }
+    }
     if (this.sab) initShared(this.sab);
     else {
       this.pool.push(new ArrayBuffer(SNAPSHOT_BYTES), new ArrayBuffer(SNAPSHOT_BYTES));
@@ -172,6 +215,7 @@ export class SimHost {
       shared: this.sab !== undefined,
     });
     w.takeDirtyChunks();
+    this.env.post({ type: "matchState", ...buildMatchState(s) });
     this.relayRef =
       this.mode === "local" ? new LoopbackRelay({ tickMs: TICK_MS, maxBacklogTicks: msg.host?.maxBacklogTicks }) : null;
     this.relayRef?.start(this.env.now(), s.tick);
@@ -236,6 +280,14 @@ export class SimHost {
         const t0 = this.env.now();
         s.step(cmds);
         stepMs = this.env.now() - t0;
+        if (relay && this.aiDrivers.length > 0 && !s.outcome) {
+          for (const ai of this.aiDrivers) {
+            if (s.tick % ai.interval === ai.slot % ai.interval) {
+              const botCmds = ai.drive(s);
+              if (botCmds.length > 0) relay.submit(ai.slot, s.tick + this.delay, botCmds, now);
+            }
+          }
+        }
         this.publishTick(s);
         stepped++;
       }
@@ -259,6 +311,10 @@ export class SimHost {
   private publishTick(s: Sim): void {
     if (s.tick % HASH_INTERVAL_TICKS === 0) this.env.post({ type: "hash", tick: s.tick, hash: s.stateHash() });
     if (s.events.length > 0) this.env.post({ type: "events", tick: s.tick, events: s.events });
+    if (s.outcome && !this.outcomeSent) {
+      this.outcomeSent = true;
+      this.env.post({ type: "matchState", ...buildMatchState(s) });
+    }
   }
 
   /** Per-wake outputs: dirty terrain since the last wake and the newest render snapshot. */
@@ -272,6 +328,9 @@ export class SimHost {
         p.terrain.buffer,
         p.flags.buffer,
       ]);
+    }
+    if (s.tick % MATCH_STATE_INTERVAL_TICKS === 0 && !s.outcome) {
+      this.env.post({ type: "matchState", ...buildMatchState(s) });
     }
     const hash = s.tick % HASH_INTERVAL_TICKS === 0 ? s.stateHash() : 0;
     const behind = this.behind;
@@ -289,6 +348,171 @@ export class SimHost {
     writeSnapshot(s, new Int32Array(buffer), hash);
     this.env.post({ type: "snapshot", tick: s.tick, buffer, stepMs, behind }, [buffer]);
   }
+}
+
+function spawnBenchUnits300(s: Sim): void {
+  const c = s.content;
+  const e = s.world.entities;
+  const midX = (s.world.width * 65536) | 0;
+  const midY = (s.world.height * 65536) | 0;
+  const nPlayers = Math.min(2, s.config.players);
+  for (let i = 0; i < 300; i++) {
+    const p = i % nPlayers;
+    const u = Math.max(0, c.unitForRole(s.players.faction[p], i % 5 === 0 ? "mainTank" : "starterInfantry"));
+    const idx = (i / nPlayers) | 0;
+    const col = idx % 25;
+    const row = (idx / 25) | 0;
+    // Keep opposing players separated by 80 m (> 3x max weapon range) so both team colors stay alive while moving.
+    const bandY = p === 0 ? -42 : 42;
+    const x = (midX + (col - 12) * 3 * 65536) | 0;
+    const y = (midY + (bandY + (row - 3) * 3) * 65536) | 0;
+    const id = s.spawnUnit(u, p, x, y);
+    if (id === NO_ENTITY) break;
+    s.players.popUsed[p] += c.uPop[u];
+    e.moving[id] = 1;
+    e.targetX[id] = (midX + (p === 0 ? 36 : -36) * 65536) | 0;
+    e.targetY[id] = y;
+  }
+}
+
+function buildMatchState(s: Sim): MatchStatePayload {
+  const c = s.content;
+  const P = s.players;
+  const e = s.world.entities;
+  const bDefs = c.source.buildings;
+  const uDefs = c.units;
+
+  const players: MatchStatePlayer[] = [];
+  for (let p = 0; p < s.config.players; p++) {
+    const li = P.leader[p];
+    const leader = li >= 0 && li < c.leaders.length ? c.leaders[li].id : "";
+    players.push({
+      slot: p,
+      team: P.team[p],
+      faction: P.faction[p],
+      leader,
+      supply: Math.floor(s.world.supply[p] / 65536),
+      power: P.power[p],
+      popUsed: P.popUsed[p],
+      popCap: s.popCapOf(p),
+      tier: P.tier[p],
+      upgradeLeft: P.upgradeLeft[p],
+      lp: P.lp[p],
+      ce: Math.floor(P.ce[p] / 65536),
+      cooldownUntil: [
+        P.cooldownUntil[p * 4],
+        P.cooldownUntil[p * 4 + 1],
+        P.cooldownUntil[p * 4 + 2],
+        P.cooldownUntil[p * 4 + 3],
+      ],
+      eliminated: P.eliminated[p] !== 0,
+    });
+  }
+
+  const hubs: MatchStateHub[] = [];
+  for (let id = 0; id < e.highWater; id++) {
+    if (!e.alive[id] || e.type[id] !== EntityType.Hub) continue;
+    const sockets: MatchStateSocket[] = [];
+    for (let slot = 0; slot < SLOTS_PER_HUB; slot++) {
+      const occ = s.sockets[id * SLOTS_PER_HUB + slot];
+      if (occ === NO_ENTITY || !e.alive[occ]) {
+        sockets.push({ slot, entityId: NO_ENTITY, buildingId: null, buildLeft: 0, prodQueue: [], prodProgress: 0 });
+        continue;
+      }
+      const bIdx = e.def[occ];
+      const buildingId = bIdx < bDefs.length ? bDefs[bIdx].id : null;
+      const prodQueue: string[] = [];
+      const qLen = e.prodLen[occ];
+      for (let k = 0; k < qLen; k++) {
+        const uIdx = e.prodQueue[occ * PROD_QUEUE_MAX + k];
+        if (uIdx < uDefs.length) prodQueue.push(uDefs[uIdx].id);
+      }
+      sockets.push({
+        slot,
+        entityId: occ,
+        buildingId,
+        buildLeft: e.buildLeft[occ],
+        prodQueue,
+        prodProgress: e.prodProgress[occ],
+      });
+    }
+    hubs.push({
+      id,
+      owner: e.owner[id],
+      x: e.posX[id] / 65536,
+      y: e.posY[id] / 65536,
+      hp: e.hp[id],
+      maxHp: e.maxHp[id],
+      buildLeft: e.buildLeft[id],
+      sockets,
+    });
+  }
+
+  const captureTicks = Math.max(1, c.tuning.captureTicks);
+  const controlPoints: MatchStateControlPoint[] = [];
+  for (let i = 0; i < s.cpX.length; i++) {
+    controlPoints.push({
+      index: i,
+      x: s.cpX[i] / 65536,
+      y: s.cpY[i] / 65536,
+      radius: s.cpR[i] / 65536,
+      ownerTeam: s.cpOwner[i],
+      capTeam: s.cpCapTeam[i],
+      progressPct: Math.min(100, Math.round((s.cpProgress[i] / captureTicks) * 100)),
+    });
+  }
+
+  const pendingPowers: MatchStatePendingPower[] = [];
+  for (let i = 0; i < s.peCount; i++) {
+    const due = s.peTick[i];
+    if (due < s.tick) continue;
+    const pi = s.pePower[i];
+    if (pi < 0 || pi >= c.powers.length) continue;
+    const pw = c.powers[pi];
+    const li = pw.leader;
+    const leaderId = li >= 0 && li < c.leaders.length ? c.leaders[li].id : "";
+    const cx = s.peCoords[i * 4];
+    const cy = s.peCoords[i * 4 + 1];
+    const eff = pw.effects[s.peEffect[i]];
+    const shape = eff && "shape" in eff ? eff.shape : undefined;
+    const radiusM =
+      shape && "radiusM" in shape ? shape.radiusM : shape && "widthM" in shape ? Math.max(8, shape.widthM / 2) : 10;
+    const p = s.pePlayer[i];
+    pendingPowers.push({
+      powerId: pw.def.id,
+      leaderId,
+      player: p,
+      team: p < P.team.length ? P.team[p] : 0,
+      cx,
+      cy,
+      x: cx * 2 + 1,
+      y: cy * 2 + 1,
+      radiusM,
+      remainingTicks: due - s.tick,
+      totalTicks: Math.max(1, pw.telegraph + (eff?.delayTicks ?? 0)),
+    });
+  }
+
+  const pads: MatchStatePad[] = [];
+  for (let i = 0; i < s.padX.length; i++) {
+    pads.push({
+      index: i,
+      x: s.padX[i] * 2 + 1,
+      y: s.padY[i] * 2 + 1,
+      hubId: s.padHub[i],
+    });
+  }
+
+  return {
+    tick: s.tick,
+    holdSince: Array.from(s.holdSince),
+    outcome: s.outcome ? { winnerTeam: s.outcome.winnerTeam, reason: s.outcome.reason, tick: s.outcome.tick } : null,
+    players,
+    hubs,
+    controlPoints,
+    pendingPowers,
+    pads,
+  };
 }
 
 function terrainPayload(s: Sim, chunks: number[]): TerrainPayload {

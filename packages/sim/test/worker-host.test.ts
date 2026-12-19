@@ -477,4 +477,34 @@ describe("FL-024 render bridge (triple-buffered SAB & transfer pool)", () => {
     expect(sabRun.snaps.length).toBeGreaterThan(50);
     expect(sabRun.snaps).toEqual(xferRun.snaps);
   });
+
+  it("emits matchState snapshots and invokes injected botFactory through the loopback relay", () => {
+    const botCalls: number[] = [];
+    const env = new FakeEnv();
+    const host = new SimHost(env, (slot, botName, _seed) => {
+      expect(botName).toBe("test-bot");
+      return (sim) => {
+        botCalls.push(sim.tick);
+        return sim.tick === 11 ? [{ kind: CommandKind.Stop, player: slot, units: [] }] : [];
+      };
+    });
+    env.host = host;
+    host.handle({
+      type: "init",
+      config: CONFIG,
+      mode: "local",
+      localPlayer: 0,
+      inputDelayTicks: 3,
+      aiPlayers: [{ slot: 1, bot: "test-bot", intervalTicks: 10 }],
+    });
+
+    const initialState = env.of("matchState");
+    expect(initialState.length).toBe(1);
+    expect(initialState[0].players.length).toBe(2);
+    expect(initialState[0].hubs.length).toBe(2);
+
+    env.runUntil(msAt(25));
+    expect(botCalls).toEqual([1, 11, 21]);
+    expect(env.of("matchState").length).toBeGreaterThanOrEqual(4);
+  });
 });
