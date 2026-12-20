@@ -79,20 +79,27 @@ class Reader {
     this.buf = buf;
     this.view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   }
+  private need(n: number) {
+    if (n < 0 || this.o + n > this.buf.length) throw new ReplayFormatError("unexpected end of replay data");
+  }
   u8() {
+    this.need(1);
     return this.view.getUint8(this.o++);
   }
   u16() {
+    this.need(2);
     const v = this.view.getUint16(this.o, true);
     this.o += 2;
     return v;
   }
   u32() {
+    this.need(4);
     const v = this.view.getUint32(this.o, true);
     this.o += 4;
     return v;
   }
   u64() {
+    this.need(8);
     const v = this.view.getBigUint64(this.o, true);
     this.o += 8;
     return Number(v);
@@ -108,14 +115,20 @@ class Reader {
   }
   str() {
     const n = this.u8();
+    this.need(n);
     const s = new TextDecoder().decode(this.buf.subarray(this.o, this.o + n));
     this.o += n;
     return s;
   }
   command(): Command {
-    const [c, end] = readCommand(this.view, this.o);
-    this.o = end;
-    return c;
+    try {
+      const [c, end] = readCommand(this.view, this.o);
+      this.o = end;
+      return c;
+    } catch (e) {
+      if (e instanceof ReplayFormatError) throw e;
+      throw new ReplayFormatError((e as Error).message);
+    }
   }
 }
 
@@ -178,11 +191,17 @@ export function encodeFlr(doc: ReplayDoc): Uint8Array {
 }
 
 export function decodeFlr(file: Uint8Array, name = "replay.flr"): ReplayDoc {
-  const raw = gunzipSync(file);
+  let raw: Uint8Array;
+  try {
+    raw = gunzipSync(file);
+  } catch (e) {
+    throw new ReplayFormatError(`${name}: invalid gzip stream (${(e as Error).message})`);
+  }
   if (raw.length < 8 || MAGIC.some((b, i) => raw[i] !== b)) throw new ReplayFormatError(`${name}: not an FLR1 file`);
-  const r = new Reader(raw);
   const crc = new DataView(raw.buffer, raw.byteOffset + raw.length - 4, 4).getUint32(0, true);
-  if (crc32(raw.subarray(0, raw.length - 4)) !== crc) throw new ReplayFormatError(`${name}: crc32 mismatch (corrupt)`);
+  const body = raw.subarray(0, raw.length - 4);
+  if (crc32(body) !== crc) throw new ReplayFormatError(`${name}: crc32 mismatch (corrupt)`);
+  const r = new Reader(body);
   r.o = 4;
   const fmt = r.u16();
   if (fmt !== FLR_FORMAT_VERSION) throw new ReplayFormatError(`${name}: unsupported formatVersion ${fmt}`);

@@ -134,6 +134,9 @@ export interface HelloMessage {
   matchId: string;
   token: string;
   clientBuild: string;
+  resume?: boolean;
+  playerId?: number;
+  role?: "player" | "spectator";
 }
 
 export interface WelcomeMessage {
@@ -162,6 +165,70 @@ export interface RejectMessage {
   reason: RejectReason;
 }
 
+export interface StartControlMessage {
+  type: "start";
+  startTick: number;
+  players: number[];
+}
+
+export interface InputDelayControlMessage {
+  type: "inputDelay";
+  ticks: number;
+}
+
+export interface DesyncControlMessage {
+  type: "desync";
+  tick: number;
+  hashes: { playerId: number; hash: number }[];
+}
+
+export type QuickPingKind = "attack" | "defend" | "terraform" | "omw" | "danger";
+
+export interface QuickPingControlMessage {
+  type: "quickPing";
+  playerId?: number;
+  kind: QuickPingKind;
+  x: number;
+  y: number;
+  tick?: number;
+}
+
+export interface SnapshotRequestControlMessage {
+  type: "snapshotRequest";
+  tick: number;
+}
+
+export interface SnapshotUploadControlMessage {
+  type: "snapshotUpload";
+  tick: number;
+  hash: number;
+  dataBase64: string;
+}
+
+export interface ResumeSnapshotControlMessage {
+  type: "resumeSnapshot";
+  tick: number;
+  hash: number;
+  dataBase64: string;
+  currentTurn: number;
+}
+
+export interface CaughtUpControlMessage {
+  type: "caughtUp";
+  tick: number;
+  hash: number;
+}
+
+export type RelayControlMessage =
+  | StartControlMessage
+  | InputDelayControlMessage
+  | DesyncControlMessage
+  | QuickPingControlMessage
+  | SnapshotRequestControlMessage
+  | SnapshotUploadControlMessage
+  | ResumeSnapshotControlMessage
+  | CaughtUpControlMessage;
+
 export type HandshakeMessage = HelloMessage | WelcomeMessage | RejectMessage;
 
 export function makeHello(opts: {
@@ -170,8 +237,11 @@ export function makeHello(opts: {
   matchId: string;
   token?: string;
   clientBuild: string;
+  resume?: boolean;
+  playerId?: number;
+  role?: "player" | "spectator";
 }): HelloMessage {
-  return {
+  const msg: HelloMessage = {
     type: "hello",
     protocolVersion: PROTOCOL_VERSION,
     simVersion: opts.simVersion,
@@ -180,6 +250,10 @@ export function makeHello(opts: {
     token: opts.token ?? "",
     clientBuild: opts.clientBuild,
   };
+  if (opts.resume !== undefined) msg.resume = opts.resume;
+  if (opts.playerId !== undefined) msg.playerId = opts.playerId;
+  if (opts.role !== undefined) msg.role = opts.role;
+  return msg;
 }
 
 /** Parses and minimally validates a JSON control frame. */

@@ -11,7 +11,7 @@
  * The recorded replay always stores the resolved integers, so it is independent of this sugar.
  */
 import { fromInt } from "@faultline/fixed";
-import { type Command, CommandKind, NO_UNIT } from "@faultline/protocol";
+import { type Command, CommandKind, NO_UNIT, PlayerControlMode, SYSTEM_PLAYER } from "@faultline/protocol";
 import { EntityType, hubCell, type Sim } from "@faultline/sim";
 import { type ReplayConfig, ReplayFormatError, type Turn } from "./format.ts";
 
@@ -33,6 +33,7 @@ const KIND_BY_NAME: Record<string, number> = {
   terraform: CommandKind.Terraform,
   castpower: CommandKind.CastPower,
   stop: CommandKind.Stop,
+  playercontrol: CommandKind.PlayerControl,
 };
 
 export function parseScript(raw: unknown): Script {
@@ -144,6 +145,18 @@ export function resolveCommand(sim: Sim, raw: Record<string, unknown>): Command 
         cx2: resolveCell(sim, raw.cx2 ?? raw.cx),
         cy2: resolveCell(sim, raw.cy2 ?? raw.cy),
       };
+    case CommandKind.PlayerControl: {
+      const slot = Number(raw.slot);
+      if (!Number.isInteger(slot) || slot < 0 || slot > 255) {
+        throw new ReplayFormatError(`bad playerControl slot ${JSON.stringify(raw.slot)}`);
+      }
+      const m = raw.mode;
+      let mode: PlayerControlMode;
+      if (m === "human" || m === PlayerControlMode.Human) mode = PlayerControlMode.Human;
+      else if (m === "ai" || m === PlayerControlMode.Ai) mode = PlayerControlMode.Ai;
+      else throw new ReplayFormatError(`bad playerControl mode ${JSON.stringify(m)} (use "human", "ai", 0 or 1)`);
+      return { kind, player: SYSTEM_PLAYER, slot, mode };
+    }
     default:
       throw new ReplayFormatError(`unknown command kind ${kind}`);
   }

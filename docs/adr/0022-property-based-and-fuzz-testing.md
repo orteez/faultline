@@ -1,6 +1,6 @@
 # ADR-0022: Property-based and fuzz testing for decoders of untrusted input
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-17
 - **Deciders:** WS-NET, WS-OPS, WS-SIM
 - **Related:** [ADR-0004](0004-fixed-point-math-and-prng.md), [ADR-0010](0010-netcode-transport-relay.md),

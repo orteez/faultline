@@ -69,13 +69,15 @@ export function completeStructure(sim: Sim, id: number): void {
   const cy = e.posY[id] >> CELL_POS_SHIFT;
   if (e.type[id] === EntityType.Hub) {
     for (const cell of cellsInSquare(sim.world, cx, cy, 1)) sim.world.flags[cell] |= CellFlag.Footprint;
-    sim.world.addAnchorZone(cx, cy, c.bAnchorCells[b] || c.anchorCells, p);
+    if (p < sim.config.players) sim.world.addAnchorZone(cx, cy, c.bAnchorCells[b] || c.anchorCells, p);
     return;
   }
-  P.power[p] += c.bPowerTier[b];
-  P.popCap[p] += c.bPopCap[b];
-  P.lpRateBonusPct[p] += c.bLpRatePct[b];
-  if (c.bAnchorCells[b] > 0 && p < 8) sim.world.addAnchorZone(cx, cy, c.bAnchorCells[b], p);
+  if (p < sim.config.players) {
+    P.power[p] += c.bPowerTier[b];
+    P.popCap[p] += c.bPopCap[b];
+    P.lpRateBonusPct[p] += c.bLpRatePct[b];
+    if (c.bAnchorCells[b] > 0) sim.world.addAnchorZone(cx, cy, c.bAnchorCells[b], p);
+  }
 }
 
 /** Removes an entity with all bookkeeping. `killer` = player credited, or -1. */
@@ -850,6 +852,7 @@ function stampCells(sim: Sim, cells: readonly number[]): void {
 
 function affected(sim: Sim, id: number, p: number, affects: "enemy" | "ally" | "all"): boolean {
   if (affects === "all") return true;
+  if (p >= sim.config.players) return false;
   const enemy = sim.world.entities.team[id] !== sim.players.team[p];
   return affects === "enemy" ? enemy : !enemy;
 }
@@ -873,10 +876,42 @@ function powerTerraform(sim: Sim, p: number, cells: number[], delta: number, ign
     player: ignoreAnchors ? NEUTRAL_PLAYER : p,
     charge: false,
   });
-  if (res.ok) {
+  if (res.ok && p < sim.config.players) {
     sim.stats.terraformEdits[p]++;
     sim.stats.terraformCells[p] += res.changed;
   }
+}
+
+function excludeHubSafeCells(sim: Sim, cells: readonly number[], safeCells: number): number[] {
+  if (safeCells <= 0) return [...cells];
+  const e = sim.world.entities;
+  const W = sim.world.width;
+  const r2 = safeCells * safeCells;
+  const hubsX: number[] = [];
+  const hubsY: number[] = [];
+  for (let id = 0; id < e.highWater; id++) {
+    if (!e.alive[id] || e.type[id] !== EntityType.Hub) continue;
+    hubsX.push(e.posX[id] >> CELL_POS_SHIFT);
+    hubsY.push(e.posY[id] >> CELL_POS_SHIFT);
+  }
+  if (hubsX.length === 0) return [...cells];
+  const out: number[] = [];
+  for (let i = 0; i < cells.length; i++) {
+    const cell = cells[i];
+    const cy = (cell / W) | 0;
+    const cx = cell - cy * W;
+    let safe = false;
+    for (let h = 0; h < hubsX.length; h++) {
+      const dx = cx - hubsX[h];
+      const dy = cy - hubsY[h];
+      if (dx * dx + dy * dy <= r2) {
+        safe = true;
+        break;
+      }
+    }
+    if (!safe) out.push(cell);
+  }
+  return out;
 }
 
 function executeEffect(sim: Sim, i: number): void {
@@ -884,31 +919,34 @@ function executeEffect(sim: Sim, i: number): void {
   const w = sim.world;
   const e = w.entities;
   const p = sim.pePlayer[i];
-  const pw = c.powers[sim.pePower[i]];
+  const powerIdx = sim.pePower[i];
+  const isDisaster = powerIdx < 0;
+  const pw = isDisaster ? null : c.powers[powerIdx];
+  const disaster = isDisaster ? c.disasters[-1 - powerIdx] : null;
+  const source = pw ?? disaster;
+  if (!source) return;
   const k = sim.peEffect[i];
-  const ef: Effect = pw.effects[k];
+  const ef: Effect = source.effects[k];
   const cx = sim.peCoords[i * 4];
   const cy = sim.peCoords[i * 4 + 1];
   const cx2 = sim.peCoords[i * 4 + 2];
   const cy2 = sim.peCoords[i * 4 + 3];
   const global = ef.shape.kind === "global";
-  const cells =
+  let cells =
     global && ef.kind !== "setTerrain" && ef.kind !== "terraform" ? [] : shapeCells(w, ef.shape, cx, cy, cx2, cy2);
-  const leader = sim.players.leader[p];
+  if (disaster && cells.length > 0) {
+    cells = excludeHubSafeCells(sim, cells, disaster.hubSafeRadiusCells);
+  }
+  const leader = p < sim.config.players ? sim.players.leader[p] : -1;
   switch (ef.kind) {
     case "terraform": {
       // overTicks is applied at once (one transaction); carryUnits is implicit (units sit on the heightfield).
-      powerTerraform(
-        sim,
-        p,
-        editableCells(sim, cells, p, ef.ignoresAnchorZones === true),
-        ef.delta,
-        ef.ignoresAnchorZones === true,
-      );
+      const ignoreAnchors = isDisaster ? false : ef.ignoresAnchorZones === true;
+      powerTerraform(sim, p, editableCells(sim, cells, p, ignoreAnchors), ef.delta, isDisaster ? true : ignoreAnchors);
       return;
     }
     case "setTerrain": {
-      const target = c.powers[sim.pePower[i]].terrainOf[k];
+      const target = source.terrainOf[k];
       const only = ef.onlyOn ? ef.onlyOn.map((t) => TERRAIN_NAMES.indexOf(t)) : null;
       const limit =
         ef.onlyBelowHeight === undefined
@@ -935,21 +973,29 @@ function executeEffect(sim: Sim, i: number): void {
       return;
     }
     case "damage": {
-      if (!global) stampCells(sim, cells);
+      if (disaster && cells.length === 0) return;
+      if (!global || disaster) stampCells(sim, cells);
+      const useStamp = !global || disaster !== null;
       const bonus = leader >= 0 ? c.lExplosiveStructurePct[leader] : 0;
+      const attacker = p < sim.config.players ? p : -1;
       const hw = e.highWater;
       for (let id = 0; id < hw; id++) {
-        if (!e.alive[id] || !inShape(sim, id, global) || !affected(sim, id, p, ef.affects)) continue;
+        if (!e.alive[id] || !inShape(sim, id, !useStamp) || !affected(sim, id, p, ef.affects)) continue;
         const unit = e.isUnit(id);
         if ((ef.target === "units" && !unit) || (ef.target === "structures" && unit)) continue;
         const amount = unit ? ef.amount : ef.amount + Math.trunc((ef.amount * bonus) / 100);
-        damageEntity(sim, id, amount, p, -1, -1);
+        damageEntity(sim, id, amount, attacker, -1, -1);
       }
-      if (ef.craterPct && sim.rngs.combat.chance(ef.craterPct, 100))
-        powerTerraform(sim, p, editableCells(sim, cellsInSquare(w, cx, cy, 1), p, true), -1, true);
+      if (ef.craterPct && sim.rngs.combat.chance(ef.craterPct, 100)) {
+        const craterCells = disaster
+          ? excludeHubSafeCells(sim, cellsInSquare(w, cx, cy, 1), disaster.hubSafeRadiusCells)
+          : cellsInSquare(w, cx, cy, 1);
+        powerTerraform(sim, p, editableCells(sim, craterCells, p, true), -1, true);
+      }
       return;
     }
     case "status": {
+      if (disaster && !global && cells.length === 0) return;
       if (!global) stampCells(sim, cells);
       const slot = statusSlotOf(ef.status);
       const hw = e.highWater;
@@ -971,8 +1017,8 @@ function executeEffect(sim: Sim, i: number): void {
       return;
     }
     case "spawn": {
-      const u = c.powers[sim.pePower[i]].spawnUnit[k];
-      const b = c.powers[sim.pePower[i]].spawnBuilding[k];
+      const u = source.spawnUnit[k];
+      const b = source.spawnBuilding[k];
       const x = cx * 2 * 65536 + 65536;
       const y = cy * 2 * 65536 + 65536;
       for (let j = 0; j < ef.count; j++) {
@@ -981,7 +1027,7 @@ function executeEffect(sim: Sim, i: number): void {
         let id = NO_ENTITY;
         if (u >= 0) {
           id = sim.spawnUnit(u, p, x + ox, y + oy);
-          if (id !== NO_ENTITY) sim.players.popUsed[p] += c.uPop[u];
+          if (id !== NO_ENTITY && p < sim.config.players) sim.players.popUsed[p] += c.uPop[u];
         } else if (b >= 0) {
           id = sim.spawnStructure(b, p, x + ox, y + oy, 0);
           if (id !== NO_ENTITY) completeStructure(sim, id);

@@ -2,7 +2,18 @@
  * Lazy-loaded game view (three.js). Kept out of the boot chunk so the shell paints
  * and the sim worker starts generating the map while three downloads.
  */
-import { CHUNK, EntityType, SNAPSHOT_HEADER, SNAPSHOT_STRIDE, SnapField } from "@faultline/sim";
+import { BIOMES, type BiomeId } from "@faultline/art-tokens";
+import { CommandKind, type WelcomeMessage } from "@faultline/protocol";
+import {
+  CHUNK,
+  EntityType,
+  FLAG_ATTACK_MOVE,
+  NO_ENTITY,
+  SNAPSHOT_HEADER,
+  SNAPSHOT_STRIDE,
+  SnapEntityFlag,
+  SnapField,
+} from "@faultline/sim";
 import {
   Color,
   DirectionalLight,
@@ -14,23 +25,73 @@ import {
   Vector2,
   WebGPURenderer,
 } from "three/webgpu";
+import { GameSfx } from "./audio/game-sfx.ts";
 import { sfxKindForEvent, TerraformSfx } from "./audio/terraform-sfx.ts";
 import { RtsCamera } from "./camera.ts";
 import { InputController } from "./input/controller.ts";
+import { loadKeybinds, saveKeybinds } from "./input/keybinds.ts";
 import { TerraformPreviewer } from "./input/terraform-preview.ts";
+import { ApiClient, buildDesyncReport, type RelayClient } from "./net/index.ts";
 import { FrameStats } from "./perf/frame-stats.ts";
 import { PerfHud } from "./perf/perf-hud.ts";
+import { CombatVfx } from "./render/combat-vfx.ts";
+import { HealthBars } from "./render/health-bars.ts";
 import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpolation.ts";
 import { TerraformGhost } from "./render/terraform-ghost.ts";
 import { TerraformJuice } from "./render/terraform-juice.ts";
 import { TerrainRenderer } from "./render/terrain-renderer.ts";
 import { UnitsRenderer } from "./render/units-renderer.ts";
+import {
+  type ClientReplayDoc,
+  downloadReplayJson,
+  parseClientReplay,
+  REPLAY_STORAGE_KEY,
+  ReplayBar,
+  serializeClientReplay,
+} from "./replay/client-replay.ts";
 import type { SimClient, WorldInfo } from "./sim-client.ts";
 import { TelemetryLogger } from "./telemetry/telemetry.ts";
-import { CELL_SIZE, LEVEL_HEIGHT, type TerrainView } from "./terrain-mesh.ts";
+import { CELL_SIZE, LEVEL_HEIGHT, makeTerrainPalette, type TerrainView } from "./terrain-mesh.ts";
+import { DisasterBanner } from "./ui/disaster-banner.ts";
+import { MatchHud } from "./ui/match-hud.ts";
+import { Minimap } from "./ui/minimap.ts";
+import { MultiplayerPanel } from "./ui/multiplayer-panel.ts";
 import { PlaytestBadge, resolveBuildMeta } from "./ui/playtest-badge.ts";
+import { loadClientSettings, SettingsPanel, saveClientSettings } from "./ui/settings-panel.ts";
+import { TutorialGuide } from "./ui/tutorial.ts";
 
 const BRUSH_RADIUS = 1;
+
+import type {
+  DesyncControlMessage,
+  QuickPingControlMessage,
+  ResumeSnapshotControlMessage,
+  SnapshotRequestControlMessage,
+  TurnPacket,
+} from "@faultline/protocol";
+
+export interface EarlyRelayEvents {
+  desync: DesyncControlMessage | null;
+  quickPings: QuickPingControlMessage[];
+  snapshotRequests: SnapshotRequestControlMessage[];
+  resume: { snapshotBytes: Uint8Array; bufferedTurns: TurnPacket[]; meta: ResumeSnapshotControlMessage } | null;
+}
+
+export interface StartGameOptions {
+  bootStartMs?: number;
+  biome?: BiomeId;
+  mapId?: string;
+  leaderId?: string;
+  aiBot?: string;
+  disastersMode?: "off" | "light" | "chaos";
+  replayDoc?: ClientReplayDoc;
+  isBench?: boolean;
+  relay?: RelayClient;
+  welcome?: WelcomeMessage;
+  apiUrl?: string;
+  matchId?: string;
+  earlyRelayEvents?: EarlyRelayEvents;
+}
 
 export interface GameHandle {
   backend: string;
@@ -61,8 +122,35 @@ export async function startGame(
   sim: SimClient,
   info: WorldInfo,
   localPlayer: number,
-  bootStartMs = performance.now(),
+  opts: StartGameOptions = {},
 ): Promise<GameHandle> {
+  const params = new URLSearchParams(location.search);
+  const bootStartMs = opts.bootStartMs ?? performance.now();
+  const biomeId: BiomeId = opts.biome ?? "canyon";
+  const biome = BIOMES[biomeId];
+  const mapId = opts.mapId ?? "sunlit-canyon";
+  const leaderId = opts.leaderId ?? "terra";
+  const aiBot = opts.aiBot ?? "terraformer";
+  const disastersMode = opts.disastersMode ?? "light";
+  const relay = opts.relay;
+  const apiClient = new ApiClient({ baseUrl: opts.apiUrl ?? "http://localhost:8081" });
+  const isReplay = Boolean(opts.replayDoc);
+  const isBench = opts.isBench === true;
+
+  // In lockstep multiplayer, redirect all local sim.send() calls through the relay.
+  if (relay) {
+    sim.send = (cmds) => {
+      const targetTick = (sim.cur[0] ?? 0) + sim.inputDelayTicks;
+      relay.submit(targetTick, cmds);
+    };
+  }
+
+  const showDebugHud = params.has("debug") || params.has("perf");
+  hud.style.display = showDebugHud ? "block" : "none";
+
+  let settings = loadClientSettings();
+  let keybinds = loadKeybinds();
+
   const { renderer, backend } = await createRenderer(canvas);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -71,42 +159,59 @@ export async function startGame(
   const worldH = info.height * CELL_SIZE;
 
   const scene = new Scene();
-  scene.background = new Color(0x9fd4ff);
-  scene.fog = new Fog(0x9fd4ff, 260, 620);
-  scene.add(new HemisphereLight(0xdff2ff, 0x6a5a48, 0.9));
-  const sun = new DirectionalLight(0xfff2dc, 1.9);
+  scene.background = new Color(biome.sky);
+  scene.fog = new Fog(biome.fog, 260, 620);
+  scene.add(new HemisphereLight(new Color(biome.ambient), 0x6a5a48, 0.95));
+  const sun = new DirectionalLight(new Color(biome.sun), biome.sunIntensity * 0.65);
   sun.position.set(-80, 160, 60);
   scene.add(sun);
 
   const camera = new PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.5, 2000);
   const rts = new RtsCamera(camera, canvas, worldW, worldH);
+  if (settings.reducedMotion) rts.updateSettings({ reducedMotion: true });
   const startHub = findHub(sim, localPlayer);
   if (startHub) {
     rts.targetX = startHub[0];
     rts.targetZ = startHub[1];
   }
 
-  // ---------------------------------------------------------------- perf & telemetry (FL-034, FL-038)
+  // ---------------------------------------------------------------- audio, perf & telemetry
+  const gameSfx = new GameSfx();
+  gameSfx.setLevels({
+    masterVolume: settings.masterVolume,
+    sfxVolume: settings.sfxVolume,
+    muted: settings.muted,
+  });
+  const sfx = new TerraformSfx();
+  sfx.muted = settings.muted;
+
   const perf = new FrameStats(300);
   perf.backend = backend;
   perf.transport = sim.transport;
   const telemetry = new TelemetryLogger({ contentVersion: info.contentVersion, tier: perf.tier });
   const readyMs = Math.max(0, performance.now() - bootStartMs);
   telemetry.recordLoad(Math.min(readyMs, 1000), readyMs, backend, sim.transport);
-  telemetry.recordMatchStart("sandbox", new URLSearchParams(location.search).get("map") ?? "procedural", 2);
+  telemetry.recordMatchStart(isReplay ? "replay" : aiBot === "none" ? "sandbox" : "skirmish", mapId, 2);
+
+  // ---------------------------------------------------------------- tutorial (hidden in replay/bench)
+  const tutorial = new TutorialGuide({
+    enabled: settings.tutorialEnabled && !isReplay && !isBench,
+  });
 
   const perfHud = new PerfHud({
     stats: perf,
-    initialVisible: new URLSearchParams(location.search).has("perf"),
+    initialVisible: params.has("perf"),
     getReducedMotion: () => rts.settings.reducedMotion,
     setReducedMotion: (enabled) => {
       rts.updateSettings({ reducedMotion: enabled });
+      settings = { ...settings, reducedMotion: enabled };
+      saveClientSettings(settings);
       telemetry.recordSetting("reducedMotion", enabled);
     },
     exportTelemetryJson: () => telemetry.exportJson(sim.cur[0] ?? 0, true) ?? "{}",
   });
 
-  // ---------------------------------------------------------------- terrain + units (render/)
+  // ---------------------------------------------------------------- terrain + units + readability VFX
   const view: TerrainView = {
     width: info.width,
     height: info.height,
@@ -115,7 +220,13 @@ export async function startGame(
     terrain: sim.terrain,
     flags: sim.flags,
   };
-  const terrain = new TerrainRenderer(scene, view, { chunk: CHUNK, chunksX: info.chunksX, chunksY: info.chunksY });
+  const terrainPalette = makeTerrainPalette(biomeId);
+  const terrain = new TerrainRenderer(scene, view, {
+    chunk: CHUNK,
+    chunksX: info.chunksX,
+    chunksY: info.chunksY,
+    palette: terrainPalette,
+  });
   const chunkMeshes = terrain.meshes;
   const previewer = new TerraformPreviewer({
     width: info.width,
@@ -127,11 +238,9 @@ export async function startGame(
     anchor: sim.anchor,
     dozerCost: info.dozerCost,
   });
-  sim.onTerrain = (chunks) => {
-    terrain.onTerrain(chunks, performance.now());
-    previewer.syncChunks(chunks, sim.heights, sim.terrain, sim.flags);
-  };
-  const units = new UnitsRenderer(scene);
+  const units = new UnitsRenderer(scene, settings.teamPalette);
+  const healthBars = new HealthBars(scene);
+  const combatVfx = new CombatVfx(scene);
   const tickClock = new TickClock();
   const history = new SnapshotHistory();
   const interp = new EntityInterpolator();
@@ -141,12 +250,78 @@ export async function startGame(
     return (sim.heights[cz * info.width + cx] as number) * LEVEL_HEIGHT;
   };
 
+  // ---------------------------------------------------------------- input + minimap
+  const input = new InputController({
+    canvas,
+    camera,
+    rts,
+    sim,
+    info,
+    localPlayer,
+    scene,
+    keybinds,
+    onSelect: () => tutorial.complete("select"),
+    onOrder: () => {
+      gameSfx.play("orderAck");
+      tutorial.complete("move");
+    },
+    onTerraform: () => tutorial.complete("terraform"),
+  });
+  const minimap = new Minimap({
+    width: info.width,
+    height: info.height,
+    heights: sim.heights,
+    terrain: sim.terrain,
+    flags: sim.flags,
+    biome: biomeId,
+    localPlayer,
+    teamPalette: settings.teamPalette,
+    onPan: (wx, wz) => {
+      rts.targetX = wx;
+      rts.targetZ = wz;
+    },
+    onOrder: (wx, wz, attackMove) => {
+      const selected = Array.from(input.selection.ids);
+      if (selected.length === 0) return;
+      sim.send([
+        {
+          kind: CommandKind.Move,
+          player: localPlayer,
+          units: selected,
+          x: Math.round(wx * 65536),
+          y: Math.round(wz * 65536),
+          flags: attackMove ? FLAG_ATTACK_MOVE : 0,
+        },
+      ]);
+      gameSfx.play("orderAck");
+      tutorial.complete("move");
+    },
+  });
+
+  sim.onTerrain = (chunks) => {
+    terrain.onTerrain(chunks, performance.now());
+    previewer.syncChunks(chunks, sim.heights, sim.terrain, sim.flags);
+    minimap.refreshTerrain(sim.heights, sim.terrain, sim.flags);
+  };
+
   // ---------------------------------------------------------------- ghost preview (FL-031) + juice (FL-036)
   const ghost = new TerraformGhost(scene, BRUSH_RADIUS);
-  const juice = new TerraformJuice(scene, "canyon");
-  const sfx = new TerraformSfx();
+  const juice = new TerraformJuice(scene, biomeId);
   sim.onEvents = (events) => {
     for (const ev of events) {
+      if (ev.type === "power") {
+        gameSfx.play("telegraphWarning");
+        continue;
+      }
+      if (ev.type === "disaster") {
+        if (ev.phase === "warning") gameSfx.play("telegraphWarning");
+        continue;
+      }
+      if (ev.type === "matchEnd") {
+        const myTeam = sim.matchState?.players.find((p) => p.slot === localPlayer)?.team ?? 0;
+        gameSfx.play(ev.winnerTeam === myTeam ? "victory" : "defeat");
+        continue;
+      }
       if (ev.type !== "terraform") continue;
       const wx = (ev.cx + 0.5) * CELL_SIZE;
       const wz = (ev.cy + 0.5) * CELL_SIZE;
@@ -170,7 +345,374 @@ export async function startGame(
     }
   };
 
-  // ---------------------------------------------------------------- input
+  // ---------------------------------------------------------------- audio state change tracking
+  const prevBuildingState = new Map<number, number>();
+  const prevCpOwner: number[] = [];
+  sim.onMatchState = (state) => {
+    for (const hub of state.hubs) {
+      if (hub.owner !== localPlayer) continue;
+      for (const sock of hub.sockets) {
+        if (sock.entityId === NO_ENTITY) continue;
+        const prev = prevBuildingState.get(sock.entityId);
+        if (prev === undefined && sock.buildLeft > 0) gameSfx.play("buildStart");
+        else if (prev !== undefined && prev > 0 && sock.buildLeft === 0) gameSfx.play("buildComplete");
+        prevBuildingState.set(sock.entityId, sock.buildLeft);
+      }
+    }
+    for (const cp of state.controlPoints) {
+      const prev = prevCpOwner[cp.index];
+      if (prev !== undefined && prev !== cp.ownerTeam && cp.ownerTeam !== 255) {
+        gameSfx.play("cpCapture");
+      }
+      prevCpOwner[cp.index] = cp.ownerTeam;
+    }
+  };
+
+  // ---------------------------------------------------------------- settings, multiplayer, disaster banner, replay bar & match HUD
+  let armedPowerSlot: number | null = null;
+  let matchHudRef: MatchHud | null = null;
+  let pendingOnlineLaunch: { matchId: string; relayUrl: string; token: string } | null = null;
+  let activeQueueId: string | null = null;
+  let queuePollTimer: ReturnType<typeof setInterval> | null = null;
+  let desyncTick: number | null = null;
+  let desyncHashes: { playerId: number; hash: number }[] = [];
+
+  const stopQueuePolling = () => {
+    if (queuePollTimer !== null) {
+      clearInterval(queuePollTimer);
+      queuePollTimer = null;
+    }
+  };
+
+  const navigateToOnlineMatch = (matchId: string, relayUrl: string, token: string) => {
+    const nextUrl = new URL(location.href);
+    nextUrl.searchParams.delete("replay");
+    nextUrl.searchParams.delete("replayId");
+    nextUrl.searchParams.set("match", matchId);
+    nextUrl.searchParams.set("relay", relayUrl);
+    if (token) nextUrl.searchParams.set("token", token);
+    else nextUrl.searchParams.delete("token");
+    nextUrl.searchParams.set("api", opts.apiUrl ?? "http://localhost:8081");
+    nextUrl.searchParams.set("map", mapId);
+    nextUrl.searchParams.set("leader", leaderId);
+    nextUrl.searchParams.set("disasters", disastersMode);
+    location.href = nextUrl.toString();
+  };
+
+  const disasterBanner = new DisasterBanner();
+  const multiplayerPanel = new MultiplayerPanel({
+    defaultRelayUrl: "ws://localhost:8080/ws",
+    onUiClick: () => gameSfx.play("uiClick"),
+    onCreateMatch: () => {
+      void (async () => {
+        try {
+          await apiClient.ensureGuest();
+          const m = await apiClient.createMatch({
+            mapId,
+            mode: "1v1",
+            simVersion: info.simVersion,
+            contentVersion: info.contentVersion,
+          });
+          pendingOnlineLaunch = { matchId: m.matchId, relayUrl: m.relayUrl, token: m.ticket };
+          const shareUrl = m.joinCode ? `${location.origin}${location.pathname}?join=${m.joinCode}` : undefined;
+          multiplayerPanel.setLobbyState({
+            joinCode: m.joinCode ?? null,
+            shareUrl: shareUrl ?? null,
+            canLaunch: true,
+            message: "Lobby created. Share code and launch.",
+          });
+        } catch (err) {
+          multiplayerPanel.setLobbyState({
+            message: err instanceof Error ? err.message : "Failed to create lobby",
+            messageIsError: true,
+          });
+        }
+      })();
+    },
+    onJoinMatch: (code) => {
+      void (async () => {
+        try {
+          await apiClient.ensureGuest();
+          const m = await apiClient.joinMatch(code, {
+            simVersion: info.simVersion,
+            contentVersion: info.contentVersion,
+          });
+          navigateToOnlineMatch(m.matchId, m.relayUrl, m.ticket);
+        } catch (err) {
+          multiplayerPanel.setLobbyState({
+            message: err instanceof Error ? err.message : "Failed to join lobby",
+            messageIsError: true,
+          });
+        }
+      })();
+    },
+    onQuickPlay: () => {
+      void (async () => {
+        try {
+          stopQueuePolling();
+          await apiClient.ensureGuest();
+          const ticket = await apiClient.enterQueue({
+            mode: "1v1",
+            mapId,
+            simVersion: info.simVersion,
+            contentVersion: info.contentVersion,
+          });
+          if (ticket.status === "matched" && ticket.matchId && ticket.relayUrl && ticket.ticket) {
+            navigateToOnlineMatch(ticket.matchId, ticket.relayUrl, ticket.ticket);
+            return;
+          }
+          if (ticket.queueId) {
+            activeQueueId = ticket.queueId;
+            multiplayerPanel.setLobbyState({ queuing: true, queueText: "Searching for opponent…" });
+            queuePollTimer = setInterval(() => {
+              if (!activeQueueId) return;
+              void apiClient
+                .pollQueue(activeQueueId)
+                .then((res) => {
+                  if (res.status === "matched" && res.matchId && res.relayUrl && res.ticket) {
+                    stopQueuePolling();
+                    activeQueueId = null;
+                    navigateToOnlineMatch(res.matchId, res.relayUrl, res.ticket);
+                  }
+                })
+                .catch(() => {});
+            }, 1500);
+          }
+        } catch (err) {
+          multiplayerPanel.setLobbyState({
+            queuing: false,
+            message: err instanceof Error ? err.message : "Queue failed",
+            messageIsError: true,
+          });
+        }
+      })();
+    },
+    onCancelQuickPlay: () => {
+      stopQueuePolling();
+      if (activeQueueId) {
+        const qid = activeQueueId;
+        activeQueueId = null;
+        void apiClient.leaveQueue(qid).catch(() => {});
+      }
+      multiplayerPanel.setLobbyState({ queuing: false, message: "Queue cancelled." });
+    },
+    onLaunchMatch: () => {
+      if (pendingOnlineLaunch) {
+        navigateToOnlineMatch(pendingOnlineLaunch.matchId, pendingOnlineLaunch.relayUrl, pendingOnlineLaunch.token);
+      }
+    },
+    onConnectDirect: (relayUrl, matchId) => {
+      navigateToOnlineMatch(matchId, relayUrl, "");
+    },
+    onQuickPing: (kind) => {
+      relay?.sendQuickPing(kind, Math.round(rts.targetX), Math.round(rts.targetZ));
+    },
+    onDownloadDesyncReport: () => {
+      if (desyncTick === null) return;
+      const report = buildDesyncReport({
+        matchId: opts.matchId ?? "unknown",
+        tick: desyncTick,
+        playerId: localPlayer,
+        simVersion: info.simVersion,
+        contentVersion: info.contentVersion,
+        seed: opts.welcome?.seed ?? 0,
+        hashes: desyncHashes,
+      });
+      void apiClient.submitDesync(report).catch(() => {});
+      downloadReplayJson(
+        `faultline-desync-${opts.matchId ?? "match"}-${desyncTick}.json`,
+        JSON.stringify(report, null, 2),
+      );
+    },
+  });
+
+  if (relay) {
+    const handleSnapshotRequest = () => {
+      void sim.captureState().then((s) => relay.sendSnapshot(s.tick, s.hash, s.snapshot));
+    };
+    const handleResume = (snapBytes: Uint8Array, bufferedTurns: TurnPacket[]) => {
+      void sim
+        .restoreState(
+          snapBytes,
+          bufferedTurns.map((t) => ({ tick: t.tick, commands: t.commands })),
+        )
+        .then((r) => relay.sendCaughtUp(r.tick, r.hash));
+    };
+    relay.setHandlers({
+      onTurn: (turn) => sim.turn(turn.tick, turn.commands),
+      onInputDelay: (msg) => sim.setInputDelay(msg.ticks),
+      onDesync: (msg) => {
+        desyncTick = msg.tick;
+        desyncHashes = msg.hashes;
+      },
+      onQuickPing: (msg) => {
+        multiplayerPanel.showQuickPingToast({ playerId: msg.playerId, kind: msg.kind, x: msg.x, y: msg.y });
+      },
+      onSnapshotRequest: handleSnapshotRequest,
+      onResume: handleResume,
+    });
+    sim.onHash = (tick, hash) => relay.sendHash(tick, hash);
+    sim.onHeartbeat = () => {
+      relay.sendHeartbeat();
+    };
+    const early = opts.earlyRelayEvents;
+    if (early) {
+      if (early.desync) {
+        desyncTick = early.desync.tick;
+        desyncHashes = early.desync.hashes;
+        early.desync = null;
+      }
+      for (const ping of early.quickPings.splice(0)) {
+        multiplayerPanel.showQuickPingToast({ playerId: ping.playerId, kind: ping.kind, x: ping.x, y: ping.y });
+      }
+      if (early.snapshotRequests.length > 0) {
+        early.snapshotRequests.length = 0;
+        handleSnapshotRequest();
+      }
+      if (early.resume) {
+        const res = early.resume;
+        early.resume = null;
+        handleResume(res.snapshotBytes, res.bufferedTurns);
+      }
+    }
+  }
+
+  const settingsPanel = new SettingsPanel({
+    initialSettings: settings,
+    initialKeybinds: keybinds,
+    onSettingsChange: (next) => {
+      settings = next;
+      saveClientSettings(next);
+      units.setTeamPalette(next.teamPalette);
+      minimap.setTeamPalette(next.teamPalette);
+      matchHudRef?.setTeamPalette(next.teamPalette);
+      gameSfx.setLevels({
+        masterVolume: next.masterVolume,
+        sfxVolume: next.sfxVolume,
+        muted: next.muted,
+      });
+      sfx.muted = next.muted;
+      rts.updateSettings({ reducedMotion: next.reducedMotion });
+      tutorial.setEnabled(next.tutorialEnabled && !isReplay && !isBench);
+    },
+    onKeybindsChange: (next) => {
+      keybinds = next;
+      saveKeybinds(next);
+      input.setKeybinds(next);
+    },
+    onResetTutorial: () => {
+      tutorial.reset();
+    },
+    onUiClick: () => {
+      gameSfx.play("uiClick");
+    },
+  });
+
+  const matchHud = new MatchHud({
+    localPlayer,
+    mapId,
+    leaderId,
+    aiBot,
+    initialTeamPalette: settings.teamPalette,
+    initialDisasters: disastersMode,
+    onCommand: (cmd) => {
+      sim.send([cmd]);
+      gameSfx.play("uiClick");
+      if (cmd.kind === CommandKind.Build) tutorial.complete("build");
+      else if (cmd.kind === CommandKind.Train) tutorial.complete("train");
+    },
+    onArmPower: (slot, targeting) => {
+      gameSfx.play("uiClick");
+      if (targeting === "global" || targeting === "self") {
+        sim.send([
+          {
+            kind: CommandKind.CastPower,
+            player: localPlayer,
+            slot,
+            cx: Math.floor(info.width / 2),
+            cy: Math.floor(info.height / 2),
+            cx2: 0,
+            cy2: 0,
+          },
+        ]);
+        gameSfx.play("powerCast");
+        tutorial.complete("power");
+        armedPowerSlot = null;
+        matchHud.setActivePowerSlot(null);
+      } else {
+        armedPowerSlot = armedPowerSlot === slot ? null : slot;
+        matchHud.setActivePowerSlot(armedPowerSlot);
+        if (armedPowerSlot !== null) input.terraformMode = "off";
+      }
+    },
+    onSetTerraform: (mode) => {
+      gameSfx.play("uiClick");
+      input.terraformMode = mode;
+      if (mode !== "off") {
+        armedPowerSlot = null;
+        matchHud.setActivePowerSlot(null);
+      }
+    },
+    getTerraformMode: () => input.terraformMode,
+    onNewMatch: (next) => {
+      const nextUrl = new URL(location.href);
+      nextUrl.searchParams.delete("replay");
+      nextUrl.searchParams.delete("replayId");
+      nextUrl.searchParams.delete("match");
+      nextUrl.searchParams.delete("token");
+      nextUrl.searchParams.set("map", next.map);
+      nextUrl.searchParams.set("leader", next.leader);
+      nextUrl.searchParams.set("ai", next.ai);
+      nextUrl.searchParams.set("disasters", next.disasters);
+      nextUrl.searchParams.set("seed", String(Math.floor(Math.random() * 1_000_000)));
+      location.href = nextUrl.toString();
+    },
+    onOpenMultiplayer: () => {
+      gameSfx.play("uiClick");
+      multiplayerPanel.toggle();
+    },
+    onOpenSettings: () => {
+      gameSfx.play("uiClick");
+      settingsPanel.toggle();
+    },
+    onExportReplay: () => {
+      gameSfx.play("uiClick");
+      void sim.exportReplay().then((data) => {
+        const json = serializeClientReplay(data, `${mapId}-seed-${data.seed}`);
+        downloadReplayJson(`faultline-${mapId}-${data.seed}.json`, json);
+      });
+    },
+    onLoadReplayFile: (file) => {
+      gameSfx.play("uiClick");
+      void file.text().then((text) => {
+        try {
+          parseClientReplay(text);
+          sessionStorage.setItem(REPLAY_STORAGE_KEY, text);
+          const nextUrl = new URL(location.href);
+          nextUrl.searchParams.set("replay", "1");
+          location.href = nextUrl.toString();
+        } catch (err) {
+          console.warn("Invalid replay file:", err);
+        }
+      });
+    },
+  });
+  matchHudRef = matchHud;
+
+  const replayBar = opts.replayDoc
+    ? new ReplayBar({
+        totalTicks: opts.replayDoc.ticks,
+        onTogglePlay: (playing) => sim.setRunning(playing),
+        onSpeedChange: (speed) => sim.setSpeed(speed),
+        onExit: () => {
+          const nextUrl = new URL(location.href);
+          nextUrl.searchParams.delete("replay");
+          location.href = nextUrl.toString();
+        },
+      })
+    : null;
+
+  // ---------------------------------------------------------------- pointer picking + power cast
   const raycaster = new Raycaster();
   const ndc = new Vector2();
   let hoverCell: [number, number] | null = null;
@@ -182,7 +724,6 @@ export async function startGame(
     raycaster.setFromCamera(ndc, camera);
     const hit = raycaster.intersectObjects(chunkMeshes, false)[0];
     if (!hit?.face) return null;
-    // Nudge into the cell we hit (walls lie exactly on cell borders).
     const p = hit.point.clone().addScaledVector(hit.face.normal, -0.05);
     const x = Math.floor(p.x / CELL_SIZE);
     const y = Math.floor(p.z / CELL_SIZE);
@@ -197,9 +738,46 @@ export async function startGame(
   canvas.addEventListener("pointerleave", () => {
     hoverCell = null;
   });
-  // Selection, control groups, orders and the terraform brush (FL-030): see input/controller.ts.
-  const input = new InputController({ canvas, camera, rts, sim, info, localPlayer, scene });
-  const params = new URLSearchParams(location.search);
+  canvas.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (armedPowerSlot === null) return;
+      if (e.button === 2) {
+        armedPowerSlot = null;
+        matchHud.setActivePowerSlot(null);
+        return;
+      }
+      if (e.button === 0) {
+        const cell = pick(e.clientX, e.clientY);
+        if (cell) {
+          e.stopPropagation();
+          sim.send([
+            {
+              kind: CommandKind.CastPower,
+              player: localPlayer,
+              slot: armedPowerSlot,
+              cx: cell[0],
+              cy: cell[1],
+              cx2: Math.min(info.width - 1, cell[0] + 6),
+              cy2: cell[1],
+            },
+          ]);
+          gameSfx.play("powerCast");
+          tutorial.complete("power");
+        }
+        armedPowerSlot = null;
+        matchHud.setActivePowerSlot(null);
+      }
+    },
+    { capture: true },
+  );
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && armedPowerSlot !== null) {
+      armedPowerSlot = null;
+      matchHud.setActivePowerSlot(null);
+    }
+  });
+
   const rawSeed = Number.parseInt(params.get("seed") ?? "", 10);
   const badge = new PlaytestBadge({
     meta: resolveBuildMeta(import.meta.env),
@@ -220,10 +798,22 @@ export async function startGame(
       previewer,
       juice,
       sfx,
+      gameSfx,
       perf,
       perfHud,
       telemetry,
+      units,
+      healthBars,
+      combatVfx,
+      matchHud,
+      minimap,
+      settingsPanel,
+      multiplayerPanel,
+      disasterBanner,
+      tutorial,
+      replayBar,
     };
+
   window.addEventListener("resize", () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
@@ -259,7 +849,19 @@ export async function startGame(
     const pair = history.sample(tickClock.renderTick(now));
     interp.update(pair.from, pair.to, pair.alpha);
     units.update(pair.to, interp, groundAt);
+    healthBars.update(pair.to, interp, groundAt, input.selection, camera.quaternion);
+    combatVfx.update(dt, pair.to, interp, groundAt, sim.matchState, settings.teamPalette);
     terrain.update(now);
+
+    // Throttled combat audio cue when any unit is actively firing.
+    const count = pair.to[1] ?? 0;
+    for (let i = 0; i < count; i++) {
+      const flags = pair.to[SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE + SnapField.Flags] ?? 0;
+      if (flags & SnapEntityFlag.Engaged) {
+        gameSfx.play("shot", now);
+        break;
+      }
+    }
 
     if (hoverCell && input.terraformActive) {
       previewer.syncSnapshot(cur);
@@ -271,6 +873,22 @@ export async function startGame(
     }
 
     juice.update(dt, groundAt);
+    matchHud.update(sim.matchState, now);
+    disasterBanner.update(sim.matchState?.activeDisaster ?? null);
+    if (relay) {
+      const aiTakeoverPlayers = (sim.matchState?.players ?? []).filter((p) => p.aiControlled).map((p) => p.slot);
+      multiplayerPanel.setNetworkStatus({
+        inMultiplayer: true,
+        connectionState: relay.state,
+        rttMs: relay.lastRttMs,
+        inputDelayTicks: sim.inputDelayTicks,
+        stalled: relay.checkStall(now),
+        aiTakeoverPlayers,
+        desyncTick,
+      });
+    }
+    replayBar?.update(cur[0] ?? 0);
+    minimap.render(pair.to, sim.matchState, rts.targetX, rts.targetZ, 36, now);
 
     renderer.render(scene, camera);
     const cpuMs = performance.now() - t0;
@@ -301,15 +919,18 @@ export async function startGame(
       });
     }
 
-    const supply = Math.floor((cur[4 + localPlayer] ?? 0) / 65536);
-    hud.textContent =
-      `${backend} · ${sim.transport}\n` +
-      `FPS ${fps}  frame ${frameMs.toFixed(1)} ms\n` +
-      `tick ${cur[0]}  step ${sim.lastStepMs.toFixed(2)} ms\n` +
-      `supply ${supply}  entities ${cur[1]}\n` +
-      `draws ${renderer.info.render.drawCalls} (units ${units.drawCalls})  remesh ${terrain.stats.ms.toFixed(2)} ms\n` +
-      `selected ${input.selection.size}  select ${input.lastSelectMs.toFixed(3)} ms  [F3 perf]` +
-      (input.terraformActive ? `\nbrush: ${input.terraformMode}` : "");
+    if (showDebugHud) {
+      const supply = Math.floor((cur[4 + localPlayer] ?? 0) / 65536);
+      hud.textContent =
+        `${backend} · ${sim.transport} · ${mapId}\n` +
+        `FPS ${fps}  frame ${frameMs.toFixed(1)} ms\n` +
+        `tick ${cur[0]}  step ${sim.lastStepMs.toFixed(2)} ms\n` +
+        `supply ${supply}  entities ${cur[1]}\n` +
+        `draws ${renderer.info.render.drawCalls} (units ${units.drawCalls})  remesh ${terrain.stats.ms.toFixed(2)} ms\n` +
+        `selected ${input.selection.size}  select ${input.lastSelectMs.toFixed(3)} ms  [F3 perf]` +
+        (input.terraformActive ? `\nbrush: ${input.terraformMode}` : "") +
+        (armedPowerSlot !== null ? `\npower slot ${armedPowerSlot + 1}: click target` : "");
+    }
   });
 
   return { backend };

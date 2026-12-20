@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CommandKind, NO_UNIT } from "@faultline/protocol";
+import { CommandKind, NO_UNIT, PlayerControlMode, SYSTEM_PLAYER } from "@faultline/protocol";
 import { hubCell } from "@faultline/sim";
 import { afterAll, describe, expect, it } from "vitest";
 import { main } from "../src/cli.ts";
@@ -70,6 +70,53 @@ describe("replay record/run", () => {
     expect(back.checkpoints).toEqual(doc.checkpoints);
     expect(back.versions).toEqual(doc.versions);
     expect(runDoc(back).finalHash).toBe(runDoc(doc).finalHash);
+  });
+
+  it("script → replay doc → FLR → runDoc reproduces bit-identical hashes across an AI takeover stretch", () => {
+    const aiScript = parseScript({
+      seed: 19,
+      ticks: 400,
+      config: { startingSupply: 1500 },
+      commands: [
+        { tick: 5, commands: [{ kind: "playercontrol", slot: 1, mode: "ai" } as never] },
+        { tick: 250, commands: [{ kind: "playercontrol", slot: 1, mode: "human" } as never] },
+      ],
+    });
+    const baseline = record(parseScript({ seed: 19, ticks: 400, config: { startingSupply: 1500 }, commands: [] }));
+    const aiDoc = record(aiScript);
+    expect(aiDoc.commands[0].commands[0]).toEqual({
+      kind: CommandKind.PlayerControl,
+      player: SYSTEM_PLAYER,
+      slot: 1,
+      mode: PlayerControlMode.Ai,
+    });
+    expect(aiDoc.commands[1].commands[0]).toEqual({
+      kind: CommandKind.PlayerControl,
+      player: SYSTEM_PLAYER,
+      slot: 1,
+      mode: PlayerControlMode.Human,
+    });
+    expect(aiDoc.checkpoints.at(-1)?.hash).not.toBe(baseline.checkpoints.at(-1)?.hash);
+
+    const decoded = decodeFlr(encodeFlr(aiDoc), aiDoc.name);
+    // Note: .flr does not persist startingSupply, so carry config when verifying exact match.
+    decoded.config = { ...decoded.config, startingSupply: aiDoc.config.startingSupply };
+    const run = runDoc(decoded);
+    expect(compareCheckpoints(aiDoc.checkpoints, run.checkpoints)).toEqual([]);
+    expect(run.finalHash).toBe(aiDoc.checkpoints.at(-1)?.hash);
+
+    const numericScript = parseScript({
+      seed: 19,
+      ticks: 200,
+      commands: [
+        { tick: 2, commands: [{ kind: "playercontrol", slot: 1, mode: 1 } as never] },
+        { tick: 80, commands: [{ kind: "playercontrol", slot: 1, mode: 0 } as never] },
+      ],
+    });
+    const numDoc = record(numericScript);
+    const numDecoded = decodeFlr(encodeFlr(numDoc), numDoc.name);
+    expect(compareCheckpoints(numDoc.checkpoints, runDoc(numDecoded).checkpoints)).toEqual([]);
+    expect(runDoc(numDecoded).finalHash).toBe(numDoc.checkpoints.at(-1)?.hash);
   });
 
   it("CLI: record --out then run prints hashes and ticks/s; --ticks overrides", async () => {

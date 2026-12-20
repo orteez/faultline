@@ -7,13 +7,23 @@ import (
 
 // Command kinds (WIRE.md section 4).
 const (
-	KindMove      uint8 = 1
-	KindAttack    uint8 = 2
-	KindBuild     uint8 = 3
-	KindTrain     uint8 = 4
-	KindTerraform uint8 = 5
-	KindCastPower uint8 = 6
-	KindStop      uint8 = 7
+	KindMove          uint8 = 1
+	KindAttack        uint8 = 2
+	KindBuild         uint8 = 3
+	KindTrain         uint8 = 4
+	KindTerraform     uint8 = 5
+	KindCastPower     uint8 = 6
+	KindStop          uint8 = 7
+	KindPlayerControl uint8 = 8
+)
+
+// SystemPlayer is the header Player byte for relay-authored system commands.
+const SystemPlayer uint8 = 0xFF
+
+// Control modes for PlayerControl commands.
+const (
+	ControlHuman uint8 = 0
+	ControlAI    uint8 = 1
 )
 
 // FlagQueue is bit 0 of move/attack flags (shift-click append).
@@ -78,14 +88,21 @@ type Stop struct {
 	Units []uint16
 }
 
+// PlayerControl is a relay-authored command switching a player slot between human and AI control.
+type PlayerControl struct {
+	Slot uint8
+	Mode uint8
+}
+
 // Kind implementations.
-func (Move) Kind() uint8      { return KindMove }
-func (Attack) Kind() uint8    { return KindAttack }
-func (Build) Kind() uint8     { return KindBuild }
-func (Train) Kind() uint8     { return KindTrain }
-func (Terraform) Kind() uint8 { return KindTerraform }
-func (CastPower) Kind() uint8 { return KindCastPower }
-func (Stop) Kind() uint8      { return KindStop }
+func (Move) Kind() uint8          { return KindMove }
+func (Attack) Kind() uint8        { return KindAttack }
+func (Build) Kind() uint8         { return KindBuild }
+func (Train) Kind() uint8         { return KindTrain }
+func (Terraform) Kind() uint8     { return KindTerraform }
+func (CastPower) Kind() uint8     { return KindCastPower }
+func (Stop) Kind() uint8          { return KindStop }
+func (PlayerControl) Kind() uint8 { return KindPlayerControl }
 
 func checkUnits(u []uint16) error {
 	if len(u) < 1 || len(u) > 255 {
@@ -174,6 +191,14 @@ func (s Stop) AppendBody(dst []byte) ([]byte, error) {
 	}
 	dst = append(dst, uint8(len(s.Units)))
 	return appendUnits(dst, s.Units), nil
+}
+
+// AppendBody implements Body.
+func (p PlayerControl) AppendBody(dst []byte) ([]byte, error) {
+	if p.Mode > ControlAI {
+		return dst, fmt.Errorf("%w: playerControl mode %d > %d", ErrInvalidBody, p.Mode, ControlAI)
+	}
+	return append(dst, p.Slot, p.Mode), nil
 }
 
 // NewCommand encodes a typed body into a raw Command for player.
@@ -275,6 +300,14 @@ func DecodeBody(c Command) (Body, error) {
 			return nil, err
 		}
 		return Stop{Units: u}, nil
+	case KindPlayerControl:
+		if err := exact(2); err != nil {
+			return nil, err
+		}
+		if b[1] > ControlAI {
+			return nil, fmt.Errorf("%w: playerControl mode %d > %d", ErrInvalidBody, b[1], ControlAI)
+		}
+		return PlayerControl{Slot: b[0], Mode: b[1]}, nil
 	default:
 		return nil, fmt.Errorf("%w: unknown kind %d", ErrInvalidBody, c.Kind)
 	}

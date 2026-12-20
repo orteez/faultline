@@ -1,14 +1,20 @@
 /**
- * Instanced unit rendering (FL-027, ADR-0007): one `InstancedMesh` per entity type, so the
- * whole army costs one draw per type present (≤ 4 today: hub, unit, dozer, building).
- * Per-instance data: translation (interpolated, see `EntityInterpolator`) and team colour
- * from `@faultline/art-tokens`. Only the used prefix of each instance buffer is uploaded.
+ * Instanced unit rendering (FL-027, ADR-0007): one `InstancedMesh` per silhouette archetype
+ * (10 archetypes total, well under the 16-draw budget), so every unit role, building class,
+ * turret, dozer, hub, and titan has an unmistakable silhouette at RTS camera height.
+ * Per-instance data: translation (interpolated, see `EntityInterpolator`), vertical scale
+ * (`0.55` while under construction), and team colour from `@faultline/art-tokens`.
+ * Only the used prefix of each instance buffer is uploaded.
  */
 import { TEAM_COLORS, type TeamPaletteId } from "@faultline/art-tokens";
-import { EntityType, SNAPSHOT_HEADER, SNAPSHOT_STRIDE, SnapField } from "@faultline/sim";
+import { BUILDINGS, UNITS } from "@faultline/content";
+import { EntityType, SNAPSHOT_HEADER, SNAPSHOT_STRIDE, SnapEntityFlag, SnapField } from "@faultline/sim";
 import {
   BoxGeometry,
+  BufferAttribute,
+  BufferGeometry,
   Color,
+  CylinderGeometry,
   InstancedBufferAttribute,
   InstancedMesh,
   type Material,
@@ -18,20 +24,110 @@ import {
 import { InstanceBuckets } from "./instance-buckets.ts";
 import type { EntityInterpolator } from "./interpolation.ts";
 
-interface UnitShape {
+const CONSTRUCTION_SCALE_Y = 0.55;
+const AIR_HOVER_HEIGHT = 3.2;
+
+const Archetype = {
+  Hub: 0,
+  Building: 1,
+  Infantry: 2,
+  Dozer: 3,
+  Turret: 4,
+  Tank: 5,
+  Air: 6,
+  Walker: 7,
+  Artillery: 8,
+  Titan: 9,
+} as const;
+type ArchetypeId = (typeof Archetype)[keyof typeof Archetype];
+
+export interface UnitShape {
   type: number;
-  /** Box size (m): width, height, depth. Placeholder until unit models land. */
+  archetype: string;
+  /** Bounding box size (m): width, height, depth. */
   size: readonly [number, number, number];
   capacity: number;
+  hoverHeight: number;
 }
 
-/** Rendered entity types, in draw order. */
+/**
+ * Rendered archetype buckets, in draw order.
+ * Indices 0..3 stay aligned with Hub / Building / Unit (infantry fallback) / Dozer so
+ * `UNIT_SHAPES.findIndex((s) => s.type === EntityType.Unit)` resolves to the default infantry shape.
+ */
 export const UNIT_SHAPES: readonly UnitShape[] = [
-  { type: EntityType.Hub, size: [6, 3.5, 6], capacity: 64 },
-  { type: EntityType.Building, size: [3.6, 2.4, 3.6], capacity: 1024 },
-  { type: EntityType.Unit, size: [1.1, 1.4, 1.1], capacity: 4096 },
-  { type: EntityType.Dozer, size: [2.0, 1.2, 2.6], capacity: 1024 },
+  { type: EntityType.Hub, archetype: "hub", size: [6, 3.8, 6], capacity: 64, hoverHeight: 0 },
+  { type: EntityType.Building, archetype: "building", size: [3.6, 2.8, 3.6], capacity: 1024, hoverHeight: 0 },
+  { type: EntityType.Unit, archetype: "infantry", size: [1.1, 1.4, 1.1], capacity: 4096, hoverHeight: 0 },
+  { type: EntityType.Dozer, archetype: "dozer", size: [2.2, 1.35, 3.0], capacity: 1024, hoverHeight: 0 },
+  { type: EntityType.Building, archetype: "turret", size: [2.2, 2.6, 2.2], capacity: 512, hoverHeight: 0 },
+  { type: EntityType.Unit, archetype: "tank", size: [2.2, 1.5, 3.0], capacity: 1024, hoverHeight: 0 },
+  { type: EntityType.Unit, archetype: "air", size: [3.2, 1.1, 2.6], capacity: 512, hoverHeight: AIR_HOVER_HEIGHT },
+  { type: EntityType.Unit, archetype: "walker", size: [2.0, 2.2, 2.0], capacity: 512, hoverHeight: 0 },
+  { type: EntityType.Unit, archetype: "artillery", size: [2.4, 1.9, 3.1], capacity: 512, hoverHeight: 0 },
+  { type: EntityType.Unit, archetype: "titan", size: [4.2, 5.2, 3.8], capacity: 128, hoverHeight: 0 },
 ];
+
+const UNIT_ARCHETYPE_BY_DEF: Uint8Array = (() => {
+  const arr = new Uint8Array(UNITS.length);
+  for (let i = 0; i < UNITS.length; i++) {
+    const role = UNITS[i]?.role;
+    switch (role) {
+      case "terraformer":
+        arr[i] = Archetype.Dozer;
+        break;
+      case "mainTank":
+      case "scout":
+        arr[i] = Archetype.Tank;
+        break;
+      case "aircraft":
+        arr[i] = Archetype.Air;
+        break;
+      case "antiAir":
+        arr[i] = Archetype.Walker;
+        break;
+      case "artillery":
+        arr[i] = Archetype.Artillery;
+        break;
+      case "super":
+        arr[i] = Archetype.Titan;
+        break;
+      default:
+        arr[i] = Archetype.Infantry;
+        break;
+    }
+  }
+  return arr;
+})();
+
+const BUILDING_ARCHETYPE_BY_DEF: Uint8Array = (() => {
+  const arr = new Uint8Array(BUILDINGS.length);
+  for (let i = 0; i < BUILDINGS.length; i++) {
+    const b = BUILDINGS[i];
+    if (!b) continue;
+    arr[i] = b.slot === "turret" || b.id === "seed_pod" ? Archetype.Turret : Archetype.Building;
+  }
+  return arr;
+})();
+
+function resolveArchetype(type: number, def: number): number {
+  switch (type) {
+    case EntityType.Hub:
+      return Archetype.Hub;
+    case EntityType.Dozer:
+      return Archetype.Dozer;
+    case EntityType.Building:
+      return def >= 0 && def < BUILDING_ARCHETYPE_BY_DEF.length
+        ? (BUILDING_ARCHETYPE_BY_DEF[def] as number)
+        : Archetype.Building;
+    case EntityType.Unit:
+      return def >= 0 && def < UNIT_ARCHETYPE_BY_DEF.length
+        ? (UNIT_ARCHETYPE_BY_DEF[def] as number)
+        : Archetype.Infantry;
+    default:
+      return -1;
+  }
+}
 
 /** Linear-RGB team colours (player slot → rgb), wrapped for slots beyond the palette. */
 export function teamColorsLinear(palette: TeamPaletteId = "default"): Float32Array {
@@ -55,6 +151,7 @@ export class UnitsRenderer {
   readonly buckets: InstanceBuckets;
   private readonly material: Material;
   private readonly halfHeights: number[];
+  private readonly hoverHeights: number[];
   private teamRgb: Float32Array;
 
   constructor(parent: Object3D, palette: TeamPaletteId = "default") {
@@ -64,15 +161,18 @@ export class UnitsRenderer {
       UNIT_SHAPES.map((s) => s.capacity),
     );
     this.halfHeights = UNIT_SHAPES.map((s) => s.size[1] / 2);
+    this.hoverHeights = UNIT_SHAPES.map((s) => s.hoverHeight);
     this.teamRgb = teamColorsLinear(palette);
-    for (const shape of UNIT_SHAPES) {
-      const mesh = new InstancedMesh(new BoxGeometry(...shape.size), this.material, shape.capacity);
+    for (let i = 0; i < UNIT_SHAPES.length; i++) {
+      const shape = UNIT_SHAPES[i] as UnitShape;
+      const geom = buildArchetypeGeometry(i as ArchetypeId, shape.size[1]);
+      const mesh = new InstancedMesh(geom, this.material, shape.capacity);
       mesh.instanceColor = new InstancedBufferAttribute(new Float32Array(shape.capacity * 3), 3);
       mesh.count = 0;
       mesh.visible = false;
       // Instances span the map; per-instance culling is a later LOD ticket.
       mesh.frustumCulled = false;
-      mesh.name = `units:${shape.type}`;
+      mesh.name = `units:${shape.archetype}`;
       this.meshes.push(mesh);
       parent.add(mesh);
     }
@@ -96,7 +196,27 @@ export class UnitsRenderer {
   /** Rebuild instance buffers from `cur` with positions from `interp` (same record order). */
   update(cur: Int32Array, interp: EntityInterpolator, ground: GroundSampler): void {
     const buckets = this.buckets;
-    buckets.fill(cur);
+    buckets.counts.fill(0);
+    buckets.overflow = 0;
+    buckets.unrendered = 0;
+    const entityCount = cur[1] as number;
+    for (let i = 0; i < entityCount; i++) {
+      const o = SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE;
+      const b = resolveArchetype(cur[o + SnapField.Type] as number, cur[o + SnapField.Def] as number);
+      if (b < 0) {
+        buckets.unrendered++;
+        continue;
+      }
+      const list = buckets.records[b] as Int32Array;
+      const k = buckets.counts[b] as number;
+      if (k >= list.length) {
+        buckets.overflow++;
+        continue;
+      }
+      list[k] = i;
+      buckets.counts[b] = k + 1;
+    }
+
     const team = this.teamRgb;
     const teams = team.length / 3;
     for (let b = 0; b < this.meshes.length; b++) {
@@ -106,18 +226,22 @@ export class UnitsRenderer {
       const mat = mesh.instanceMatrix.array as Float32Array;
       const col = (mesh.instanceColor as InstancedBufferAttribute).array as Float32Array;
       const half = this.halfHeights[b] as number;
+      const hover = this.hoverHeights[b] as number;
       for (let k = 0; k < count; k++) {
         const i = records[k] as number;
+        const o = SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE;
         const x = interp.x[i] as number;
         const z = interp.z[i] as number;
+        const flags = cur[o + SnapField.Flags] as number;
+        const scaleY = (flags & SnapEntityFlag.Building) !== 0 ? CONSTRUCTION_SCALE_Y : 1;
         const m = k * 16;
-        // Identity rotation/scale + translation (column-major).
+        // Identity X/Z rotation, optional under-construction Y scale + translation (column-major).
         mat[m] = 1;
         mat[m + 1] = 0;
         mat[m + 2] = 0;
         mat[m + 3] = 0;
         mat[m + 4] = 0;
-        mat[m + 5] = 1;
+        mat[m + 5] = scaleY;
         mat[m + 6] = 0;
         mat[m + 7] = 0;
         mat[m + 8] = 0;
@@ -125,10 +249,10 @@ export class UnitsRenderer {
         mat[m + 10] = 1;
         mat[m + 11] = 0;
         mat[m + 12] = x;
-        mat[m + 13] = ground(x, z) + half;
+        mat[m + 13] = ground(x, z) + half * scaleY + hover;
         mat[m + 14] = z;
         mat[m + 15] = 1;
-        const owner = cur[SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE + SnapField.Owner] as number;
+        const owner = cur[o + SnapField.Owner] as number;
         const t = ((owner % teams) + teams) % teams;
         col[k * 3] = team[t * 3] as number;
         col[k * 3 + 1] = team[t * 3 + 1] as number;
@@ -157,4 +281,264 @@ function markPrefix(attr: InstancedBufferAttribute, floats: number): void {
   attr.clearUpdateRanges();
   attr.addUpdateRange(0, floats);
   attr.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------- procedural silhouettes
+
+function box(w: number, h: number, d: number, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0): BufferGeometry {
+  const g = new BoxGeometry(w, h, d);
+  if (rx !== 0) g.rotateX(rx);
+  if (ry !== 0) g.rotateY(ry);
+  if (rz !== 0) g.rotateZ(rz);
+  if (x !== 0 || y !== 0 || z !== 0) g.translate(x, y, z);
+  return g;
+}
+
+function cyl(
+  rt: number,
+  rb: number,
+  h: number,
+  segs: number,
+  x = 0,
+  y = 0,
+  z = 0,
+  rx = 0,
+  ry = 0,
+  rz = 0,
+): BufferGeometry {
+  const g = new CylinderGeometry(rt, rb, h, segs);
+  if (rx !== 0) g.rotateX(rx);
+  if (ry !== 0) g.rotateY(ry);
+  if (rz !== 0) g.rotateZ(rz);
+  if (x !== 0 || y !== 0 || z !== 0) g.translate(x, y, z);
+  return g;
+}
+
+/**
+ * Merges positioned primitive geometries into one indexed `BufferGeometry` with position +
+ * normal attributes, normalizing Y so the silhouette spans exact height `targetHeight` centered
+ * at y = 0 (bottom at `-targetHeight / 2`, top at `+targetHeight / 2`).
+ */
+function mergeGeometries(parts: readonly BufferGeometry[], targetHeight: number): BufferGeometry {
+  let totalVerts = 0;
+  let totalIndices = 0;
+  for (const part of parts) {
+    if (!part.getAttribute("normal")) part.computeVertexNormals();
+    const pos = part.getAttribute("position");
+    totalVerts += pos.count;
+    totalIndices += part.index ? part.index.count : pos.count;
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const indices = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
+
+  let vOffset = 0;
+  let iOffset = 0;
+  for (const part of parts) {
+    const pos = part.getAttribute("position");
+    const norm = part.getAttribute("normal");
+    const count = pos.count;
+    for (let i = 0; i < count; i++) {
+      const dst = (vOffset + i) * 3;
+      positions[dst] = pos.getX(i);
+      positions[dst + 1] = pos.getY(i);
+      positions[dst + 2] = pos.getZ(i);
+      normals[dst] = norm.getX(i);
+      normals[dst + 1] = norm.getY(i);
+      normals[dst + 2] = norm.getZ(i);
+    }
+    const idx = part.index;
+    if (idx) {
+      for (let i = 0; i < idx.count; i++) indices[iOffset + i] = vOffset + idx.getX(i);
+      iOffset += idx.count;
+    } else {
+      for (let i = 0; i < count; i++) indices[iOffset + i] = vOffset + i;
+      iOffset += count;
+    }
+    vOffset += count;
+    part.dispose();
+  }
+
+  // Normalize vertical bounds cleanly to [-targetHeight/2, +targetHeight/2].
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (let i = 1; i < positions.length; i += 3) {
+    const y = positions[i] as number;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const spanY = maxY - minY;
+  const scaleY = spanY > 1e-4 ? targetHeight / spanY : 1;
+  const centerY = (minY + maxY) * 0.5;
+  for (let i = 1; i < positions.length; i += 3) {
+    positions[i] = ((positions[i] as number) - centerY) * scaleY;
+  }
+
+  const out = new BufferGeometry();
+  out.setAttribute("position", new BufferAttribute(positions, 3));
+  out.setAttribute("normal", new BufferAttribute(normals, 3));
+  out.setIndex(new BufferAttribute(indices, 1));
+  out.computeBoundingSphere();
+  out.computeBoundingBox();
+  return out;
+}
+
+function buildArchetypeGeometry(archetype: ArchetypeId, height: number): BufferGeometry {
+  switch (archetype) {
+    case Archetype.Hub:
+      // Broad chamfered command citadel base + upper deck + central tower + 4 buttresses + mast.
+      return mergeGeometries(
+        [
+          cyl(3.2, 3.65, 0.9, 8, 0, 0.45, 0),
+          box(4.1, 0.85, 4.1, 0, 1.32, 0),
+          cyl(1.15, 1.55, 1.45, 6, 0, 2.45, 0),
+          cyl(0.65, 0.95, 0.35, 6, 0, 3.25, 0),
+          cyl(0.14, 0.2, 0.85, 6, 0, 3.8, 0),
+          box(1.05, 1.65, 1.05, 1.95, 0.82, 1.95),
+          box(1.05, 1.65, 1.05, -1.95, 0.82, 1.95),
+          box(1.05, 1.65, 1.05, 1.95, 0.82, -1.95),
+          box(1.05, 1.65, 1.05, -1.95, 0.82, -1.95),
+        ],
+        height,
+      );
+    case Archetype.Building:
+      // Foundation slab + main industrial hall + stepped roof housing + gantry + exhaust stack.
+      return mergeGeometries(
+        [
+          box(3.5, 0.55, 3.5, 0, 0.275, 0),
+          box(2.9, 1.4, 2.5, 0, 1.25, -0.1),
+          box(2.1, 0.58, 1.65, -0.15, 2.24, -0.15),
+          box(1.5, 0.92, 0.85, 0, 0.72, 1.25),
+          cyl(0.28, 0.36, 1.05, 8, 0.95, 2.28, -0.75),
+        ],
+        height,
+      );
+    case Archetype.Turret:
+      // Octagonal base bunker + pedestal + turret block + twin barrels + sensor dome.
+      return mergeGeometries(
+        [
+          cyl(1.05, 1.32, 0.75, 8, 0, 0.375, 0),
+          cyl(0.68, 0.82, 0.9, 8, 0, 1.15, 0),
+          box(1.22, 0.72, 1.35, 0, 1.88, -0.05),
+          cyl(0.12, 0.14, 1.5, 6, 0.28, 1.9, 1.05, Math.PI / 2, 0, 0),
+          cyl(0.12, 0.14, 1.5, 6, -0.28, 1.9, 1.05, Math.PI / 2, 0, 0),
+          cyl(0.32, 0.42, 0.36, 6, 0, 2.42, -0.15),
+        ],
+        height,
+      );
+    case Archetype.Dozer:
+      // Unmistakable wide angled front plow blade + tracked hull + raised cab + rear terraform coil.
+      return mergeGeometries(
+        [
+          box(0.55, 0.6, 2.15, 0.82, 0.3, -0.12),
+          box(0.55, 0.6, 2.15, -0.82, 0.3, -0.12),
+          box(1.3, 0.56, 1.9, 0, 0.48, -0.12),
+          box(1.05, 0.58, 0.95, 0, 1.0, 0.18),
+          box(2.55, 0.88, 0.32, 0, 0.48, 1.24, -0.25, 0, 0),
+          box(0.22, 0.22, 0.78, 0.72, 0.38, 0.9),
+          box(0.22, 0.22, 0.78, -0.72, 0.38, 0.9),
+          cyl(0.34, 0.44, 0.82, 8, 0, 0.9, -0.78),
+          cyl(0.46, 0.46, 0.16, 8, 0, 1.22, -0.78),
+        ],
+        height,
+      );
+    case Archetype.Infantry:
+      // Tight 3-trooper squad cluster with helmets and forward rifle silhouettes.
+      return mergeGeometries(
+        [
+          // Front center trooper
+          box(0.32, 0.5, 0.24, 0, 0.25, 0.34),
+          box(0.4, 0.5, 0.28, 0, 0.75, 0.34),
+          cyl(0.16, 0.19, 0.32, 6, 0, 1.18, 0.34),
+          box(0.1, 0.1, 0.58, 0.22, 0.78, 0.62),
+          // Rear left trooper
+          box(0.3, 0.48, 0.24, -0.38, 0.24, -0.26),
+          box(0.38, 0.48, 0.26, -0.38, 0.7, -0.26),
+          cyl(0.15, 0.18, 0.28, 6, -0.38, 1.1, -0.26),
+          box(0.09, 0.09, 0.52, -0.18, 0.72, 0.02),
+          // Rear right trooper
+          box(0.3, 0.48, 0.24, 0.38, 0.24, -0.26),
+          box(0.38, 0.48, 0.26, 0.38, 0.7, -0.26),
+          cyl(0.15, 0.18, 0.28, 6, 0.38, 1.1, -0.26),
+          box(0.09, 0.09, 0.52, 0.58, 0.72, 0.02),
+        ],
+        height,
+      );
+    case Archetype.Tank:
+      // Wide treads + sloped hull + offset turret + hatch + long main cannon barrel.
+      return mergeGeometries(
+        [
+          box(0.54, 0.56, 2.75, 0.85, 0.28, 0),
+          box(0.54, 0.56, 2.75, -0.85, 0.28, 0),
+          box(1.5, 0.62, 2.45, 0, 0.48, -0.05),
+          box(1.22, 0.54, 1.38, 0, 1.04, -0.2),
+          cyl(0.26, 0.32, 0.2, 6, -0.22, 1.38, -0.28),
+          cyl(0.12, 0.16, 1.9, 6, 0, 1.06, 1.2, Math.PI / 2, 0, 0),
+        ],
+        height,
+      );
+    case Archetype.Air:
+      // Sleek hovering gunship: fuselage + canopy + swept stub wings + twin thrusters + chin gun.
+      return mergeGeometries(
+        [
+          box(0.92, 0.6, 2.45, 0, 0.5, 0.1),
+          box(0.66, 0.38, 0.98, 0, 0.84, 0.45),
+          box(3.25, 0.2, 0.95, 0, 0.48, -0.1),
+          cyl(0.26, 0.32, 1.15, 8, 1.35, 0.42, -0.2, Math.PI / 2, 0, 0),
+          cyl(0.26, 0.32, 1.15, 8, -1.35, 0.42, -0.2, Math.PI / 2, 0, 0),
+          box(0.2, 0.64, 0.68, 0, 0.82, -1.0),
+          cyl(0.08, 0.1, 0.72, 6, 0, 0.22, 1.32, Math.PI / 2, 0, 0),
+        ],
+        height,
+      );
+    case Archetype.Walker:
+      // Bipedal anti-air walker: splayed feet + angled legs + hip + elevated pod + twin flak guns.
+      return mergeGeometries(
+        [
+          box(0.45, 0.22, 0.76, 0.62, 0.11, 0),
+          box(0.45, 0.22, 0.76, -0.62, 0.11, 0),
+          box(0.28, 1.02, 0.32, 0.56, 0.62, 0, 0, 0, 0.14),
+          box(0.28, 1.02, 0.32, -0.56, 0.62, 0, 0, 0, -0.14),
+          box(1.15, 0.35, 0.85, 0, 1.18, 0),
+          box(1.36, 0.66, 1.18, 0, 1.66, 0),
+          cyl(0.1, 0.13, 1.35, 6, 0.36, 2.08, 0.42, 0.85, 0, 0),
+          cyl(0.1, 0.13, 1.35, 6, -0.36, 2.08, 0.42, 0.85, 0, 0),
+        ],
+        height,
+      );
+    case Archetype.Artillery:
+      // Wide crawler base + rear spade + siege cradle + long elevated mortar barrel.
+      return mergeGeometries(
+        [
+          box(0.58, 0.56, 2.85, 0.94, 0.28, 0),
+          box(0.58, 0.56, 2.85, -0.94, 0.28, 0),
+          box(1.5, 0.54, 2.55, 0, 0.46, 0),
+          box(2.0, 0.45, 0.34, 0, 0.25, -1.42),
+          box(1.25, 0.65, 1.15, 0, 0.94, -0.48),
+          cyl(0.22, 0.3, 2.1, 8, 0, 1.46, 0.38, 0.95, 0, 0),
+        ],
+        height,
+      );
+    case Archetype.Titan:
+      // Colossal super-unit mech: dual legs + wide waist + armored chest + shoulder bastions + cannons.
+      return mergeGeometries(
+        [
+          box(1.15, 0.5, 1.7, 1.05, 0.25, 0.15),
+          box(1.15, 0.5, 1.7, -1.05, 0.25, 0.15),
+          box(0.92, 1.7, 1.0, 1.02, 1.25, -0.05),
+          box(0.92, 1.7, 1.0, -1.02, 1.25, -0.05),
+          box(2.4, 0.72, 1.6, 0, 2.25, 0),
+          box(2.8, 1.65, 1.95, 0, 3.4, 0.1),
+          box(1.0, 1.05, 1.55, 1.85, 3.85, 0.05),
+          box(1.0, 1.05, 1.55, -1.85, 3.85, 0.05),
+          cyl(0.26, 0.32, 2.4, 8, 1.9, 3.0, 0.95, Math.PI / 2, 0, 0),
+          cyl(0.26, 0.32, 2.4, 8, -1.9, 3.0, 0.95, Math.PI / 2, 0, 0),
+          box(1.15, 0.78, 1.05, 0, 4.55, 0.25),
+          cyl(0.28, 0.34, 0.9, 6, 0.65, 4.65, -0.65),
+          cyl(0.28, 0.34, 0.9, 6, -0.65, 4.65, -0.65),
+        ],
+        height,
+      );
+  }
 }

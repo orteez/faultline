@@ -12,6 +12,9 @@ type Hello struct {
 	MatchID         string `json:"matchId"`
 	Token           string `json:"token"`
 	ClientBuild     string `json:"clientBuild"`
+	Resume          bool   `json:"resume,omitempty"`
+	PlayerID        uint8  `json:"playerId,omitempty"`
+	Role            string `json:"role,omitempty"`
 }
 
 // Versions extracts the version triple that must agree across a match.
@@ -137,4 +140,44 @@ type Desync struct {
 	Type   string       `json:"type"` // "desync"
 	Tick   uint32       `json:"tick"`
 	Hashes []PlayerHash `json:"hashes"`
+}
+
+// QuickPing broadcasts a tactical ping to all players in the match.
+type QuickPing struct {
+	Type     string  `json:"type"` // "quickPing"
+	PlayerID uint8   `json:"playerId,omitempty"`
+	Kind     string  `json:"kind"` // "attack"|"defend"|"terraform"|"omw"|"danger"
+	X        float64 `json:"x"`
+	Y        float64 `json:"y"`
+	Tick     uint32  `json:"tick,omitempty"`
+}
+
+// SnapshotRequest asks one connected human client to upload a full state snapshot.
+type SnapshotRequest struct {
+	Type string `json:"type"` // "snapshotRequest"
+	Tick uint32 `json:"tick"`
+}
+
+// SnapshotUpload delivers a client-serialized full state snapshot to the relay.
+type SnapshotUpload struct {
+	Type       string `json:"type"` // "snapshotUpload"
+	Tick       uint32 `json:"tick"`
+	Hash       uint32 `json:"hash"`
+	DataBase64 string `json:"dataBase64"`
+}
+
+// ResumeSnapshot sends the relay's latest verified snapshot to a reconnecting client.
+type ResumeSnapshot struct {
+	Type        string `json:"type"` // "resumeSnapshot"
+	Tick        uint32 `json:"tick"`
+	Hash        uint32 `json:"hash"`
+	DataBase64  string `json:"dataBase64"`
+	CurrentTurn uint32 `json:"currentTurn"`
+}
+
+// CaughtUp notifies the relay that a reconnecting client finished fast-forwarding.
+type CaughtUp struct {
+	Type string `json:"type"` // "caughtUp"
+	Tick uint32 `json:"tick"`
+	Hash uint32 `json:"hash"`
 }

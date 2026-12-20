@@ -33,6 +33,8 @@ export class PlayerTable {
   /** Per player × power slot (0..3): tick the power is ready again. */
   readonly cooldownUntil = new Int32Array(MAX_PLAYERS * 4);
   readonly eliminated = new Uint8Array(MAX_PLAYERS);
+  /** 0 = human-controlled, 1 = built-in takeover AI (ADR-0010 §4). */
+  readonly aiControlled = new Uint8Array(MAX_PLAYERS);
 
   hashColumns(): ArrayBufferView[] {
     return [
@@ -54,6 +56,7 @@ export class PlayerTable {
       this.lpCp,
       this.cooldownUntil,
       this.eliminated,
+      this.aiControlled,
     ];
   }
 }

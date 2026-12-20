@@ -3,7 +3,135 @@
  * The sim never blocks the main thread: all calls are fire-and-forget messages.
  */
 import type { Command } from "@faultline/protocol";
-import type { SimConfig, SimEvent } from "./sim.ts";
+import type { MatchEndReason, SimConfig, SimEvent } from "./sim.ts";
+
+export interface AiPlayerSpec {
+  slot: number;
+  bot: string;
+  intervalTicks?: number;
+}
+
+export interface MatchStatePlayer {
+  slot: number;
+  team: number;
+  faction: number;
+  leader: string;
+  supply: number;
+  power: number;
+  popUsed: number;
+  popCap: number;
+  tier: number;
+  upgradeLeft: number;
+  lp: number;
+  ce: number;
+  cooldownUntil: number[];
+  eliminated: boolean;
+  aiControlled: boolean;
+}
+
+export interface MatchStateDisaster {
+  disasterId: string;
+  name: string;
+  phase: "warning" | "active";
+  cx: number;
+  cy: number;
+  x: number;
+  y: number;
+  radiusM: number;
+  remainingTicks: number;
+  totalTicks: number;
+}
+
+export interface MatchStateSocket {
+  slot: number;
+  entityId: number;
+  buildingId: string | null;
+  buildLeft: number;
+  prodQueue: string[];
+  prodProgress: number;
+}
+
+export interface MatchStateHub {
+  id: number;
+  owner: number;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  buildLeft: number;
+  sockets: MatchStateSocket[];
+}
+
+export interface MatchStateControlPoint {
+  index: number;
+  x: number;
+  y: number;
+  radius: number;
+  ownerTeam: number;
+  capTeam: number;
+  progressPct: number;
+}
+
+export interface MatchStatePendingPower {
+  powerId: string;
+  leaderId: string;
+  player: number;
+  team: number;
+  cx: number;
+  cy: number;
+  x: number;
+  y: number;
+  radiusM: number;
+  remainingTicks: number;
+  totalTicks: number;
+}
+
+export interface MatchStatePad {
+  index: number;
+  x: number;
+  y: number;
+  hubId: number;
+}
+
+export interface MatchStatePayload {
+  tick: number;
+  holdSince: number[];
+  outcome: { winnerTeam: number; reason: MatchEndReason; tick: number } | null;
+  players: MatchStatePlayer[];
+  hubs: MatchStateHub[];
+  controlPoints: MatchStateControlPoint[];
+  pendingPowers: MatchStatePendingPower[];
+  pads: MatchStatePad[];
+  activeDisaster: MatchStateDisaster | null;
+}
+
+export interface RecordedTurn {
+  tick: number;
+  commands: Command[];
+}
+
+export interface RecordedCheckpoint {
+  tick: number;
+  hash: number;
+}
+
+export interface ReplayDataPayload {
+  seed: number;
+  ticks: number;
+  simVersion: number;
+  protocolVersion: number;
+  contentVersion: number;
+  config: {
+    width: number;
+    height: number;
+    players: number;
+    startingSupply: number;
+    chargeTerraform: boolean;
+    disasters?: "off" | "light" | "chaos";
+  };
+  commands: RecordedTurn[];
+  checkpoints: RecordedCheckpoint[];
+}
 
 export type WorkerMode =
   /**
@@ -35,6 +163,14 @@ export type ToWorker =
       /** Present when the page is crossOriginIsolated: SAB snapshot path. */
       sab?: SharedArrayBuffer;
       host?: HostOptions;
+      /** Optional local-mode AI players driven inside the worker via `registerBotFactory`. */
+      aiPlayers?: AiPlayerSpec[];
+      /** Optional benchmark scene setup applied strictly in the worker host (no SIM_VERSION bump). */
+      benchScene?: "units300";
+      /** Optional biome metadata echoed back for client theming. */
+      biome?: string;
+      /** Optional authoritative turns for local replay playback (disables AI and local command submit). */
+      replayTurns?: RecordedTurn[];
     }
   /**
    * Local player input. Local mode: submitted to the loopback relay for
@@ -51,7 +187,15 @@ export type ToWorker =
   /** Transfer path: return a snapshot buffer to the worker's pool. */
   | { type: "release"; buffer: ArrayBuffer }
   /** Pause / resume. Local mode pauses the loopback clock too (no catch-up burst on resume). */
-  | { type: "setRunning"; running: boolean };
+  | { type: "setRunning"; running: boolean }
+  /** Request an export of the recorded turns and checkpoint hashes for the current match. */
+  | { type: "exportReplay" }
+  /** Local playback speed multiplier (clamped to 1..4). */
+  | { type: "setSpeed"; multiplier: number }
+  /** Serialize the live simulation into a full `FLS1` binary snapshot (ADR-0014 §2). */
+  | { type: "captureState" }
+  /** Restore a full `FLS1` snapshot and synchronously fast-forward through any missed turns. */
+  | { type: "restoreState"; snapshot: ArrayBuffer; fastForwardTurns?: RecordedTurn[] };
 
 export interface TerrainPayload {
   /** Chunk ids included, ascending. */
@@ -88,6 +232,7 @@ export type FromWorker =
   | ({ type: "terrain"; tick: number } & TerrainPayload)
   | { type: "events"; tick: number; events: SimEvent[] }
   | { type: "hash"; tick: number; hash: number }
+  | ({ type: "matchState" } & MatchStatePayload)
   /**
    * Liveness from the worker clock (not throttled like main-thread timers). Emitted every
    * `heartbeatMs` while the page is hidden (`away: true`), and once with `away: false` when
@@ -96,4 +241,10 @@ export type FromWorker =
   | { type: "heartbeat"; tick: number; away: boolean; behind: number }
   /** A local submit the loopback relay refused (mirror of the relay's errors). */
   | { type: "rejected"; reason: string; commands: number }
+  /** Exported replay payload emitted in response to `exportReplay`. */
+  | ({ type: "replayData" } & ReplayDataPayload)
+  /** Full `FLS1` state snapshot emitted automatically every 600 ticks or on `captureState`. */
+  | { type: "stateSnapshot"; tick: number; hash: number; snapshot: ArrayBuffer; automatic: boolean }
+  /** Emitted after `restoreState` completes deserialization and fast-forward. */
+  | { type: "restored"; tick: number; hash: number; fastForwardTicks: number }
   | { type: "error"; message: string };

@@ -136,9 +136,13 @@ export function decodeMap(bytes: Uint8Array): FaultlineMap {
   const width = r.u16();
   const height = r.u16();
   const headerLen = r.u32();
-  let header: { meta?: unknown; objects?: unknown };
+  let header: Record<string, unknown>;
   try {
-    header = JSON.parse(utf8Decode(r.bytes(headerLen))) as typeof header;
+    const parsed: unknown = JSON.parse(utf8Decode(r.bytes(headerLen)));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("header must be an object");
+    }
+    header = parsed as Record<string, unknown>;
   } catch (e) {
     throw new MapFormatError(`fmap: bad header JSON (${(e as Error).message})`);
   }
@@ -214,8 +218,13 @@ export function mapToJSON(m: FaultlineMap): string {
 export function mapFromJSON(s: string): FaultlineMap {
   let doc: Record<string, unknown>;
   try {
-    doc = JSON.parse(s) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(s);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new MapFormatError("map json: expected object");
+    }
+    doc = parsed as Record<string, unknown>;
   } catch (e) {
+    if (e instanceof MapFormatError) throw e;
     throw new MapFormatError(`map json: ${(e as Error).message}`);
   }
   const width = doc.width;

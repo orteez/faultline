@@ -1,4 +1,4 @@
-# Faultline wire format (PROTOCOL_VERSION = 1)
+# Faultline wire format (PROTOCOL_VERSION = 2)
 
 This file is the single source of truth for the network wire format. The TypeScript
 implementation lives in `packages/protocol/src/` and the Go mirror in
@@ -23,16 +23,20 @@ Client → server, first frame after the socket opens:
 ```json
 {
   "type": "hello",
-  "protocolVersion": 1,
-  "simVersion": 1,
+  "protocolVersion": 2,
+  "simVersion": 5,
   "contentVersion": 305419896,
   "matchId": "abc123",
   "token": "opaque-or-empty",
-  "clientBuild": "0.1.0-alpha.0"
+  "clientBuild": "0.1.0-alpha.0",
+  "resume": false,
+  "playerId": 0,
+  "role": "player"
 }
 ```
 
 - `protocolVersion`, `simVersion`: integers. `contentVersion`: u32 integer (FNV-1a of canonical content JSON).
+- Optional fields: `resume` (boolean, reconnect to an active match), `playerId` (slot being resumed), `role` (`"player"` | `"spectator"`).
 - The relay rejects the connection if `protocolVersion` differs from its own. `simVersion`
   and `contentVersion` must match **every other player in the match** (the relay compares,
   it does not need to know the values itself).
@@ -60,8 +64,10 @@ Server → client on failure (socket is then closed with code 4000 + reason inde
 
 Reasons: `protocol_mismatch`, `sim_mismatch`, `content_mismatch`, `match_full`, `bad_token`, `match_not_found`.
 
-Other JSON messages (`start`, `playerLeft`, `desync`, `chat`, ...) are defined by the relay
-and are not part of the deterministic stream.
+Other JSON messages (`start`, `inputDelay`, `desync`, `quickPing`, `snapshotRequest`, `snapshotUpload`, `resumeSnapshot`, `caughtUp`, `chat`, ...) are defined by the relay
+and are not part of the deterministic stream. The legacy JSON `takeover` message from v0.1 is
+superseded by the in-TURN `playerControl` command (`kind = 8`) so replays and reconnect
+fast-forward reproduce AI takeovers bit-identically.
 
 ## 3. Binary messages
 
@@ -112,15 +118,16 @@ The relay never needs to understand bodies: it reads the header, validates
 Entity ids are `u16` (sim entity index). Cell coordinates are `u16` (grid x / y).
 World positions are `i32` Q16.16 metres.
 
-| kind | Name      | Body layout                                                      | Body bytes |
-| ---: | --------- | ---------------------------------------------------------------- | ---------: |
-|    1 | move      | `u8 flags` `u8 n` `u16 unit[n]` `i32 x` `i32 y`                  |    10 + 2n |
-|    2 | attack    | `u8 flags` `u8 n` `u16 unit[n]` `u16 target`                     |     4 + 2n |
-|    3 | build     | `u16 hub` `u8 socket` `u8 buildingType`                          |          4 |
-|    4 | train     | `u16 building` `u8 unitType` `u8 count`                          |          4 |
-|    5 | terraform | `u16 unit` `u16 cx` `u16 cy` `u8 radius` `i8 delta`              |          8 |
-|    6 | castPower | `u8 slot` `u8 reserved(0)` `u16 cx` `u16 cy` `u16 cx2` `u16 cy2` |         10 |
-|    7 | stop      | `u8 n` `u16 unit[n]`                                             |     1 + 2n |
+| kind | Name          | Body layout                                                      | Body bytes |
+| ---: | ------------- | ---------------------------------------------------------------- | ---------: |
+|    1 | move          | `u8 flags` `u8 n` `u16 unit[n]` `i32 x` `i32 y`                  |    10 + 2n |
+|    2 | attack        | `u8 flags` `u8 n` `u16 unit[n]` `u16 target`                     |     4 + 2n |
+|    3 | build         | `u16 hub` `u8 socket` `u8 buildingType`                          |          4 |
+|    4 | train         | `u16 building` `u8 unitType` `u8 count`                          |          4 |
+|    5 | terraform     | `u16 unit` `u16 cx` `u16 cy` `u8 radius` `i8 delta`              |          8 |
+|    6 | castPower     | `u8 slot` `u8 reserved(0)` `u16 cx` `u16 cy` `u16 cx2` `u16 cy2` |         10 |
+|    7 | stop          | `u8 n` `u16 unit[n]`                                             |     1 + 2n |
+|    8 | playerControl | `u8 slot` `u8 mode`                                              |          2 |
 
 Field notes:
 
@@ -131,11 +138,14 @@ Field notes:
   is a signed level change (typically +1/-1).
 - `castPower.slot` 0..2 = active powers, 3 = ultimate. For point-target powers
   `cx2 = cx` and `cy2 = cy`; line powers use both endpoints.
+- `playerControl`: relay-authored system command (`player = 0xFF` in header). `slot` is
+  the player slot `0..7`; `mode` is `0` (`human`) or `1` (`ai`). Clients must never
+  submit `kind = 8` (the relay rejects it).
 - `buildingType` / `unitType` are indices into the content tables ordered as in
   `@faultline/content` (stable while `contentVersion` matches).
 
 Typical sizes (header included): terraform 12 B, move with 4 units 22 B,
-build/train 8 B, castPower 14 B, stop with 2 units 9 B.
+build/train 8 B, castPower 14 B, stop with 2 units 9 B, playerControl 6 B.
 
 ### Worked example
 

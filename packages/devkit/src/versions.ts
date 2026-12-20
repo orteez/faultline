@@ -70,7 +70,7 @@ export function currentTriple() {
 export function isSimSource(f: string): boolean {
   if (/^packages\/fixed\/src\/.+\.ts$/.test(f)) return true;
   if (/^packages\/sim\/src\/.+\.ts$/.test(f))
-    return !/^packages\/sim\/src\/(worker|worker-protocol|loopback|snapshot)\.ts$/.test(f);
+    return !/^packages\/sim\/src\/(worker|worker-protocol|loopback|snapshot|dump)\.ts$/.test(f);
   return false;
 }
 

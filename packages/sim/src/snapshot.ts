@@ -7,17 +7,35 @@
  *   [0] tick   [1] entityCount   [2] stateHash (0 if not computed)   [3] reserved
  *   [4..11] supply per player (Q16.16)
  *   then entityCount records of SNAPSHOT_STRIDE words:
- *     id | type | owner | posX | posY | hp
+ *     id | type | owner | posX | posY | hp | maxHp | def | flags | targetId
  */
 import { MAX_ENTITIES, MAX_PLAYERS } from "./constants.ts";
+import { NO_ENTITY } from "./entities.ts";
 import type { Sim } from "./sim.ts";
 
 export const SNAPSHOT_HEADER = 4 + MAX_PLAYERS;
-export const SNAPSHOT_STRIDE = 6;
+export const SNAPSHOT_STRIDE = 10;
 export const SNAPSHOT_INTS = SNAPSHOT_HEADER + SNAPSHOT_STRIDE * MAX_ENTITIES;
 export const SNAPSHOT_BYTES = SNAPSHOT_INTS * 4;
 
-export const SnapField = { Id: 0, Type: 1, Owner: 2, X: 3, Y: 4, Hp: 5 } as const;
+export const SnapField = {
+  Id: 0,
+  Type: 1,
+  Owner: 2,
+  X: 3,
+  Y: 4,
+  Hp: 5,
+  MaxHp: 6,
+  Def: 7,
+  Flags: 8,
+  TargetId: 9,
+} as const;
+
+export const SnapEntityFlag = {
+  Building: 1,
+  Engaged: 2,
+  Terraforming: 4,
+} as const;
 
 /** Writes the snapshot into `out`; returns words used. */
 export function writeSnapshot(sim: Sim, out: Int32Array, hash = 0): number {
@@ -36,6 +54,13 @@ export function writeSnapshot(sim: Sim, out: Int32Array, hash = 0): number {
     out[o + 3] = e.posX[id];
     out[o + 4] = e.posY[id];
     out[o + 5] = e.hp[id];
+    out[o + 6] = e.maxHp[id];
+    out[o + 7] = e.def[id];
+    out[o + 8] =
+      (e.buildLeft[id] > 0 ? SnapEntityFlag.Building : 0) |
+      (e.engaged[id] ? SnapEntityFlag.Engaged : 0) |
+      (e.jobProgress[id] > 0 ? SnapEntityFlag.Terraforming : 0);
+    out[o + 9] = e.engaged[id] ? e.target[id] : NO_ENTITY;
     o += SNAPSHOT_STRIDE;
     n++;
   }

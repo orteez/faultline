@@ -1,6 +1,6 @@
 # ADR-0021: Diagnose desyncs with a replay divergence finder and component-level state diffs
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-17
 - **Deciders:** WS-SIM, WS-OPS, WS-NET
 - **Related:** [ADR-0003](0003-deterministic-lockstep-simulation.md), [ADR-0005](0005-ecs-data-layout.md),

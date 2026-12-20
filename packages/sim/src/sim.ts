@@ -3,14 +3,16 @@
  *
  * System order (fixed; part of the sim contract):
  *   1. commands    — apply this tick's commands in the order given (relay order)
- *   2. powers      — pending (telegraphed / delayed) power effects due this tick, terrain reverts
- *   3. structures  — expiry, construction, extractor income + depletion, production queues
- *   4. economy     — base income per surviving player, ascending player order
- *   5. combat      — spatial hash rebuild, target acquisition, firing, deaths
- *   6. movement    — pathing update (graph patch, queued re-routes, field builds within quota), then
+ *   2. takeoverAi  — hold-and-defend AI for slots with players.aiControlled === 1
+ *   3. disasters   — dynamic disaster warning/active/end lifecycle
+ *   4. powers      — pending (telegraphed / delayed) power & disaster effects due this tick, terrain reverts
+ *   5. structures  — expiry, construction, extractor income + depletion, production queues
+ *   6. economy     — base income per surviving player, ascending player order
+ *   7. combat      — spatial hash rebuild, target acquisition, firing, deaths
+ *   8. movement    — pathing update (graph patch, queued re-routes, field builds within quota), then
  *                    flow-field steering + obstacle sliding, Dozer jobs, ascending id order
- *   7. objectives  — CE / LP, tier upgrades, control points, elimination, win / tick cap
- *   8. tick++
+ *   9. objectives  — CE / LP, tier upgrades, control points, elimination, win / tick cap
+ *  10. tick++
  *
  * Content is injected (`SimConfig.content`, default @faultline/content CONTENT) and compiled
  * into typed tables once; nothing reads globals, so arena runs can patch balance per match.
@@ -19,11 +21,13 @@ import { Rng } from "@faultline/fixed";
 import { type Command, CommandKind, NO_UNIT } from "@faultline/protocol";
 import {
   CELL_POS_SHIFT,
+  type DisasterMode,
   FLAG_ATTACK_MOVE,
   MAX_ENTITIES,
   MAX_HEIGHT,
   MAX_PENDING_EFFECTS,
   MAX_PLAYERS,
+  NEUTRAL_PLAYER,
   PROD_QUEUE_MAX,
   SIM_VERSION,
   SLOTS_PER_HUB,
@@ -31,6 +35,7 @@ import {
   SOCKETS_PER_HUB,
   SUPPLY_CAP,
 } from "./constants.ts";
+import { DisasterState, disasterModeFromName, disastersSystem, hashDisasterState, initDisasters } from "./disasters.ts";
 import { EntityType, NO_ENTITY, Order } from "./entities.ts";
 import { CompiledContent, DEFAULT_CONTENT, type GameContent, UnitFlag } from "./game-content.ts";
 import { fnv1aInt, fnv1aView } from "./hash.ts";
@@ -50,6 +55,7 @@ import {
   powersSystem,
   structuresSystem,
 } from "./systems.ts";
+import { takeoverAiSystem } from "./takeover-ai.ts";
 import { applyTerraform, type TerraformReason } from "./terraform.ts";
 import { World } from "./world.ts";
 
@@ -85,6 +91,10 @@ export interface SimConfig {
    * Default true for compatibility; headless matches set false so edits need a Dozer.
    */
   allowUnitlessTerraform?: boolean;
+  /** Dynamic disaster mode ("off" default keeps existing replays/goldens unchanged). */
+  disasters?: "off" | "light" | "chaos";
+  /** Biome name used to filter dynamic disasters (e.g. "canyon", "marsh", "ridge", "city"). */
+  biome?: string;
 }
 
 export interface ResolvedSimConfig {
@@ -97,6 +107,8 @@ export interface ResolvedSimConfig {
   readonly mode: string;
   readonly maxTicks: number;
   readonly allowUnitlessTerraform: boolean;
+  readonly disasters: DisasterMode;
+  readonly biome: string;
 }
 
 export type SimEvent =
@@ -112,7 +124,19 @@ export type SimEvent =
       cost: number;
     }
   | { type: "power"; player: number; power: string; cx: number; cy: number }
-  | { type: "matchEnd"; winnerTeam: number; reason: MatchEndReason };
+  | { type: "matchEnd"; winnerTeam: number; reason: MatchEndReason }
+  | { type: "playerControl"; slot: number; mode: "human" | "ai" }
+  | {
+      type: "disaster";
+      phase: "warning" | "active" | "ended";
+      disasterId: string;
+      name: string;
+      cx: number;
+      cy: number;
+      radiusM: number;
+      warningTicks: number;
+      durationTicks: number;
+    };
 
 export type MatchEndReason = "elimination" | "control" | "timeout";
 
@@ -198,6 +222,7 @@ export class Sim {
   readonly cellStamp: Uint32Array;
   stamp = 0;
 
+  readonly disasters: DisasterState;
   outcome: MatchOutcome | null = null;
 
   constructor(config: SimConfig) {
@@ -207,6 +232,8 @@ export class Sim {
       typeof config.players === "object" ? config.players : Array.from({ length: config.players ?? 2 }, () => ({}));
     const n = setups.length;
     const map = config.map;
+    const disastersMode = disasterModeFromName(config.disasters);
+    const biome = config.biome ?? "";
     this.config = {
       seed: config.seed >>> 0,
       width: map ? map.width : (config.width ?? 128),
@@ -217,7 +244,10 @@ export class Sim {
       mode: config.mode ?? (n === 4 ? "2v2" : n === 6 ? "3v3" : "1v1"),
       maxTicks: config.maxTicks ?? 0,
       allowUnitlessTerraform: config.allowUnitlessTerraform ?? true,
+      disasters: disastersMode,
+      biome,
     };
+    this.disasters = new DisasterState(disastersMode, biome);
     this.modeCap = content.popCaps[this.config.mode] ?? 80;
     this.rng = new Rng(this.config.seed);
     this.rngs = { map: this.rng.fork(1), disasters: this.rng.fork(2), combat: this.rng.fork(3) };
@@ -293,6 +323,8 @@ export class Sim {
       completeStructure(this, hub);
       this.spawnSquad(p, hub);
     }
+
+    initDisasters(this);
   }
 
   // ------------------------------------------------------------------ public API
@@ -319,6 +351,8 @@ export class Sim {
       return;
     }
     for (let i = 0; i < cmds.length; i++) this.applyCommand(cmds[i]);
+    takeoverAiSystem(this);
+    disastersSystem(this);
     powersSystem(this);
     structuresSystem(this);
     economySystem(this);
@@ -399,9 +433,28 @@ export class Sim {
     }
     h = this.pathing.hashInto(h, e.highWater);
     h = fnv1aInt(this.outcome ? this.outcome.winnerTeam + 1 : 0, h);
+    h = hashDisasterState(this.disasters, h);
     for (const r of [this.rng, this.rngs.map, this.rngs.disasters, this.rngs.combat])
       for (const s of r.getState()) h = fnv1aInt(s, h);
     return h >>> 0;
+  }
+
+  /** Snapshots the internal states of all 4 deterministic PRNG streams (for full-state snapshots). */
+  getRngStates(): [
+    readonly [number, number, number, number],
+    readonly [number, number, number, number],
+    readonly [number, number, number, number],
+    readonly [number, number, number, number],
+  ] {
+    return [this.rng.getState(), this.rngs.map.getState(), this.rngs.disasters.getState(), this.rngs.combat.getState()];
+  }
+
+  /** Restores the internal states of all 4 deterministic PRNG streams (for full-state snapshots). */
+  restoreRngStates(states: readonly (readonly [number, number, number, number])[]): void {
+    this.rng.setState(states[0]);
+    this.rngs.map.setState(states[1]);
+    this.rngs.disasters.setState(states[2]);
+    this.rngs.combat.setState(states[3]);
   }
 
   // ------------------------------------------------------------------ spawning
@@ -431,12 +484,14 @@ export class Sim {
     const id = e.create(type, p, x, y, c.bHp[b]);
     if (id === NO_ENTITY) return id;
     e.def[id] = b;
-    e.team[id] = this.players.team[p];
+    e.team[id] = p < this.config.players ? this.players.team[p] : NEUTRAL_PLAYER;
     e.buildLeft[id] = buildTicks;
-    this.players.structures[p]++;
-    if (type === EntityType.Hub) {
-      this.players.hubs[p]++;
-      this.sockets.fill(NO_ENTITY, id * SLOTS_PER_HUB, (id + 1) * SLOTS_PER_HUB);
+    if (p < this.config.players) {
+      this.players.structures[p]++;
+      if (type === EntityType.Hub) {
+        this.players.hubs[p]++;
+        this.sockets.fill(NO_ENTITY, id * SLOTS_PER_HUB, (id + 1) * SLOTS_PER_HUB);
+      }
     }
     return id;
   }
@@ -497,7 +552,14 @@ export class Sim {
     return e.isAlive(id) && e.owner[id] === player && e.isUnit(id);
   }
 
-  private applyCommand(cmd: Command): void {
+  applyCommand(cmd: Command): void {
+    if (cmd.kind === CommandKind.PlayerControl) {
+      if (cmd.slot < this.config.players && cmd.mode <= 1) {
+        this.players.aiControlled[cmd.slot] = cmd.mode;
+        this.events.push({ type: "playerControl", slot: cmd.slot, mode: cmd.mode === 1 ? "ai" : "human" });
+      }
+      return;
+    }
     if (cmd.player >= this.config.players || cmd.player >= MAX_PLAYERS) return;
     const p = cmd.player;
     const e = this.world.entities;

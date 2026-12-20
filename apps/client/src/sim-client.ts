@@ -9,12 +9,16 @@
  */
 import type { Command } from "@faultline/protocol";
 import {
+  type AiPlayerSpec,
   CHUNK,
   CHUNK_CELLS,
   claimShared,
   type FromWorker,
   type HostOptions,
   initShared,
+  type MatchStatePayload,
+  type RecordedTurn,
+  type ReplayDataPayload,
   SHARED_SNAPSHOT_BYTES,
   type SimConfig,
   type SimEvent,
@@ -49,6 +53,14 @@ export interface SimClientOptions {
   worker?: Worker;
   /** Force the transferable double-buffer path even when crossOriginIsolated (used by tests). */
   forceTransfer?: boolean;
+  /** Optional local-mode AI players driven deterministically inside the worker. */
+  aiPlayers?: AiPlayerSpec[];
+  /** Optional benchmark scene setup (worker host only; zero SIM_VERSION change). */
+  benchScene?: "units300";
+  /** Optional biome metadata passed through to the worker init message. */
+  biome?: string;
+  /** Optional recorded replay turns for deterministic in-browser playback (ADR-0014). */
+  replayTurns?: RecordedTurn[];
 }
 
 export class SimClient {
@@ -78,18 +90,26 @@ export class SimClient {
   lastBridgeMs = 0;
   maxBridgeMs = 0;
   bridgeSamples = 0;
+  /** Latest structured match state (resources, sockets, control points, powers, outcome). */
+  matchState: MatchStatePayload | null = null;
 
   onTerrain: (chunks: number[]) => void = () => {};
   onEvents: (events: SimEvent[]) => void = () => {};
   onReady: (info: WorldInfo) => void = () => {};
   onHash: (tick: number, hash: number) => void = () => {};
+  onMatchState: (state: MatchStatePayload) => void = () => {};
   /** Worker heartbeat: every `heartbeatMs` while hidden (`away`), once more on return. */
   onHeartbeat: (beat: { tick: number; away: boolean; behind: number }) => void = () => {};
+  /** Emitted when a full `FLS1` snapshot is captured (automatic every 600 ticks or requested). */
+  onStateSnapshot: (snap: { tick: number; hash: number; snapshot: Uint8Array; automatic: boolean }) => void = () => {};
 
   private readonly sab: SharedArrayBuffer | undefined;
   private prevBuf: ArrayBuffer | null = null;
   private curBuf: ArrayBuffer | null = null;
   private readonly onVisibilityChange: (() => void) | null = null;
+  private readonly replayResolvers: ((data: ReplayDataPayload) => void)[] = [];
+  private readonly snapshotResolvers: ((snap: { tick: number; hash: number; snapshot: Uint8Array }) => void)[] = [];
+  private readonly restoreResolvers: ((res: { tick: number; hash: number; fastForwardTicks: number }) => void)[] = [];
 
   constructor(config: SimConfig, localPlayer: number, opts: SimClientOptions = {}) {
     this.worker =
@@ -107,6 +127,10 @@ export class SimClient {
       inputDelayTicks: this.inputDelayTicks,
       sab: this.sab,
       host: opts.host,
+      aiPlayers: opts.aiPlayers,
+      benchScene: opts.benchScene,
+      biome: opts.biome,
+      replayTurns: opts.replayTurns,
     });
     if (typeof document !== "undefined") {
       const sync = () => this.post({ type: "visibility", hidden: document.visibilityState === "hidden" });
@@ -138,6 +162,39 @@ export class SimClient {
   /** Explicit pause (menu). Hiding the tab does NOT pause: the sim keeps running (FL-035). */
   setRunning(running: boolean): void {
     this.post({ type: "setRunning", running });
+  }
+
+  /** Scales local-mode loopback clock speed (1, 2, or 4) for replay playback. */
+  setSpeed(multiplier: number): void {
+    this.post({ type: "setSpeed", multiplier });
+  }
+
+  /** Requests a snapshot of recorded turns and checkpoints from the sim worker. */
+  exportReplay(): Promise<ReplayDataPayload> {
+    return new Promise<ReplayDataPayload>((resolve) => {
+      this.replayResolvers.push(resolve);
+      this.post({ type: "exportReplay" });
+    });
+  }
+
+  /** Requests a full `FLS1` state snapshot from the sim worker. */
+  captureState(): Promise<{ tick: number; hash: number; snapshot: Uint8Array }> {
+    return new Promise((resolve) => {
+      this.snapshotResolvers.push(resolve);
+      this.post({ type: "captureState" });
+    });
+  }
+
+  /** Restores a full `FLS1` snapshot in the worker and fast-forwards through missed turns. */
+  restoreState(
+    snapshot: Uint8Array,
+    fastForwardTurns?: RecordedTurn[],
+  ): Promise<{ tick: number; hash: number; fastForwardTicks: number }> {
+    const copy = snapshot.buffer.slice(snapshot.byteOffset, snapshot.byteOffset + snapshot.byteLength) as ArrayBuffer;
+    return new Promise((resolve) => {
+      this.restoreResolvers.push(resolve);
+      this.post({ type: "restoreState", snapshot: copy, fastForwardTurns }, [copy]);
+    });
   }
 
   /**
@@ -259,6 +316,32 @@ export class SimClient {
         this.hashes.set(msg.tick, msg.hash);
         this.onHash(msg.tick, msg.hash);
         return;
+      case "matchState": {
+        const { type: _type, ...state } = msg;
+        this.matchState = state;
+        this.onMatchState(state);
+        return;
+      }
+      case "replayData": {
+        const { type: _type, ...payload } = msg;
+        for (const resolve of this.replayResolvers.splice(0)) resolve(payload);
+        return;
+      }
+      case "stateSnapshot": {
+        const bytes = new Uint8Array(msg.snapshot);
+        this.onStateSnapshot({ tick: msg.tick, hash: msg.hash, snapshot: bytes, automatic: msg.automatic });
+        if (!msg.automatic) {
+          const resolve = this.snapshotResolvers.shift();
+          resolve?.({ tick: msg.tick, hash: msg.hash, snapshot: bytes });
+        }
+        return;
+      }
+      case "restored": {
+        for (const resolve of this.restoreResolvers.splice(0)) {
+          resolve({ tick: msg.tick, hash: msg.hash, fastForwardTicks: msg.fastForwardTicks });
+        }
+        return;
+      }
       case "heartbeat":
         this.onHeartbeat({ tick: msg.tick, away: msg.away, behind: msg.behind });
         return;

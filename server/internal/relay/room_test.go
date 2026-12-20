@@ -249,9 +249,11 @@ func TestDesyncDetectedOnWindowExpiry(t *testing.T) {
 func TestSilenceAITakeover(t *testing.T) {
 	r, clk := newStartedRoom(t, 2, Config{SilenceTimeout: 10 * time.Second})
 	var takeover *TakeoverEvent
+	var takeoverTurn protocol.Turn
 	var takeoverIdx, turnIdx int
 	for i := 0; i < 400 && takeover == nil; i++ {
 		r.Touch(0) // player 0 keeps talking; player 1 is silent
+		mustSubmit(t, r, 0, r.NextTurn(), cmd(protocol.KindStop, 1, 0, 0))
 		evs := step(r, clk)
 		for j, e := range evs {
 			switch v := e.(type) {
@@ -259,6 +261,7 @@ func TestSilenceAITakeover(t *testing.T) {
 				takeover, takeoverIdx = &v, j
 			case TurnEvent:
 				turnIdx = j
+				takeoverTurn = v.Turn
 			}
 		}
 	}
@@ -274,6 +277,19 @@ func TestSilenceAITakeover(t *testing.T) {
 	}
 	if takeover.Tick != r.NextTurn()-1 {
 		t.Fatalf("takeover tick %d, turn %d", takeover.Tick, r.NextTurn()-1)
+	}
+	if len(takeoverTurn.Commands) < 2 {
+		t.Fatalf("expected system PlayerControl prepended before player cmd, got %+v", takeoverTurn.Commands)
+	}
+	sysCmd := takeoverTurn.Commands[0]
+	if sysCmd.Kind != protocol.KindPlayerControl || sysCmd.Player != protocol.SystemPlayer {
+		t.Fatalf("first cmd = %+v, want KindPlayerControl from SystemPlayer", sysCmd)
+	}
+	if !bytes.Equal(sysCmd.Body, []byte{1, protocol.ControlAI}) {
+		t.Fatalf("body = %v, want [1 %d]", sysCmd.Body, protocol.ControlAI)
+	}
+	if takeoverTurn.Commands[1].Kind != protocol.KindStop || takeoverTurn.Commands[1].Player != 0 {
+		t.Fatalf("second cmd = %+v, want player 0 Stop", takeoverTurn.Commands[1])
 	}
 	if _, err := r.Submit(1, protocol.Submit{TargetTick: r.NextTurn(), Commands: []protocol.Command{cmd(7, 1, 1, 0)}}); !errors.Is(err, ErrAIControlled) {
 		t.Fatalf("AI-controlled player submit: %v", err)
@@ -380,4 +396,202 @@ func TestSubmitBeforeStart(t *testing.T) {
 	if _, err := r.Submit(5, protocol.Submit{}); !errors.Is(err, ErrUnknownPlayer) {
 		t.Fatalf("got %v", err)
 	}
+}
+
+func TestForbiddenPlayerControlSubmit(t *testing.T) {
+	r, _ := newStartedRoom(t, 2, Config{CommandBurst: 1})
+	pc := protocol.Command{Kind: protocol.KindPlayerControl, Player: 0, Body: []byte{0, protocol.ControlAI}}
+	if _, err := r.Submit(0, protocol.Submit{TargetTick: 0, Commands: []protocol.Command{pc}}); !errors.Is(err, ErrForbiddenCommand) {
+		t.Fatalf("got %v, want ErrForbiddenCommand", err)
+	}
+	// Rejection must not consume rate-limit tokens.
+	mustSubmit(t, r, 0, 0, cmd(protocol.KindStop, 1, 0, 0))
+}
+
+func TestSnapshotRequestRoundRobin(t *testing.T) {
+	rDefault := NewRoom("d", Config{}, NewFakeClock(t0))
+	if rDefault.Config().SnapshotInterval != 1200 {
+		t.Fatalf("default SnapshotInterval = %d, want 1200", rDefault.Config().SnapshotInterval)
+	}
+	if rDefault.Config().MaxHistoryTurns != 24000 {
+		t.Fatalf("default MaxHistoryTurns = %d, want 24000", rDefault.Config().MaxHistoryTurns)
+	}
+
+	r, clk := newStartedRoom(t, 3, Config{SnapshotInterval: 5})
+	var reqs []SnapshotRequestEvent
+	for i := 0; i < 16; i++ {
+		for p := PlayerID(0); p < 3; p++ {
+			r.Touch(p)
+		}
+		for _, e := range step(r, clk) {
+			if sr, ok := e.(SnapshotRequestEvent); ok {
+				reqs = append(reqs, sr)
+			}
+		}
+	}
+	want := []SnapshotRequestEvent{
+		{Player: 0, Tick: 5},
+		{Player: 1, Tick: 10},
+		{Player: 2, Tick: 15},
+	}
+	if len(reqs) != len(want) {
+		t.Fatalf("reqs = %+v, want %+v", reqs, want)
+	}
+	for i := range want {
+		if reqs[i] != want[i] {
+			t.Fatalf("req %d = %+v, want %+v", i, reqs[i], want[i])
+		}
+	}
+
+	// Disconnected players are skipped.
+	r.Disconnect(0)
+	var skipped SnapshotRequestEvent
+	for i := 0; i < 5; i++ {
+		for p := PlayerID(0); p < 3; p++ {
+			r.Touch(p)
+		}
+		for _, e := range step(r, clk) {
+			if sr, ok := e.(SnapshotRequestEvent); ok {
+				skipped = sr
+			}
+		}
+	}
+	if skipped.Player != 1 || skipped.Tick != 20 {
+		t.Fatalf("skipped = %+v, want {Player:1 Tick:20}", skipped)
+	}
+}
+
+func TestStoreSnapshotAndRejoin(t *testing.T) {
+	r, clk := newStartedRoom(t, 2, Config{HashInterval: 5, MaxHistoryTurns: 10})
+	if v := r.Versions(); v != hello().Versions() {
+		t.Fatalf("versions = %+v, want %+v", v, hello().Versions())
+	}
+
+	for i := 0; i < 8; i++ {
+		if i == 2 || i == 6 {
+			mustSubmit(t, r, 0, uint32(i), cmd(protocol.KindStop, 1, byte(i), 0))
+		}
+		r.Touch(0)
+		r.Touch(1)
+		step(r, clk)
+	}
+
+	// Validation errors.
+	if err := r.StoreSnapshot(9, 5, 1, []byte("x")); !errors.Is(err, ErrUnknownPlayer) {
+		t.Fatalf("unknown player: %v", err)
+	}
+	if err := r.StoreSnapshot(0, r.NextTurn(), 1, []byte("x")); !errors.Is(err, ErrSnapshotInvalid) {
+		t.Fatalf("future tick: %v", err)
+	}
+	if err := r.StoreSnapshot(0, 5, 1, make([]byte, maxSnapshotBytes+1)); !errors.Is(err, ErrSnapshotInvalid) {
+		t.Fatalf("oversized snapshot: %v", err)
+	}
+
+	// Conflict with pending checkpoint hash.
+	if _, err := r.ReportHash(0, protocol.Hash{Tick: 5, StateHash: 0xCAFE}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.StoreSnapshot(0, 5, 0xBAD0, []byte("snap")); !errors.Is(err, ErrSnapshotConflict) {
+		t.Fatalf("pending hash conflict: %v", err)
+	}
+	// Agree at tick 5 so it moves to judged checkpoints.
+	if _, err := r.ReportHash(1, protocol.Hash{Tick: 5, StateHash: 0xCAFE}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.StoreSnapshot(0, 5, 0xBAD0, []byte("snap")); !errors.Is(err, ErrSnapshotConflict) {
+		t.Fatalf("judged hash conflict: %v", err)
+	}
+
+	// Rejoin before any snapshot starts from tick 0.
+	rejoinHello := hello()
+	rejoinHello.Resume = true
+	rejoinHello.PlayerID = 1
+	w, snap, buffered, err := r.Rejoin(rejoinHello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.StartTick != 0 || snap != nil || len(buffered) != 8 {
+		t.Fatalf("no-snap rejoin: w=%+v snap=%v len=%d", w, snap, len(buffered))
+	}
+
+	// Store valid snapshot and confirm caller/rejoin copies are isolated.
+	payload := []byte("state-at-5")
+	if err := r.StoreSnapshot(0, 5, 0xCAFE, payload); err != nil {
+		t.Fatal(err)
+	}
+	payload[0] = 'X'
+
+	r.Disconnect(1)
+	w, snap, buffered, err = r.Rejoin(rejoinHello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.StartTick != 5 || snap == nil || snap.Tick != 5 || snap.Hash != 0xCAFE || string(snap.Data) != "state-at-5" {
+		t.Fatalf("snap rejoin: w=%+v snap=%+v", w, snap)
+	}
+	if len(buffered) != 3 || buffered[0].Tick != 5 || buffered[2].Tick != 7 {
+		t.Fatalf("buffered = %+v, want ticks 5..7", buffered)
+	}
+	snap.Data[0] = 'Z'
+	_, snap2, _, err := r.Rejoin(rejoinHello)
+	if err != nil || string(snap2.Data) != "state-at-5" {
+		t.Fatalf("snapshot aliased: %+v %v", snap2, err)
+	}
+
+	// TurnLog returns only non-empty turns.
+	log := r.TurnLog()
+	if len(log) != 2 || log[0].Tick != 2 || log[1].Tick != 6 {
+		t.Fatalf("turnLog = %+v, want ticks [2 6]", log)
+	}
+
+	// Advance past MaxHistoryTurns (10) so tick 2 is evicted.
+	for i := 0; i < 6; i++ {
+		r.Touch(0)
+		r.Touch(1)
+		step(r, clk)
+	}
+	log = r.TurnLog()
+	if len(log) != 1 || log[0].Tick != 6 {
+		t.Fatalf("turnLog after wrap = %+v, want [6]", log)
+	}
+	rejoinBad := rejoinHello
+	rejoinBad.PlayerID = 9
+	if _, _, _, err := r.Rejoin(rejoinBad); !errors.Is(err, ErrUnknownPlayer) {
+		t.Fatalf("unknown rejoin player: %v", err)
+	}
+	rejoinBad = rejoinHello
+	rejoinBad.SimVersion = 99
+	if _, _, _, err := r.Rejoin(rejoinBad); !errors.Is(err, protocol.RejectSimMismatch) {
+		t.Fatalf("version mismatch rejoin: %v", err)
+	}
+}
+
+func TestMarkCaughtUpEmitsControlHuman(t *testing.T) {
+	r, clk := newStartedRoom(t, 2, Config{SilenceTimeout: 100 * time.Millisecond})
+	for i := 0; i < 4; i++ {
+		r.Touch(0)
+		step(r, clk)
+	}
+	// Player 1 is now AI-controlled.
+	if err := r.StoreSnapshot(1, 0, 0, []byte("nope")); !errors.Is(err, ErrAIControlled) {
+		t.Fatalf("AI StoreSnapshot: %v", err)
+	}
+	if err := r.MarkCaughtUp(1, r.NextTurn(), 0x1234); err != nil {
+		t.Fatal(err)
+	}
+	// Player 0 also submits on the same tick; ControlHuman must precede it.
+	mustSubmit(t, r, 0, r.NextTurn(), cmd(protocol.KindStop, 1, 0, 0))
+	ts := turns(step(r, clk))
+	if len(ts) != 1 || len(ts[0].Commands) != 2 {
+		t.Fatalf("turn = %+v", ts)
+	}
+	sysCmd := ts[0].Commands[0]
+	if sysCmd.Kind != protocol.KindPlayerControl || sysCmd.Player != protocol.SystemPlayer {
+		t.Fatalf("first cmd = %+v, want KindPlayerControl from SystemPlayer", sysCmd)
+	}
+	if !bytes.Equal(sysCmd.Body, []byte{1, protocol.ControlHuman}) {
+		t.Fatalf("body = %v, want [1 %d]", sysCmd.Body, protocol.ControlHuman)
+	}
+	// Player 1 can submit again.
+	mustSubmit(t, r, 1, r.NextTurn(), cmd(protocol.KindStop, 1, 0, 0))
 }

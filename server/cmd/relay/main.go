@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/orteez/faultline/server/internal/auth"
 	"github.com/orteez/faultline/server/internal/env"
 	"github.com/orteez/faultline/server/internal/protocol"
 	"github.com/orteez/faultline/server/internal/relay"
@@ -64,13 +65,29 @@ func run() error {
 	cfg.HashInterval = uint32(hi)
 
 	origins := strings.Split(env.String("RELAY_ORIGINS", "*"), ",")
-	ws := wsserver.New(wsserver.Options{Room: cfg, OriginPatterns: origins, Logger: log})
+	wsOpts := wsserver.Options{Room: cfg, OriginPatterns: origins, Logger: log}
+	if secret := env.String("RELAY_TOKEN_SECRET", ""); secret != "" {
+		signer := auth.NewSigner([]byte(secret))
+		wsOpts.TokenVerifier = func(token, matchID string) (int, bool) {
+			claims, verr := signer.VerifyMatchTicket(token, matchID)
+			if verr != nil {
+				return -1, false
+			}
+			return claims.Slot, true
+		}
+		log.Info("relay token verification enabled")
+	}
+	ws := wsserver.New(wsOpts)
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /ws", ws)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"ok":true,"protocolVersion":%d,"matches":%d}`, protocol.ProtocolVersion, ws.MatchCount())
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"ok":true,"ready":true,"protocolVersion":%d,"matches":%d}`, protocol.ProtocolVersion, ws.MatchCount())
 	})
 
 	addr := env.String("RELAY_ADDR", ":8080")

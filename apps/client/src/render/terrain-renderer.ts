@@ -10,7 +10,23 @@
  *   so the fade costs no remeshing.
  */
 
-import { attribute, color, mix, normalWorld, positionWorld, texture, vec2 } from "three/tsl";
+import { hexToRgb, TOON_RAMPS, toLinear } from "@faultline/art-tokens";
+import {
+  abs,
+  attribute,
+  clamp,
+  color,
+  float,
+  fract,
+  mix,
+  normalWorld,
+  positionWorld,
+  sin,
+  smoothstep,
+  texture,
+  vec2,
+  vec3,
+} from "three/tsl";
 import {
   BufferAttribute,
   BufferGeometry,
@@ -26,6 +42,7 @@ import {
   buildChunkGeometry,
   CELL_SIZE,
   defaultTerrainPalette,
+  LEVEL_HEIGHT,
   type TerrainPalette,
   type TerrainView,
 } from "../terrain-mesh.ts";
@@ -98,8 +115,36 @@ export class TerrainRenderer {
     const uv = cellPos.div(vec2(view.width * CELL_SIZE, view.height * CELL_SIZE));
     const freshAmount = texture(this.freshTex, uv).r.mul(FRESH_TINT_STRENGTH);
     const dug = this.palette.dugEarth;
+    const baseColor = mix(attribute("color", "vec3"), color(dug[0], dug[1], dug[2]), freshAmount);
+
+    // Cliff-strata banding & shoulder contrast (style target: cliff-strata-canyon.png).
+    // Vertical walls (abs(normalWorld.y) < 0.5) carry subtle geological bands along world Y;
+    // flat tops (normalWorld.y > 0.85) pick up a crisp warm shoulder rim from TOON_RAMPS.vanguard.
+    const up = normalWorld.y;
+    const cliffMask = float(1.0).sub(smoothstep(0.35, 0.5, abs(up)));
+    const topMask = smoothstep(0.85, 0.96, up);
+
+    const strataCoord = positionWorld.y.div(LEVEL_HEIGHT);
+    const strataPhase = fract(strataCoord);
+    const primaryBand = sin(strataCoord.mul(Math.PI * 2.0)).mul(0.55);
+    const subBand = sin(strataCoord.mul(Math.PI * 6.0).add(0.8)).mul(0.25);
+    const topLip = smoothstep(0.84, 0.97, strataPhase).mul(0.35);
+    const baseCrease = float(1.0)
+      .sub(smoothstep(0.0, 0.14, strataPhase))
+      .mul(0.25);
+    const strataWave = clamp(primaryBand.add(subBand).add(topLip).sub(baseCrease), -1.0, 1.0);
+
+    // ~±8.5% brightness modulation with slightly cooler, richer contrast on steep cliff faces.
+    const strataFactor = float(1.0).add(strataWave.mul(0.085).mul(cliffMask));
+    const cliffTint = mix(vec3(1.0, 1.0, 1.0), vec3(0.96, 0.97, 1.02), cliffMask);
+
+    const rimLinear = toLinear(hexToRgb(TOON_RAMPS.vanguard.rim.color));
+    const topRimColor = color(rimLinear[0], rimLinear[1], rimLinear[2]);
+    const topWarmBoost = mix(vec3(1.0, 1.0, 1.0), vec3(1.03, 1.015, 0.985), topMask);
+
+    const shadedBase = baseColor.mul(strataFactor).mul(cliffTint).mul(topWarmBoost);
     this.material = new MeshToonNodeMaterial();
-    this.material.colorNode = mix(attribute("color", "vec3"), color(dug[0], dug[1], dug[2]), freshAmount);
+    this.material.colorNode = mix(shadedBase, topRimColor, topMask.mul(0.045).mul(float(1.0).sub(freshAmount)));
 
     for (let ch = 0; ch < opts.chunksX * opts.chunksY; ch++) this.buildChunk(ch);
   }

@@ -1,6 +1,6 @@
 # ADR-0025: Relay load and network-soak testing with simulated headless clients
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-17
 - **Deciders:** WS-NET, WS-OPS
 - **Related:** [ADR-0010](0010-netcode-transport-relay.md), [ADR-0011](0011-go-backend-services.md),

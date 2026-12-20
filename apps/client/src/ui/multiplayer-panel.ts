@@ -1,0 +1,794 @@
+/**
+ * Multiplayer lobby modal and in-match network status HUD strip.
+ * Matches the dark-slate / amber visual language of `settings-panel.ts`.
+ * Pure view-model formatting is exported separately so unit tests stay DOM-free.
+ */
+import { UI } from "@faultline/art-tokens";
+import type { QuickPingKind } from "@faultline/protocol";
+import type { RelayConnectionState } from "../net/relay-client.ts";
+
+export interface NetworkStatusInput {
+  inMultiplayer: boolean;
+  connectionState: RelayConnectionState;
+  rttMs?: number | null;
+  inputDelayTicks?: number;
+  stalled?: boolean;
+  aiTakeoverPlayers?: readonly number[];
+  desyncTick?: number | null;
+}
+
+export interface NetworkStatusView {
+  visible: boolean;
+  dotColor: "ok" | "warn" | "danger" | "idle";
+  dotLabel: string;
+  rttText: string;
+  delayText: string;
+  bannerKind: "none" | "stall" | "reconnecting" | "desync" | "rejected" | "offline";
+  bannerText: string;
+  showDownloadReport: boolean;
+  takeoverBadges: string[];
+}
+
+export interface LobbyState {
+  joinCode?: string | null;
+  shareUrl?: string | null;
+  canLaunch?: boolean;
+  queuing?: boolean;
+  queueText?: string;
+  message?: string;
+  messageIsError?: boolean;
+}
+
+export interface QuickPingToastInput {
+  playerId?: number;
+  kind: QuickPingKind;
+  x?: number;
+  y?: number;
+}
+
+export interface MultiplayerPanelOptions {
+  defaultRelayUrl?: string;
+  onCreateMatch?: () => void;
+  onJoinMatch?: (code: string) => void;
+  onQuickPlay?: () => void;
+  onCancelQuickPlay?: () => void;
+  onLaunchMatch?: () => void;
+  onConnectDirect?: (relayUrl: string, matchId: string) => void;
+  onDownloadDesyncReport?: () => void;
+  onQuickPing?: (kind: QuickPingKind) => void;
+  onUiClick?: () => void;
+}
+
+const HIGH_RTT_WARN_MS = 180;
+const DEFAULT_RELAY_URL = "ws://localhost:8080/ws";
+const DEFAULT_DIRECT_MATCH_ID = "local-1";
+const DEFAULT_TOAST_MS = 3500;
+
+const QUICK_PING_BUTTONS: readonly { kind: QuickPingKind; label: string }[] = [
+  { kind: "attack", label: "Attack" },
+  { kind: "defend", label: "Defend" },
+  { kind: "terraform", label: "Terraform" },
+  { kind: "omw", label: "OMW" },
+];
+
+const QUICK_PING_LABELS: Readonly<Record<QuickPingKind, string>> = {
+  attack: "Attack",
+  defend: "Defend",
+  terraform: "Terraform",
+  omw: "On my way",
+  danger: "Danger",
+};
+
+function dotHex(color: NetworkStatusView["dotColor"]): string {
+  switch (color) {
+    case "ok":
+      return UI.ok;
+    case "warn":
+      return UI.accent;
+    case "danger":
+      return UI.danger;
+    case "idle":
+      return UI.textDim;
+  }
+}
+
+export function formatNetworkStatus(status: NetworkStatusInput): NetworkStatusView {
+  if (!status.inMultiplayer) {
+    return {
+      visible: false,
+      dotColor: "idle",
+      dotLabel: "Offline",
+      rttText: "—",
+      delayText: "—",
+      bannerKind: "none",
+      bannerText: "",
+      showDownloadReport: false,
+      takeoverBadges: [],
+    };
+  }
+
+  const rttText =
+    typeof status.rttMs === "number" && Number.isFinite(status.rttMs)
+      ? `${Math.max(0, Math.round(status.rttMs))} ms`
+      : "—";
+  const delayText =
+    typeof status.inputDelayTicks === "number" && Number.isFinite(status.inputDelayTicks)
+      ? `${Math.max(0, Math.round(status.inputDelayTicks))}t`
+      : "—";
+
+  const uniquePlayers = Array.from(new Set(status.aiTakeoverPlayers ?? [])).sort((a, b) => a - b);
+  const takeoverBadges = uniquePlayers.map((id) => `AI commanding Player ${id + 1}`);
+
+  if (status.desyncTick !== null && status.desyncTick !== undefined) {
+    return {
+      visible: true,
+      dotColor: "danger",
+      dotLabel: "Desync",
+      rttText,
+      delayText,
+      bannerKind: "desync",
+      bannerText: `Desync detected at tick ${status.desyncTick}`,
+      showDownloadReport: true,
+      takeoverBadges,
+    };
+  }
+
+  if (status.connectionState === "rejected") {
+    return {
+      visible: true,
+      dotColor: "danger",
+      dotLabel: "Rejected",
+      rttText,
+      delayText,
+      bannerKind: "rejected",
+      bannerText: "Connection rejected",
+      showDownloadReport: false,
+      takeoverBadges,
+    };
+  }
+
+  if (status.connectionState === "reconnecting") {
+    return {
+      visible: true,
+      dotColor: "warn",
+      dotLabel: "Reconnecting",
+      rttText,
+      delayText,
+      bannerKind: "reconnecting",
+      bannerText: "Reconnecting…",
+      showDownloadReport: false,
+      takeoverBadges,
+    };
+  }
+
+  if (status.connectionState === "closed") {
+    return {
+      visible: true,
+      dotColor: "danger",
+      dotLabel: "Disconnected",
+      rttText,
+      delayText,
+      bannerKind: "offline",
+      bannerText: "Disconnected",
+      showDownloadReport: false,
+      takeoverBadges,
+    };
+  }
+
+  if (status.stalled) {
+    return {
+      visible: true,
+      dotColor: "warn",
+      dotLabel: "Stalled",
+      rttText,
+      delayText,
+      bannerKind: "stall",
+      bannerText: "Waiting for server…",
+      showDownloadReport: false,
+      takeoverBadges,
+    };
+  }
+
+  if (status.connectionState === "connecting") {
+    return {
+      visible: true,
+      dotColor: "warn",
+      dotLabel: "Connecting",
+      rttText,
+      delayText,
+      bannerKind: "none",
+      bannerText: "",
+      showDownloadReport: false,
+      takeoverBadges,
+    };
+  }
+
+  if (status.connectionState === "connected") {
+    const highLatency =
+      typeof status.rttMs === "number" && Number.isFinite(status.rttMs) && status.rttMs >= HIGH_RTT_WARN_MS;
+    return {
+      visible: true,
+      dotColor: highLatency ? "warn" : "ok",
+      dotLabel: "Connected",
+      rttText,
+      delayText,
+      bannerKind: "none",
+      bannerText: "",
+      showDownloadReport: false,
+      takeoverBadges,
+    };
+  }
+
+  return {
+    visible: true,
+    dotColor: "idle",
+    dotLabel: "Idle",
+    rttText,
+    delayText,
+    bannerKind: "none",
+    bannerText: "",
+    showDownloadReport: false,
+    takeoverBadges,
+  };
+}
+
+function formatQuickPingText(ping: QuickPingToastInput | string): string {
+  if (typeof ping === "string") return ping;
+  const sender = ping.playerId !== undefined ? `P${ping.playerId + 1}: ` : "";
+  const label = QUICK_PING_LABELS[ping.kind] ?? ping.kind;
+  const coords =
+    typeof ping.x === "number" && typeof ping.y === "number" ? ` (${Math.round(ping.x)}, ${Math.round(ping.y)})` : "";
+  return `${sender}${label}${coords}`;
+}
+
+export class MultiplayerPanel {
+  private readonly opts: MultiplayerPanelOptions;
+  private readonly modal: HTMLElement | null = null;
+  private readonly createdBox: HTMLElement | null = null;
+  private readonly codeReadout: HTMLElement | null = null;
+  private readonly shareUrlReadout: HTMLElement | null = null;
+  private readonly launchBtn: HTMLButtonElement | null = null;
+  private readonly quickPlayBtn: HTMLButtonElement | null = null;
+  private readonly cancelQueueBtn: HTMLButtonElement | null = null;
+  private readonly queueStatusText: HTMLElement | null = null;
+  private readonly lobbyMessageEl: HTMLElement | null = null;
+  private readonly joinCodeInput: HTMLInputElement | null = null;
+
+  private readonly hudStrip: HTMLElement | null = null;
+  private readonly dotEl: HTMLElement | null = null;
+  private readonly rttEl: HTMLElement | null = null;
+  private readonly delayEl: HTMLElement | null = null;
+  private readonly bannerEl: HTMLElement | null = null;
+  private readonly bannerTextEl: HTMLElement | null = null;
+  private readonly downloadReportBtn: HTMLButtonElement | null = null;
+  private readonly takeoverWrap: HTMLElement | null = null;
+  private readonly toastEl: HTMLElement | null = null;
+
+  private _isOpen = false;
+  private _lastStatus: NetworkStatusView = formatNetworkStatus({ inMultiplayer: false, connectionState: "idle" });
+  private _lobbyState: LobbyState = {};
+  private toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(opts: MultiplayerPanelOptions = {}) {
+    this.opts = opts;
+    if (typeof document === "undefined") {
+      return;
+    }
+
+    // Lobby modal
+    const backdrop = document.createElement("div");
+    backdrop.id = "multiplayer-modal";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    backdrop.setAttribute("aria-label", "Multiplayer Lobby");
+    Object.assign(backdrop.style, {
+      position: "fixed",
+      inset: "0",
+      zIndex: "46",
+      display: "none",
+      alignItems: "center",
+      justifyContent: "center",
+      padding: "20px",
+      background: "rgb(8 11 18 / 74%)",
+      backdropFilter: "blur(5px)",
+      font: "13px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif",
+      color: UI.text,
+    });
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) this.hide();
+    });
+
+    const card = document.createElement("div");
+    Object.assign(card.style, {
+      width: "min(560px, 100%)",
+      maxHeight: "min(86vh, 720px)",
+      overflowY: "auto",
+      padding: "20px 22px",
+      borderRadius: "12px",
+      background: UI.bg,
+      border: `1px solid ${UI.panelBorder}`,
+      boxShadow: "0 24px 64px rgb(0 0 0 / 55%)",
+      display: "flex",
+      flexDirection: "column",
+      gap: "16px",
+    });
+
+    const header = document.createElement("div");
+    Object.assign(header.style, {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      borderBottom: `1px solid ${UI.panelBorder}`,
+      paddingBottom: "10px",
+    });
+    const title = document.createElement("h2");
+    title.textContent = "Multiplayer";
+    Object.assign(title.style, {
+      margin: "0",
+      fontSize: "16px",
+      fontWeight: "700",
+      letterSpacing: "0.02em",
+      color: UI.text,
+    });
+    const closeBtn = this.makeButton("Close", () => this.hide());
+    closeBtn.setAttribute("aria-label", "Close multiplayer lobby");
+    header.append(title, closeBtn);
+
+    // Quick Play 1v1
+    const quickSection = this.makeSection("Quick Play 1v1");
+    const quickRow = document.createElement("div");
+    Object.assign(quickRow.style, { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" });
+    const quickPlayBtn = this.makeAccentButton("Quick Play 1v1", () => {
+      this.opts.onUiClick?.();
+      this.opts.onQuickPlay?.();
+    });
+    const cancelQueueBtn = this.makeButton("Cancel", () => {
+      this.opts.onUiClick?.();
+      this.opts.onCancelQuickPlay?.();
+    });
+    cancelQueueBtn.style.display = "none";
+    const queueStatusText = document.createElement("span");
+    Object.assign(queueStatusText.style, { color: UI.textDim, fontSize: "12px" });
+    quickRow.append(quickPlayBtn, cancelQueueBtn, queueStatusText);
+    quickSection.appendChild(quickRow);
+
+    // Create Private Match
+    const createSection = this.makeSection("Private Match");
+    const createBtn = this.makeButton("Create Private Match", () => {
+      this.opts.onUiClick?.();
+      this.opts.onCreateMatch?.();
+    });
+    const createdBox = document.createElement("div");
+    Object.assign(createdBox.style, {
+      display: "none",
+      flexDirection: "column",
+      gap: "8px",
+      padding: "10px",
+      borderRadius: "8px",
+      background: UI.panel,
+      border: `1px solid ${UI.panelBorder}`,
+    });
+    const codeRow = document.createElement("div");
+    Object.assign(codeRow.style, { display: "flex", alignItems: "center", gap: "8px" });
+    const codeLabel = document.createElement("span");
+    codeLabel.textContent = "Code:";
+    codeLabel.style.color = UI.textDim;
+    const codeReadout = document.createElement("code");
+    Object.assign(codeReadout.style, {
+      padding: "3px 8px",
+      borderRadius: "6px",
+      background: UI.bg,
+      border: `1px solid ${UI.panelBorder}`,
+      color: UI.accent,
+      fontWeight: "700",
+      letterSpacing: "0.08em",
+    });
+    const copyCodeBtn = this.makeButton("Copy Code", () => {
+      this.copyText(this._lobbyState.joinCode ?? "");
+      this.opts.onUiClick?.();
+    });
+    codeRow.append(codeLabel, codeReadout, copyCodeBtn);
+
+    const shareRow = document.createElement("div");
+    Object.assign(shareRow.style, { display: "flex", alignItems: "center", gap: "8px" });
+    const shareUrlReadout = document.createElement("span");
+    Object.assign(shareUrlReadout.style, {
+      flex: "1",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap",
+      color: UI.textDim,
+      fontSize: "12px",
+    });
+    const copyUrlBtn = this.makeButton("Copy Link", () => {
+      this.copyText(this._lobbyState.shareUrl ?? "");
+      this.opts.onUiClick?.();
+    });
+    shareRow.append(shareUrlReadout, copyUrlBtn);
+
+    const launchBtn = this.makeAccentButton("Launch", () => {
+      this.opts.onUiClick?.();
+      this.opts.onLaunchMatch?.();
+    });
+    createdBox.append(codeRow, shareRow, launchBtn);
+    createSection.append(createBtn, createdBox);
+
+    // Join by Code
+    const joinSection = this.makeSection("Join by Code");
+    const joinRow = document.createElement("div");
+    Object.assign(joinRow.style, { display: "flex", gap: "8px" });
+    const joinCodeInput = this.makeInput("Enter join code");
+    const joinBtn = this.makeButton("Join", () => {
+      const code = joinCodeInput.value.trim();
+      if (!code) return;
+      this.opts.onUiClick?.();
+      this.opts.onJoinMatch?.(code);
+    });
+    joinRow.append(joinCodeInput, joinBtn);
+    joinSection.appendChild(joinRow);
+
+    // Direct Relay URL (local testing)
+    const directSection = this.makeSection("Direct Relay URL");
+    const directRow = document.createElement("div");
+    Object.assign(directRow.style, { display: "flex", gap: "8px", flexWrap: "wrap" });
+    const relayUrlInput = this.makeInput(opts.defaultRelayUrl ?? DEFAULT_RELAY_URL);
+    relayUrlInput.value = opts.defaultRelayUrl ?? DEFAULT_RELAY_URL;
+    relayUrlInput.style.flex = "2";
+    const directMatchInput = this.makeInput("Match ID");
+    directMatchInput.value = DEFAULT_DIRECT_MATCH_ID;
+    directMatchInput.style.flex = "1";
+    const connectBtn = this.makeButton("Connect", () => {
+      const url = relayUrlInput.value.trim();
+      const matchId = directMatchInput.value.trim() || DEFAULT_DIRECT_MATCH_ID;
+      if (!url) return;
+      this.opts.onUiClick?.();
+      this.opts.onConnectDirect?.(url, matchId);
+    });
+    directRow.append(relayUrlInput, directMatchInput, connectBtn);
+    directSection.appendChild(directRow);
+
+    const lobbyMessageEl = document.createElement("div");
+    Object.assign(lobbyMessageEl.style, {
+      display: "none",
+      fontSize: "12px",
+      padding: "8px 10px",
+      borderRadius: "8px",
+      background: UI.panel,
+      border: `1px solid ${UI.panelBorder}`,
+    });
+
+    card.append(header, quickSection, createSection, joinSection, directSection, lobbyMessageEl);
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+
+    // In-match network HUD strip
+    const hudStrip = document.createElement("div");
+    hudStrip.id = "network-hud-strip";
+    Object.assign(hudStrip.style, {
+      position: "fixed",
+      top: "52px",
+      right: "12px",
+      zIndex: "26",
+      display: "none",
+      flexDirection: "column",
+      alignItems: "flex-end",
+      gap: "6px",
+      font: "12px/1.25 system-ui, -apple-system, 'Segoe UI', sans-serif",
+      color: UI.text,
+      pointerEvents: "none",
+    });
+
+    const statsRow = document.createElement("div");
+    Object.assign(statsRow.style, {
+      display: "flex",
+      alignItems: "center",
+      gap: "8px",
+      padding: "5px 10px",
+      borderRadius: "999px",
+      background: "rgb(15 20 32 / 86%)",
+      border: `1px solid ${UI.panelBorder}`,
+      pointerEvents: "auto",
+    });
+    const dotEl = document.createElement("span");
+    Object.assign(dotEl.style, {
+      width: "8px",
+      height: "8px",
+      borderRadius: "999px",
+      background: UI.textDim,
+    });
+    const rttEl = document.createElement("span");
+    rttEl.style.fontVariantNumeric = "tabular-nums";
+    rttEl.textContent = "—";
+    const sepEl = document.createElement("span");
+    sepEl.textContent = "·";
+    sepEl.style.color = UI.textDim;
+    const delayEl = document.createElement("span");
+    delayEl.style.fontVariantNumeric = "tabular-nums";
+    delayEl.style.color = UI.textDim;
+    delayEl.textContent = "—";
+    statsRow.append(dotEl, rttEl, sepEl, delayEl);
+
+    const pingRow = document.createElement("div");
+    Object.assign(pingRow.style, {
+      display: "flex",
+      gap: "4px",
+      pointerEvents: "auto",
+    });
+    for (const item of QUICK_PING_BUTTONS) {
+      const btn = this.makeButton(item.label, () => {
+        this.opts.onUiClick?.();
+        this.opts.onQuickPing?.(item.kind);
+      });
+      Object.assign(btn.style, {
+        padding: "3px 8px",
+        fontSize: "11px",
+        background: "rgb(26 33 51 / 90%)",
+      });
+      pingRow.appendChild(btn);
+    }
+
+    const bannerEl = document.createElement("div");
+    Object.assign(bannerEl.style, {
+      display: "none",
+      alignItems: "center",
+      gap: "8px",
+      padding: "6px 10px",
+      borderRadius: "8px",
+      background: "rgb(26 33 51 / 94%)",
+      border: `1px solid ${UI.accent}`,
+      pointerEvents: "auto",
+      fontWeight: "600",
+    });
+    const bannerTextEl = document.createElement("span");
+    const downloadReportBtn = this.makeButton("Download Report", () => {
+      this.opts.onUiClick?.();
+      this.opts.onDownloadDesyncReport?.();
+    });
+    downloadReportBtn.style.display = "none";
+    downloadReportBtn.style.borderColor = UI.danger;
+    downloadReportBtn.style.color = UI.danger;
+    bannerEl.append(bannerTextEl, downloadReportBtn);
+
+    const takeoverWrap = document.createElement("div");
+    Object.assign(takeoverWrap.style, {
+      display: "flex",
+      flexDirection: "column",
+      alignItems: "flex-end",
+      gap: "4px",
+    });
+
+    const toastEl = document.createElement("div");
+    toastEl.setAttribute("role", "status");
+    Object.assign(toastEl.style, {
+      display: "none",
+      padding: "5px 10px",
+      borderRadius: "8px",
+      background: "rgb(15 20 32 / 92%)",
+      border: `1px solid ${UI.power}`,
+      color: UI.power,
+      fontWeight: "600",
+    });
+
+    hudStrip.append(statsRow, pingRow, bannerEl, takeoverWrap, toastEl);
+    document.body.appendChild(hudStrip);
+
+    this.modal = backdrop;
+    this.createdBox = createdBox;
+    this.codeReadout = codeReadout;
+    this.shareUrlReadout = shareUrlReadout;
+    this.launchBtn = launchBtn;
+    this.quickPlayBtn = quickPlayBtn;
+    this.cancelQueueBtn = cancelQueueBtn;
+    this.queueStatusText = queueStatusText;
+    this.lobbyMessageEl = lobbyMessageEl;
+    this.joinCodeInput = joinCodeInput;
+    this.hudStrip = hudStrip;
+    this.dotEl = dotEl;
+    this.rttEl = rttEl;
+    this.delayEl = delayEl;
+    this.bannerEl = bannerEl;
+    this.bannerTextEl = bannerTextEl;
+    this.downloadReportBtn = downloadReportBtn;
+    this.takeoverWrap = takeoverWrap;
+    this.toastEl = toastEl;
+  }
+
+  get isOpen(): boolean {
+    return this._isOpen;
+  }
+
+  get networkStatus(): NetworkStatusView {
+    return this._lastStatus;
+  }
+
+  show(): void {
+    this._isOpen = true;
+    if (this.modal) this.modal.style.display = "flex";
+  }
+
+  hide(): void {
+    this._isOpen = false;
+    if (this.modal) this.modal.style.display = "none";
+  }
+
+  toggle(force?: boolean): void {
+    const next = force ?? !this._isOpen;
+    if (next) this.show();
+    else this.hide();
+  }
+
+  setLobbyState(state: LobbyState): void {
+    this._lobbyState = { ...this._lobbyState, ...state };
+    const s = this._lobbyState;
+    if (this.createdBox && this.codeReadout && this.shareUrlReadout && this.launchBtn) {
+      const hasCode = Boolean(s.joinCode);
+      this.createdBox.style.display = hasCode ? "flex" : "none";
+      this.codeReadout.textContent = s.joinCode ?? "";
+      this.shareUrlReadout.textContent = s.shareUrl ?? "";
+      this.launchBtn.disabled = s.canLaunch === false;
+      this.launchBtn.style.opacity = s.canLaunch === false ? "0.55" : "1";
+    }
+    if (this.quickPlayBtn && this.cancelQueueBtn && this.queueStatusText) {
+      const queuing = Boolean(s.queuing);
+      this.quickPlayBtn.disabled = queuing;
+      this.quickPlayBtn.style.opacity = queuing ? "0.55" : "1";
+      this.cancelQueueBtn.style.display = queuing ? "inline-flex" : "none";
+      this.queueStatusText.textContent = queuing ? (s.queueText ?? "Searching for opponent…") : "";
+    }
+    if (this.lobbyMessageEl) {
+      if (s.message) {
+        this.lobbyMessageEl.style.display = "block";
+        this.lobbyMessageEl.textContent = s.message;
+        this.lobbyMessageEl.style.color = s.messageIsError ? UI.danger : UI.textDim;
+        this.lobbyMessageEl.style.borderColor = s.messageIsError ? UI.danger : UI.panelBorder;
+      } else {
+        this.lobbyMessageEl.style.display = "none";
+      }
+    }
+    if (this.joinCodeInput && s.joinCode === null) {
+      this.joinCodeInput.value = "";
+    }
+  }
+
+  setNetworkStatus(status: NetworkStatusInput): NetworkStatusView {
+    const view = formatNetworkStatus(status);
+    this._lastStatus = view;
+    if (!this.hudStrip || !this.dotEl || !this.rttEl || !this.delayEl || !this.bannerEl || !this.bannerTextEl) {
+      return view;
+    }
+    this.hudStrip.style.display = view.visible ? "flex" : "none";
+    if (!view.visible) return view;
+
+    this.dotEl.style.background = dotHex(view.dotColor);
+    this.dotEl.title = view.dotLabel;
+    this.rttEl.textContent = view.rttText;
+    this.delayEl.textContent = `Delay ${view.delayText}`;
+
+    if (view.bannerKind === "none") {
+      this.bannerEl.style.display = "none";
+    } else {
+      this.bannerEl.style.display = "flex";
+      this.bannerTextEl.textContent = view.bannerText;
+      const isDanger = view.bannerKind === "desync" || view.bannerKind === "rejected" || view.bannerKind === "offline";
+      this.bannerEl.style.borderColor = isDanger ? UI.danger : UI.accent;
+      this.bannerEl.style.color = isDanger ? UI.danger : UI.accent;
+    }
+
+    if (this.downloadReportBtn) {
+      this.downloadReportBtn.style.display = view.showDownloadReport ? "inline-flex" : "none";
+    }
+
+    if (this.takeoverWrap) {
+      this.takeoverWrap.replaceChildren();
+      for (const badgeText of view.takeoverBadges) {
+        const badge = document.createElement("div");
+        badge.textContent = badgeText;
+        Object.assign(badge.style, {
+          padding: "4px 9px",
+          borderRadius: "999px",
+          background: "rgb(255 176 32 / 16%)",
+          border: `1px solid ${UI.accent}`,
+          color: UI.accent,
+          fontWeight: "600",
+          fontSize: "11px",
+        });
+        this.takeoverWrap.appendChild(badge);
+      }
+    }
+    return view;
+  }
+
+  showQuickPingToast(ping: QuickPingToastInput | string, durationMs = DEFAULT_TOAST_MS): void {
+    if (this.toastTimer !== null) {
+      globalThis.clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    if (!this.toastEl) return;
+    this.toastEl.textContent = formatQuickPingText(ping);
+    this.toastEl.style.display = "block";
+    this.toastTimer = globalThis.setTimeout(() => {
+      this.toastTimer = null;
+      if (this.toastEl) this.toastEl.style.display = "none";
+    }, durationMs);
+  }
+
+  dispose(): void {
+    if (this.toastTimer !== null) {
+      globalThis.clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    this.modal?.remove();
+    this.hudStrip?.remove();
+  }
+
+  private copyText(text: string): void {
+    if (!text) return;
+    try {
+      void navigator.clipboard?.writeText(text);
+    } catch {
+      // Ignore clipboard permission failures.
+    }
+  }
+
+  private makeSection(titleText: string): HTMLElement {
+    const section = document.createElement("section");
+    Object.assign(section.style, { display: "flex", flexDirection: "column", gap: "8px" });
+    const heading = document.createElement("h3");
+    heading.textContent = titleText;
+    Object.assign(heading.style, {
+      margin: "0",
+      fontSize: "11.5px",
+      fontWeight: "700",
+      textTransform: "uppercase",
+      letterSpacing: "0.06em",
+      color: UI.textDim,
+    });
+    section.appendChild(heading);
+    return section;
+  }
+
+  private makeInput(placeholder: string): HTMLInputElement {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.placeholder = placeholder;
+    Object.assign(input.style, {
+      flex: "1",
+      minWidth: "120px",
+      padding: "6px 10px",
+      borderRadius: "7px",
+      border: `1px solid ${UI.panelBorder}`,
+      background: UI.panel,
+      color: UI.text,
+      font: "12.5px/1.2 system-ui, -apple-system, 'Segoe UI', sans-serif",
+    });
+    return input;
+  }
+
+  private makeButton(label: string, onClick: () => void): HTMLButtonElement {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = label;
+    Object.assign(btn.style, {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      padding: "5px 11px",
+      borderRadius: "7px",
+      border: `1px solid ${UI.panelBorder}`,
+      background: UI.panel,
+      color: UI.text,
+      font: "600 12px/1.2 system-ui, -apple-system, 'Segoe UI', sans-serif",
+      cursor: "pointer",
+    });
+    btn.addEventListener("click", onClick);
+    return btn;
+  }
+
+  private makeAccentButton(label: string, onClick: () => void): HTMLButtonElement {
+    const btn = this.makeButton(label, onClick);
+    btn.style.borderColor = UI.accent;
+    btn.style.background = "rgb(255 176 32 / 18%)";
+    btn.style.color = UI.accent;
+    return btn;
+  }
+}

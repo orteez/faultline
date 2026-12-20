@@ -1,0 +1,709 @@
+import {
+  type Command,
+  CommandKind,
+  decodeMessage,
+  encodeMessage,
+  type HelloMessage,
+  MsgType,
+  PROTOCOL_VERSION,
+  type QuickPingControlMessage,
+  type ResumeSnapshotControlMessage,
+  type TurnPacket,
+  type WelcomeMessage,
+} from "@faultline/protocol";
+import { describe, expect, it } from "vitest";
+import {
+  ACTIVE_MATCH_STORAGE_KEY,
+  ApiClient,
+  ApiError,
+  base64ToBytes,
+  buildDesyncReport,
+  bytesToBase64,
+  GUEST_TOKEN_STORAGE_KEY,
+  loadActiveMatch,
+  RECONNECT_BACKOFF_MS,
+  RelayClient,
+  rejectReasonMessage,
+  type SocketLike,
+  STALL_THRESHOLD_MS,
+  type StorageLike,
+} from "../src/net/index.ts";
+
+class FakeSocket implements SocketLike {
+  readonly url: string;
+  binaryType = "blob";
+  readyState = 0; // CONNECTING
+  onopen: ((event: unknown) => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onclose: ((event: { code?: number; reason?: string }) => void) | null = null;
+  onerror: ((event: unknown) => void) | null = null;
+  readonly sent: (string | Uint8Array | ArrayBuffer)[] = [];
+  closeCalls: { code?: number; reason?: string }[] = [];
+
+  constructor(url: string) {
+    this.url = url;
+  }
+
+  send(data: string | Uint8Array | ArrayBuffer): void {
+    this.sent.push(data);
+  }
+
+  close(code?: number, reason?: string): void {
+    this.closeCalls.push({ code, reason });
+    this.readyState = 3; // CLOSED
+  }
+
+  emitOpen(): void {
+    this.readyState = 1; // OPEN
+    this.onopen?.({});
+  }
+
+  emitJson(msg: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(msg) });
+  }
+
+  emitBinary(bytes: Uint8Array, asArrayBuffer = false): void {
+    const payload = asArrayBuffer ? bytes.slice().buffer : bytes;
+    this.onmessage?.({ data: payload });
+  }
+
+  emitClose(code = 1006, reason = "dropped"): void {
+    this.readyState = 3;
+    this.onclose?.({ code, reason });
+  }
+}
+
+function createMemoryStorage(): StorageLike & { data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    data,
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => {
+      data.set(key, value);
+    },
+    removeItem: (key) => {
+      data.delete(key);
+    },
+  };
+}
+
+function createFakeTimers() {
+  let nextId = 1;
+  const scheduled = new Map<number, { fn: () => void; ms: number }>();
+  const cancelled: number[] = [];
+  return {
+    scheduled,
+    cancelled,
+    setTimer: (fn: () => void, ms: number): number => {
+      const id = nextId++;
+      scheduled.set(id, { fn, ms });
+      return id;
+    },
+    clearTimer: (handle: unknown): void => {
+      const id = handle as number;
+      if (scheduled.delete(id)) cancelled.push(id);
+    },
+    runNext(): number | null {
+      const first = scheduled.entries().next();
+      if (first.done) return null;
+      const [id, entry] = first.value;
+      scheduled.delete(id);
+      entry.fn();
+      return entry.ms;
+    },
+  };
+}
+
+const WELCOME_MSG: WelcomeMessage = {
+  type: "welcome",
+  playerId: 1,
+  playerCount: 2,
+  seed: 42,
+  tickHz: 20,
+  inputDelayTicks: 4,
+  hashIntervalTicks: 50,
+  startTick: 0,
+};
+
+const MOVE_CMD: Command = {
+  kind: CommandKind.Move,
+  player: 1,
+  flags: 0,
+  units: [10, 11],
+  x: 65536 * 20,
+  y: 65536 * 30,
+};
+
+describe("base64 helpers", () => {
+  it("round-trips empty and short boundary lengths", () => {
+    expect(bytesToBase64(new Uint8Array(0))).toBe("");
+    expect(base64ToBytes("")).toEqual(new Uint8Array(0));
+
+    for (const len of [1, 2, 3, 4, 5, 17, 64]) {
+      const src = new Uint8Array(len);
+      for (let i = 0; i < len; i++) src[i] = (i * 37 + 13) & 0xff;
+      const encoded = bytesToBase64(src);
+      expect(encoded).toBe(Buffer.from(src).toString("base64"));
+      expect(base64ToBytes(encoded)).toEqual(src);
+    }
+  });
+
+  it("round-trips buffers larger than 1 MB without stack overflow", () => {
+    const size = 1_250_003; // Intentionally non-multiple of 3
+    const src = new Uint8Array(size);
+    for (let i = 0; i < size; i++) src[i] = (i * 131 + (i >> 8)) & 0xff;
+    const encoded = bytesToBase64(src);
+    const decoded = base64ToBytes(encoded);
+    expect(decoded.byteLength).toBe(size);
+    expect(decoded[0]).toBe(src[0]);
+    expect(decoded[size >> 1]).toBe(src[size >> 1]);
+    expect(decoded[size - 1]).toBe(src[size - 1]);
+  });
+
+  it("ignores ASCII whitespace and rejects malformed base64", () => {
+    const decoded = base64ToBytes(" SGVs\nbG8= ");
+    expect(new TextDecoder().decode(decoded)).toBe("Hello");
+    expect(() => base64ToBytes("abc")).toThrow();
+    expect(() => base64ToBytes("a!b=")).toThrow();
+  });
+});
+
+describe("rejectReasonMessage", () => {
+  it("maps version mismatches and known reasons to user-friendly strings", () => {
+    expect(rejectReasonMessage("protocol_mismatch")).toBe("Version mismatch — refresh to update.");
+    expect(rejectReasonMessage("sim_mismatch")).toBe("Version mismatch — refresh to update.");
+    expect(rejectReasonMessage("content_mismatch")).toBe("Version mismatch — refresh to update.");
+    expect(rejectReasonMessage("match_full")).toBe("Match is full.");
+    expect(rejectReasonMessage("bad_token")).toContain("token");
+    expect(rejectReasonMessage("match_not_found")).toBe("Match not found.");
+    expect(rejectReasonMessage("unknown_code")).toContain("unknown_code");
+  });
+});
+
+describe("RelayClient", () => {
+  it("connects with match query param, sends hello, handles welcome and persists active match", () => {
+    const sockets: FakeSocket[] = [];
+    const storage = createMemoryStorage();
+    let welcomed: WelcomeMessage | null = null;
+    const states: string[] = [];
+
+    const client = new RelayClient({
+      relayUrl: "ws://localhost:8080/ws",
+      matchId: "abc 123",
+      token: "tok-xyz",
+      simVersion: 5,
+      contentVersion: 0xdeadbeef,
+      clientBuild: "test-build",
+      sessionStorage: storage,
+      createSocket: (url) => {
+        const s = new FakeSocket(url);
+        sockets.push(s);
+        return s;
+      },
+      onWelcome: (msg) => {
+        welcomed = msg;
+      },
+      onStateChange: (s) => states.push(s),
+    });
+
+    client.connect();
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].url).toBe("ws://localhost:8080/ws?match=abc%20123");
+    expect(sockets[0].binaryType).toBe("arraybuffer");
+
+    sockets[0].emitOpen();
+    expect(sockets[0].sent).toHaveLength(1);
+    const hello = JSON.parse(sockets[0].sent[0] as string) as HelloMessage;
+    expect(hello).toMatchObject({
+      type: "hello",
+      protocolVersion: PROTOCOL_VERSION,
+      simVersion: 5,
+      contentVersion: 0xdeadbeef,
+      matchId: "abc 123",
+      token: "tok-xyz",
+      clientBuild: "test-build",
+    });
+
+    sockets[0].emitJson(WELCOME_MSG);
+    expect(welcomed).toEqual(WELCOME_MSG);
+    expect(client.state).toBe("connected");
+    expect(client.playerId).toBe(1);
+    expect(client.inputDelayTicks).toBe(4);
+    expect(states).toEqual(["connecting", "connected"]);
+
+    expect(storage.data.has(ACTIVE_MATCH_STORAGE_KEY)).toBe(true);
+    expect(loadActiveMatch(storage)).toEqual({
+      matchId: "abc 123",
+      relayUrl: "ws://localhost:8080/ws",
+      token: "tok-xyz",
+      playerId: 1,
+      simVersion: 5,
+      contentVersion: 0xdeadbeef,
+    });
+  });
+
+  it("appends match with & when relayUrl already has query parameters", () => {
+    const sockets: FakeSocket[] = [];
+    const client = new RelayClient({
+      relayUrl: "wss://relay.example/ws?region=us",
+      matchId: "m1",
+      simVersion: 5,
+      contentVersion: 1,
+      sessionStorage: createMemoryStorage(),
+      createSocket: (url) => {
+        const s = new FakeSocket(url);
+        sockets.push(s);
+        return s;
+      },
+    });
+    client.connect();
+    expect(sockets[0].url).toBe("wss://relay.example/ws?region=us&match=m1");
+  });
+
+  it("handles reject cleanly without reconnecting and clears stored active match", () => {
+    const sockets: FakeSocket[] = [];
+    const timers = createFakeTimers();
+    const storage = createMemoryStorage();
+    let rejectText = "";
+
+    const client = new RelayClient({
+      relayUrl: "ws://localhost:8080/ws",
+      matchId: "m1",
+      simVersion: 5,
+      contentVersion: 1,
+      sessionStorage: storage,
+      setTimer: timers.setTimer,
+      clearTimer: timers.clearTimer,
+      createSocket: (url) => {
+        const s = new FakeSocket(url);
+        sockets.push(s);
+        return s;
+      },
+      onReject: (_msg, friendly) => {
+        rejectText = friendly;
+      },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ type: "reject", reason: "sim_mismatch" });
+    sockets[0].emitClose(4002, "sim_mismatch");
+
+    expect(client.state).toBe("rejected");
+    expect(rejectText).toBe("Version mismatch — refresh to update.");
+    expect(timers.scheduled.size).toBe(0);
+    expect(loadActiveMatch(storage)).toBeNull();
+  });
+
+  it("handles binary Turn, Submit, Hash, Ping auto-reply, and Pong RTT calculation", () => {
+    const sockets: FakeSocket[] = [];
+    let clock = 1000;
+    const turns: TurnPacket[] = [];
+    const rtts: number[] = [];
+
+    const client = new RelayClient({
+      relayUrl: "ws://localhost:8080/ws",
+      matchId: "m1",
+      simVersion: 5,
+      contentVersion: 1,
+      now: () => clock,
+      sessionStorage: createMemoryStorage(),
+      createSocket: (url) => {
+        const s = new FakeSocket(url);
+        sockets.push(s);
+        return s;
+      },
+      onTurn: (t) => turns.push(t),
+      onRtt: (rtt) => rtts.push(rtt),
+    });
+
+    client.connect();
+    const ws = sockets[0];
+    ws.emitOpen();
+    ws.emitJson(WELCOME_MSG);
+    ws.emitJson({ type: "start", startTick: 0, players: [0, 1] });
+
+    // Submit & Hash outbound
+    expect(client.submit(7, [MOVE_CMD])).toBe(true);
+    const submitMsg = decodeMessage(ws.sent[1] as Uint8Array);
+    expect(submitMsg).toEqual({ type: MsgType.Submit, targetTick: 7, commands: [MOVE_CMD] });
+
+    expect(client.sendHash(50, 0xabcdef12)).toBe(true);
+    const hashMsg = decodeMessage(ws.sent[2] as Uint8Array);
+    expect(hashMsg).toEqual({ type: MsgType.Hash, tick: 50, hash: 0xabcdef12 });
+
+    // Heartbeat Ping -> Pong RTT
+    clock = 1200;
+    expect(client.sendHeartbeat()).toBe(true);
+    const sentPing = decodeMessage(ws.sent[3] as Uint8Array);
+    expect(sentPing.type).toBe(MsgType.Ping);
+    if (sentPing.type !== MsgType.Ping) return;
+
+    clock = 1247;
+    ws.emitBinary(encodeMessage({ type: MsgType.Pong, nonce: 999999 })); // Unknown nonce ignored
+    expect(rtts).toEqual([]);
+    ws.emitBinary(encodeMessage({ type: MsgType.Pong, nonce: sentPing.nonce }), true); // ArrayBuffer path
+    expect(rtts).toEqual([47]);
+    expect(client.lastRttMs).toBe(47);
+
+    // Server Ping -> immediate Pong reply
+    ws.emitBinary(encodeMessage({ type: MsgType.Ping, nonce: 77 }));
+    const autoPong = decodeMessage(ws.sent[4] as Uint8Array);
+    expect(autoPong).toEqual({ type: MsgType.Pong, nonce: 77 });
+
+    // Inbound Turn (both Uint8Array and ArrayBuffer)
+    ws.emitBinary(encodeMessage({ type: MsgType.Turn, tick: 12, commands: [MOVE_CMD] }));
+    ws.emitBinary(encodeMessage({ type: MsgType.Turn, tick: 13, commands: [] }), true);
+    expect(turns.map((t) => t.tick)).toEqual([12, 13]);
+    expect(turns[0].commands).toEqual([MOVE_CMD]);
+    expect(client.highestTurnTick).toBe(13);
+  });
+
+  it("handles inputDelay updates and checkStall threshold accurately", () => {
+    const sockets: FakeSocket[] = [];
+    let clock = 5000;
+    const delays: number[] = [];
+
+    const client = new RelayClient({
+      relayUrl: "ws://localhost:8080/ws",
+      matchId: "m1",
+      simVersion: 5,
+      contentVersion: 1,
+      now: () => clock,
+      sessionStorage: createMemoryStorage(),
+      createSocket: (url) => {
+        const s = new FakeSocket(url);
+        sockets.push(s);
+        return s;
+      },
+      onInputDelay: (m) => delays.push(m.ticks),
+    });
+
+    client.connect();
+    const ws = sockets[0];
+    ws.emitOpen();
+    ws.emitJson(WELCOME_MSG);
+    expect(client.checkStall(clock + 1000)).toBe(false); // Not started yet
+
+    ws.emitJson({ type: "start", startTick: 0, players: [0, 1] });
+    ws.emitJson({ type: "inputDelay", ticks: 6 });
+    expect(delays).toEqual([6]);
+    expect(client.inputDelayTicks).toBe(6);
+
+    expect(client.checkStall(clock + STALL_THRESHOLD_MS)).toBe(false);
+    expect(client.checkStall(clock + STALL_THRESHOLD_MS + 1)).toBe(true);
+
+    clock += 400;
+    ws.emitBinary(encodeMessage({ type: MsgType.Turn, tick: 1, commands: [] }));
+    expect(client.checkStall(clock + 100)).toBe(false);
+  });
+
+  it("reconnects with backoff, resumes, buffers turns until resumeSnapshot, flushes and sends caughtUp", () => {
+    const sockets: FakeSocket[] = [];
+    const timers = createFakeTimers();
+    const directTurns: TurnPacket[] = [];
+    const resumed: { bytes: Uint8Array; turns: TurnPacket[]; meta: ResumeSnapshotControlMessage }[] = [];
+
+    const client = new RelayClient({
+      relayUrl: "ws://localhost:8080/ws",
+      matchId: "m-reconnect",
+      token: "tok",
+      simVersion: 5,
+      contentVersion: 1,
+      sessionStorage: createMemoryStorage(),
+      setTimer: timers.setTimer,
+      clearTimer: timers.clearTimer,
+      createSocket: (url) => {
+        const s = new FakeSocket(url);
+        sockets.push(s);
+        return s;
+      },
+      onTurn: (t) => directTurns.push(t),
+      onResume: (bytes, turns, meta) => resumed.push({ bytes, turns, meta }),
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson(WELCOME_MSG);
+    sockets[0].emitJson({ type: "start", startTick: 0, players: [0, 1] });
+    sockets[0].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 1, commands: [] }));
+    expect(directTurns).toHaveLength(1);
+
+    // Drop connection -> first reconnect attempt uses RECONNECT_BACKOFF_MS[0]
+    sockets[0].emitClose();
+    expect(client.state).toBe("reconnecting");
+    const delay1 = timers.runNext();
+    expect(delay1).toBe(RECONNECT_BACKOFF_MS[0]);
+    expect(sockets).toHaveLength(2);
+
+    // Drop again before resumeSnapshot -> backoff advances to RECONNECT_BACKOFF_MS[1]
+    sockets[1].emitOpen();
+    const resumeHello1 = JSON.parse(sockets[1].sent[0] as string) as HelloMessage;
+    expect(resumeHello1.resume).toBe(true);
+    expect(resumeHello1.playerId).toBe(1);
+    sockets[1].emitJson(WELCOME_MSG);
+    sockets[1].emitClose();
+    const delay2 = timers.runNext();
+    expect(delay2).toBe(RECONNECT_BACKOFF_MS[1]);
+    expect(sockets).toHaveLength(3);
+
+    sockets[2].emitOpen();
+    sockets[2].emitJson(WELCOME_MSG);
+
+    // Turns arriving before resumeSnapshot must be buffered (out-of-order ticks sorted on flush)
+    sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 12, commands: [] }));
+    sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 11, commands: [MOVE_CMD] }));
+    expect(directTurns).toHaveLength(1);
+    expect(client.bufferedTurnCount).toBe(2);
+
+    const snapBytes = new Uint8Array([0x46, 0x4c, 0x53, 0x31, 1, 2, 3, 4]);
+    sockets[2].emitJson({
+      type: "resumeSnapshot",
+      tick: 10,
+      hash: 0x11223344,
+      dataBase64: bytesToBase64(snapBytes),
+      currentTurn: 12,
+    });
+
+    expect(resumed).toHaveLength(1);
+    expect(resumed[0].bytes).toEqual(snapBytes);
+    expect(resumed[0].turns.map((t) => t.tick)).toEqual([11, 12]);
+    expect(resumed[0].meta.currentTurn).toBe(12);
+    expect(client.bufferedTurnCount).toBe(0);
+    expect(client.reconnectAttempts).toBe(0);
+
+    // Subsequent turns stream directly to onTurn
+    sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 13, commands: [] }));
+    expect(directTurns.map((t) => t.tick)).toEqual([1, 13]);
+
+    // sendCaughtUp emits JSON control frame
+    expect(client.sendCaughtUp(13, 0x55667788)).toBe(true);
+    expect(JSON.parse(sockets[2].sent[1] as string)).toEqual({
+      type: "caughtUp",
+      tick: 13,
+      hash: 0x55667788,
+    });
+
+    // Unexpected close followed by close() cancels pending reconnect timer
+    sockets[2].emitClose();
+    expect(timers.scheduled.size).toBe(1);
+    client.close();
+    expect(timers.scheduled.size).toBe(0);
+    expect(timers.cancelled).toHaveLength(1);
+    expect(client.state).toBe("closed");
+  });
+
+  it("handles quickPing and snapshotRequest/sendSnapshot", () => {
+    const sockets: FakeSocket[] = [];
+    const pings: QuickPingControlMessage[] = [];
+    const snapRequests: number[] = [];
+
+    const client = new RelayClient({
+      relayUrl: "ws://localhost:8080/ws",
+      matchId: "m-ping",
+      simVersion: 5,
+      contentVersion: 1,
+      sessionStorage: createMemoryStorage(),
+      createSocket: (url) => {
+        const s = new FakeSocket(url);
+        sockets.push(s);
+        return s;
+      },
+      onQuickPing: (p) => pings.push(p),
+      onSnapshotRequest: (r) => snapRequests.push(r.tick),
+    });
+
+    client.connect();
+    const ws = sockets[0];
+    ws.emitOpen();
+    ws.emitJson(WELCOME_MSG);
+
+    expect(client.sendQuickPing("terraform", 64, 96)).toBe(true);
+    expect(JSON.parse(ws.sent[1] as string)).toEqual({
+      type: "quickPing",
+      kind: "terraform",
+      x: 64,
+      y: 96,
+    });
+
+    ws.emitJson({ type: "quickPing", playerId: 0, kind: "attack", x: 10, y: 20, tick: 55 });
+    expect(pings).toEqual([{ type: "quickPing", playerId: 0, kind: "attack", x: 10, y: 20, tick: 55 }]);
+
+    ws.emitJson({ type: "snapshotRequest", tick: 600 });
+    expect(snapRequests).toEqual([600]);
+
+    const payload = new Uint8Array([9, 8, 7, 6, 5]);
+    expect(client.sendSnapshot(600, -1, payload)).toBe(true);
+    expect(JSON.parse(ws.sent[2] as string)).toEqual({
+      type: "snapshotUpload",
+      tick: 600,
+      hash: 0xffffffff,
+      dataBase64: bytesToBase64(payload),
+    });
+  });
+});
+
+describe("buildDesyncReport", () => {
+  it("normalizes unsigned hashes, sorts subHashes, and clones arrays", () => {
+    const commands: Command[] = [MOVE_CMD];
+    const report = buildDesyncReport({
+      matchId: "m-desync",
+      tick: 200,
+      playerId: 0,
+      simVersion: 5,
+      contentVersion: 0x12345678,
+      seed: -5,
+      hashes: [
+        { playerId: 0, hash: 0x0000000a },
+        { playerId: 1, hash: -1 },
+      ],
+      commands,
+      turns: [{ tick: 199, commands }],
+      subHashes: { units: -2, terrain: 42 },
+      snapshotBase64: "AAAA",
+      userAgent: "VitestAgent/1.0",
+      timestamp: "2026-12-19T00:00:00.000Z",
+    });
+
+    commands.pop();
+    expect(report.schemaVersion).toBe(1);
+    expect(report.versions).toEqual({
+      protocolVersion: PROTOCOL_VERSION,
+      simVersion: 5,
+      contentVersion: 0x12345678,
+    });
+    expect(report.seed).toBe(0xfffffffb);
+    expect(report.hashes).toEqual([
+      { playerId: 0, hash: 10, hex: "0x0000000a" },
+      { playerId: 1, hash: 0xffffffff, hex: "0xffffffff" },
+    ]);
+    expect(report.commands).toHaveLength(1);
+    expect(report.turns[0].commands).toHaveLength(1);
+    expect(Object.keys(report.subHashes)).toEqual(["terrain", "units"]);
+    expect(report.subHashes).toEqual({ terrain: 42, units: 0xfffffffe });
+    expect(report.snapshotBase64).toBe("AAAA");
+    expect(report.userAgent).toBe("VitestAgent/1.0");
+    expect(report.timestamp).toBe("2026-12-19T00:00:00.000Z");
+  });
+});
+
+describe("ApiClient", () => {
+  it("caches guest tokens and calls all REST endpoints with expected methods, auth, and bodies", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    const storage = createMemoryStorage();
+    const replayBytes = new Uint8Array([1, 2, 3, 4, 5]);
+
+    const api = new ApiClient({
+      baseUrl: "https://api.faultline.test/",
+      storage,
+      now: () => 1_700_000_000_000,
+      fetchImpl: async (url, init = {}) => {
+        calls.push({ url, init });
+        if (url.endsWith("/v1/guests")) {
+          return new Response(JSON.stringify({ accountId: "acc-1", token: "guest-tok", displayName: "Ada" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.endsWith("/v1/matches") && init.method === "POST") {
+          return new Response(
+            JSON.stringify({
+              matchId: "match-1",
+              joinCode: "ABCD12",
+              relayUrl: "wss://relay.faultline.test/ws",
+              ticket: "m-tok",
+            }),
+            { status: 201 },
+          );
+        }
+        if (url.endsWith("/v1/matches/ABCD12/join")) {
+          return new Response(
+            JSON.stringify({
+              matchId: "match-1",
+              joinCode: "ABCD12",
+              relayUrl: "wss://relay.faultline.test/ws",
+              ticket: "j-tok",
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/v1/matches/ABCD12") && init.method === "GET") {
+          return new Response(
+            JSON.stringify({ matchId: "match-1", joinCode: "ABCD12", relayUrl: "wss://relay.faultline.test/ws" }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/v1/queue") && init.method === "POST") {
+          return new Response(JSON.stringify({ queueId: "q-9", status: "queued" }), { status: 202 });
+        }
+        if (url.endsWith("/v1/queue/q-9") && init.method === "GET") {
+          return new Response(
+            JSON.stringify({
+              status: "matched",
+              matchId: "match-9",
+              relayUrl: "wss://relay.faultline.test/ws",
+              ticket: "q-tok",
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/v1/queue/q-9") && init.method === "DELETE") {
+          return new Response(null, { status: 204 });
+        }
+        if (url.endsWith("/v1/replays") && init.method === "POST") {
+          return new Response(JSON.stringify({ id: "rep-1", url: "/v1/replays/rep-1", bytes: 5 }), { status: 201 });
+        }
+        if (url.endsWith("/v1/replays/rep-1") && init.method === "GET") {
+          return new Response(replayBytes, { status: 200 });
+        }
+        if (url.endsWith("/v1/desync") && init.method === "POST") {
+          return new Response(JSON.stringify({ id: "des-1", received: true }), { status: 202 });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    const g1 = await api.ensureGuest("Ada");
+    const g2 = await api.ensureGuest();
+    expect(g1.token).toBe("guest-tok");
+    expect(g2).toEqual(g1);
+    expect(calls).toHaveLength(1);
+    expect(storage.data.has(GUEST_TOKEN_STORAGE_KEY)).toBe(true);
+
+    const created = await api.createMatch({ simVersion: 5, contentVersion: 99 });
+    expect(created.joinCode).toBe("ABCD12");
+    expect(created.ticket).toBe("m-tok");
+    expect(new Headers(calls[1].init.headers).get("Authorization")).toBe("Bearer guest-tok");
+    expect(JSON.parse(calls[1].init.body as string).versions).toEqual({
+      sim: 5,
+      protocol: PROTOCOL_VERSION,
+      content: 99,
+    });
+
+    await api.joinMatch("ABCD12", { simVersion: 5, contentVersion: 99 });
+    await api.getMatch("ABCD12");
+    const q = await api.enterQueue({ mode: "1v1", simVersion: 5, contentVersion: 99 });
+    expect(q.queueId).toBe("q-9");
+    expect((await api.pollQueue("q-9")).status).toBe("matched");
+    await api.leaveQueue("q-9");
+
+    const up = await api.uploadReplay(replayBytes);
+    expect(up.id).toBe("rep-1");
+    expect(new Headers(calls[7].init.headers).get("Content-Type")).toBe("application/octet-stream");
+    const fetchedReplay = await api.getReplay("rep-1");
+    expect(fetchedReplay).toEqual(replayBytes);
+
+    const report = buildDesyncReport({
+      matchId: "match-1",
+      tick: 50,
+      playerId: 0,
+      simVersion: 5,
+      contentVersion: 99,
+      seed: 1,
+      hashes: [{ playerId: 0, hash: 123 }],
+    });
+    expect(await api.submitDesync(report)).toEqual({ id: "des-1", received: true });
+
+    await expect(api.getMatch("MISSING")).rejects.toBeInstanceOf(ApiError);
+  });
+});

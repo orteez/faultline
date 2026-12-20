@@ -500,7 +500,10 @@ export function generateMap(opts: GenerateOptions): FaultlineMap {
         y: clampInt(a.y + feat.nextRange(-((H / 3) | 0), (H / 3) | 0), 0, H - 1),
       };
       const line = lineCells(a, b);
-      const gap = feat.nextRange(line.length >> 2, (3 * line.length) >> 2);
+      const lo = line.length >> 2;
+      const hi = (3 * line.length) >> 2;
+      if (hi <= lo) continue;
+      const gap = feat.nextRange(lo, hi);
       line.forEach((p, k) => {
         const inPass = Math.abs(k - gap) < 5;
         for (const c of discCells(m, p.x, p.y, 5)) {
