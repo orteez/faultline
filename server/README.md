@@ -3,8 +3,10 @@
 Go 1.24 module `github.com/orteez/faultline/server`. See ADR-0010 (netcode) and ADR-0011 (Go services).
 
 ```
-cmd/relay            WebSocket lockstep relay (:8080, /ws?match=ID, /healthz)
-cmd/api              HTTP API stub (:8081, /healthz); matchmaking/guests/replays later
+cmd/relay            WebSocket lockstep relay (:8080, /ws?match=ID, /healthz, /readyz, /metrics)
+cmd/api              HTTP API (:8081, /healthz, /readyz, /metrics, guests/lobbies/matchmaking/replays/desync)
+internal/auth        HMAC-SHA256 guest tokens and match tickets (with optional maxPlayers)
+internal/api         HTTP API handlers and in-memory/disk replay store
 internal/protocol    Go mirror of packages/protocol/WIRE.md (binary frames + JSON handshake)
 internal/relay       Pure match-room logic (no sockets/goroutines, injectable Clock)
 internal/wsserver    WebSocket transport around relay.Room (coder/websocket)
@@ -52,6 +54,9 @@ curl localhost:8080/healthz
   and contiguous buffered `TURN` frames up to the live stream. Sending `caughtUp` refreshes liveness
   and hands AI-controlled slots back to human via an in-TURN `playerControl` command (`mode = 0`).
   Empty matches stay alive for `EmptyGracePeriod` (default 30 s) before cleanup.
+- **Multi-mode tickets (1v1 / 2v2 / 3v3):** `internal/api` maps `mode` to required players (`"1v1" → 2`, `"2v2" → 4`, `"3v3" → 6`, default `2`) for lobby defaults when `maxPlayers` is omitted and for quick-play matchmaking queues (`handleEnqueue` waits until `len(queued) + 1 >= needed`, then atomically pops `needed - 1` waiters and creates one match). Match tickets carry optional `maxPlayers` via `auth.Signer.SignMatchTicketWithPlayers` (`0` = unspecified for backward compatibility); `cmd/relay` passes `claims.MaxPlayers` via `wsserver.Options.MatchPlayersVerifier` so new rooms automatically size to 2/4/6 players. When unverified (no verifier configured), `/ws?match=ID&players=2|4|6` selects the room size on creation.
+- **Spectator mode (ADR-0014 §5):** read-only clients connect with `hello.role = "spectator"` to an existing started match (rejected with `match_not_found` if missing/unstarted or `match_full` when `MaxSpectators`, default `50`, is reached). Spectators receive `welcome` (`playerId = 0xFE`), optional delayed `resumeSnapshot`, historical turns up to `cutoff = max(0, nextTurn - delayTicks)`, and matured delayed `TURN` frames (`Turn.Tick - delayTicks`) as the match advances. `SpectatorDelayTicks` defaults to `600` (30 s at 20 Hz); pass `< 0` for `0` ticks delay. Spectators are strictly read-only (binary `Submit`/`Hash` and JSON control messages are ignored), never trigger AI takeover, and do not affect the empty-match grace timer.
+- **Metrics & authoritative replay upload:** `cmd/relay` exposes Prometheus text metrics at `GET /metrics` (`faultline_relay_matches_active`, `faultline_relay_players_connected`, `faultline_relay_spectators_connected`, `faultline_relay_turns_broadcast_total`, `faultline_relay_desyncs_total`). When `RELAY_API_URL` is set, `wsserver.Options.OnMatchEnd` builds a `faultline-golden@1` JSON replay once per started match with non-empty turns on shutdown and asynchronously `PUT`s it to `${RELAY_API_URL}/v1/replays/${matchID}` (5 s timeout).
 - **Rate limits:** per-player token bucket (20 cmd/s sustained, burst 40), at most 16 commands per
   player per turn, `targetTick` at most 40 ticks ahead, body at most 512 B, binary frame at most
   64 KiB, text frame at most 4 MiB (for base64 `snapshotUpload`). A send queue overflow (stalled
@@ -83,6 +88,8 @@ curl localhost:8080/healthz
 | `RELAY_ORIGINS` | `*` | comma-separated allowed `Origin` host patterns; set this in production |
 | `RELAY_SILENCE_TIMEOUT` | `10s` | AI takeover threshold |
 | `RELAY_HASH_INTERVAL` | `50` | checkpoint interval (ticks) |
+| `RELAY_TOKEN_SECRET` | _(unset)_ | HMAC secret enabling signed match ticket verification and `maxPlayers` sizing |
+| `RELAY_API_URL` | _(unset)_ | HTTP API base URL for `PUT /v1/replays/{matchId}` authoritative replay upload on match end |
 | `API_ADDR` | `:8081` | api listen address |
 | `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `LOG_FORMAT` | `json` | `json`/`text` (stdout) |
@@ -110,5 +117,4 @@ The image is multi-stage, builds a static binary (CGO off), and runs on `distrol
 
 ## TODO
 
-- Wire `wsserver.Options.TokenVerifier` in `cmd/relay` to signed tokens issued by `cmd/api`.
-- Command log persistence for replays, spectator fan-out, `/metrics`.
+- CDN-segmented replay streaming for > 50 spectators per match (post-1.0, ADR-0014 §5).

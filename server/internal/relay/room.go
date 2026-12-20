@@ -20,6 +20,9 @@ import (
 // PlayerID is the relay-assigned slot (0-based), written into every command.
 type PlayerID uint8
 
+// SpectatorPlayerID is the reserved playerId sent in Welcome frames to read-only spectators.
+const SpectatorPlayerID uint8 = 0xFE
+
 // Config tunes a Room. Zero values are replaced by DefaultConfig values.
 type Config struct {
 	Players            int           // players required before the match starts
@@ -353,6 +356,71 @@ func (r *Room) TurnLog() []protocol.Turn {
 		}
 	})
 	return out
+}
+
+// TurnAt returns a cloned turn for tick if it is still retained in history.
+func (r *Room) TurnAt(tick uint32) (protocol.Turn, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := len(r.history)
+	if n == 0 {
+		return protocol.Turn{}, false
+	}
+	oldest := r.history[r.histHead].Tick
+	if tick < oldest {
+		return protocol.Turn{}, false
+	}
+	offset := uint64(tick - oldest)
+	if offset >= uint64(n) {
+		return protocol.Turn{}, false
+	}
+	t := r.history[(r.histHead+int(offset))%n]
+	if t.Tick != tick {
+		return protocol.Turn{}, false
+	}
+	return cloneTurn(t), true
+}
+
+// SpectatorCatchUp returns a spectator Welcome, the latest cached snapshot at
+// or before cutoff (nil if none or newer than cutoff), buffered turns in
+// [startTick, cutoff), and cutoff = max(0, nextTurn - delayTicks).
+func (r *Room) SpectatorCatchUp(delayTicks uint32) (protocol.Welcome, *Snapshot, []protocol.Turn, uint32, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.started {
+		return protocol.Welcome{}, nil, nil, 0, ErrNotStarted
+	}
+	var cutoff uint32
+	if r.nextTurn > delayTicks {
+		cutoff = r.nextTurn - delayTicks
+	}
+	var snapCopy *Snapshot
+	var fromTick uint32
+	if r.snapshot != nil && r.snapshot.Tick <= cutoff {
+		snapCopy = &Snapshot{
+			Tick: r.snapshot.Tick,
+			Hash: r.snapshot.Hash,
+			Data: append([]byte(nil), r.snapshot.Data...),
+		}
+		fromTick = r.snapshot.Tick
+	}
+	var buffered []protocol.Turn
+	r.forEachHistoryLocked(func(t protocol.Turn) {
+		if t.Tick >= fromTick && t.Tick < cutoff {
+			buffered = append(buffered, cloneTurn(t))
+		}
+	})
+	w := protocol.Welcome{
+		Type:              "welcome",
+		PlayerID:          SpectatorPlayerID,
+		PlayerCount:       r.cfg.Players,
+		Seed:              r.cfg.Seed,
+		TickHz:            int(time.Second / r.cfg.TickInterval),
+		InputDelayTicks:   r.delay,
+		HashIntervalTicks: int(r.cfg.HashInterval),
+		StartTick:         fromTick,
+	}
+	return w, snapCopy, buffered, cutoff, nil
 }
 
 func cloneTurn(t protocol.Turn) protocol.Turn {

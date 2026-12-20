@@ -58,13 +58,14 @@ type GuestClaims struct {
 
 // MatchTicketClaims is the payload carried by a signed relay match ticket.
 type MatchTicketClaims struct {
-	Kind      string `json:"kind"`
-	AccountID string `json:"accountId"`
-	MatchID   string `json:"matchId"`
-	RelayURL  string `json:"relayUrl"`
-	Slot      int    `json:"slot"`
-	IssuedAt  int64  `json:"issuedAt"`
-	ExpiresAt int64  `json:"expiresAt"`
+	Kind       string `json:"kind"`
+	AccountID  string `json:"accountId"`
+	MatchID    string `json:"matchId"`
+	RelayURL   string `json:"relayUrl"`
+	Slot       int    `json:"slot"`
+	MaxPlayers int    `json:"maxPlayers,omitempty"`
+	IssuedAt   int64  `json:"issuedAt"`
+	ExpiresAt  int64  `json:"expiresAt"`
 }
 
 // Option configures a Signer.
@@ -145,19 +146,27 @@ func (s *Signer) VerifyGuest(token string) (GuestClaims, error) {
 // SignMatchTicket issues a signed match ticket valid for MatchTicketTTL.
 // Pass OpenSlot (-1) to let the relay assign an open slot.
 func (s *Signer) SignMatchTicket(accountID, matchID, relayURL string, slot int) (string, int64, error) {
-	if accountID == "" || matchID == "" {
+	return s.SignMatchTicketWithPlayers(accountID, matchID, relayURL, slot, 0)
+}
+
+// SignMatchTicketWithPlayers issues a signed match ticket valid for
+// MatchTicketTTL carrying an optional maxPlayers hint (0 = unspecified).
+// Pass OpenSlot (-1) to let the relay assign an open slot.
+func (s *Signer) SignMatchTicketWithPlayers(accountID, matchID, relayURL string, slot, maxPlayers int) (string, int64, error) {
+	if accountID == "" || matchID == "" || maxPlayers < 0 {
 		return "", 0, ErrInvalidClaims
 	}
 	now := s.now()
 	expiresAt := now.Add(MatchTicketTTL).Unix()
 	claims := MatchTicketClaims{
-		Kind:      KindMatch,
-		AccountID: accountID,
-		MatchID:   matchID,
-		RelayURL:  relayURL,
-		Slot:      slot,
-		IssuedAt:  now.Unix(),
-		ExpiresAt: expiresAt,
+		Kind:       KindMatch,
+		AccountID:  accountID,
+		MatchID:    matchID,
+		RelayURL:   relayURL,
+		Slot:       slot,
+		MaxPlayers: maxPlayers,
+		IssuedAt:   now.Unix(),
+		ExpiresAt:  expiresAt,
 	}
 	tok, err := s.sign(claims)
 	if err != nil {

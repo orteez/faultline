@@ -595,3 +595,105 @@ func TestMarkCaughtUpEmitsControlHuman(t *testing.T) {
 	// Player 1 can submit again.
 	mustSubmit(t, r, 1, r.NextTurn(), cmd(protocol.KindStop, 1, 0, 0))
 }
+
+func TestTurnAtAndSpectatorCatchUp(t *testing.T) {
+	// Reject before match starts.
+	unstarted := NewRoom("u", Config{Players: 2}, NewFakeClock(t0))
+	if _, _, _, _, err := unstarted.SpectatorCatchUp(10); !errors.Is(err, ErrNotStarted) {
+		t.Fatalf("unstarted SpectatorCatchUp = %v, want ErrNotStarted", err)
+	}
+	if _, ok := unstarted.TurnAt(0); ok {
+		t.Fatal("unstarted TurnAt(0) should return false")
+	}
+
+	r, clk := newStartedRoom(t, 2, Config{HashInterval: 5, MaxHistoryTurns: 12})
+	for i := 0; i < 10; i++ {
+		if i == 2 || i == 6 || i == 8 {
+			mustSubmit(t, r, 0, uint32(i), cmd(protocol.KindStop, 1, byte(i), 0))
+		}
+		r.Touch(0)
+		r.Touch(1)
+		step(r, clk)
+	}
+
+	// TurnAt returns cloned turns and false for out-of-range ticks.
+	tr2, ok := r.TurnAt(2)
+	if !ok || tr2.Tick != 2 || len(tr2.Commands) != 1 || tr2.Commands[0].Body[1] != 2 {
+		t.Fatalf("TurnAt(2) = %+v ok=%v", tr2, ok)
+	}
+	tr2.Commands[0].Body[1] = 99
+	tr2Again, ok := r.TurnAt(2)
+	if !ok || tr2Again.Commands[0].Body[1] != 2 {
+		t.Fatalf("TurnAt aliased history: %+v", tr2Again)
+	}
+	if _, ok := r.TurnAt(10); ok {
+		t.Fatal("TurnAt(10) should return false before tick 10 is emitted")
+	}
+
+	// Without snapshot, delay=4 -> cutoff=6, returns ticks 0..5.
+	w, snap, turnsBuf, cutoff, err := r.SpectatorCatchUp(4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.Type != "welcome" || w.PlayerID != SpectatorPlayerID || w.PlayerCount != 2 || w.StartTick != 0 {
+		t.Fatalf("unexpected spectator welcome: %+v", w)
+	}
+	if snap != nil || cutoff != 6 || len(turnsBuf) != 6 || turnsBuf[0].Tick != 0 || turnsBuf[5].Tick != 5 {
+		t.Fatalf("no-snap catchup: snap=%v cutoff=%d len=%d", snap, cutoff, len(turnsBuf))
+	}
+
+	// Store snapshot at tick 8 (> cutoff 6) -> must NOT be exposed to delayed spectators!
+	if err := r.StoreSnapshot(0, 8, 0xAAAA, []byte("snap-8")); err != nil {
+		t.Fatal(err)
+	}
+	w, snap, turnsBuf, cutoff, err = r.SpectatorCatchUp(4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap != nil || w.StartTick != 0 || cutoff != 6 || len(turnsBuf) != 6 {
+		t.Fatalf("future snap leaked: w=%+v snap=%v cutoff=%d len=%d", w, snap, cutoff, len(turnsBuf))
+	}
+
+	// Store snapshot at tick 5 (by using a room where snapshot is at <= cutoff):
+	r2, clk2 := newStartedRoom(t, 2, Config{HashInterval: 5, MaxHistoryTurns: 12})
+	for i := 0; i < 10; i++ {
+		r2.Touch(0)
+		r2.Touch(1)
+		step(r2, clk2)
+	}
+	if err := r2.StoreSnapshot(0, 5, 0xBBBB, []byte("snap-5")); err != nil {
+		t.Fatal(err)
+	}
+	w2, snap2, turnsBuf2, cutoff2, err := r2.SpectatorCatchUp(3) // cutoff = 7
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w2.StartTick != 5 || snap2 == nil || snap2.Tick != 5 || string(snap2.Data) != "snap-5" || cutoff2 != 7 {
+		t.Fatalf("snap catchup: w=%+v snap=%+v cutoff=%d", w2, snap2, cutoff2)
+	}
+	if len(turnsBuf2) != 2 || turnsBuf2[0].Tick != 5 || turnsBuf2[1].Tick != 6 {
+		t.Fatalf("snap buffered turns = %+v, want [5 6]", turnsBuf2)
+	}
+
+	// Large delay clamps cutoff to 0.
+	w3, snap3, turnsBuf3, cutoff3, err := r2.SpectatorCatchUp(999)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w3.StartTick != 0 || snap3 != nil || cutoff3 != 0 || len(turnsBuf3) != 0 {
+		t.Fatalf("clamped catchup: w=%+v snap=%v cutoff=%d len=%d", w3, snap3, cutoff3, len(turnsBuf3))
+	}
+
+	// Advancing past MaxHistoryTurns evicts tick 0 from TurnAt.
+	for i := 0; i < 6; i++ {
+		r.Touch(0)
+		r.Touch(1)
+		step(r, clk)
+	}
+	if _, ok := r.TurnAt(0); ok {
+		t.Fatal("TurnAt(0) should return false after ring wrap")
+	}
+	if _, ok := r.TurnAt(4); !ok {
+		t.Fatal("TurnAt(4) should still be retained after 16 ticks with cap 12")
+	}
+}
