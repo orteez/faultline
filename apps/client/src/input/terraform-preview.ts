@@ -33,6 +33,7 @@ export const REASON_LABELS: Readonly<Record<TerraformReason, string>> = {
   bedrock: "Protected bedrock",
   footprint: "Blocked by structure",
   anchor_zone: "Protected anchor zone",
+  allied_anchor_zone: "Ally base zone",
   no_change: "Already at limit",
   insufficient_supply: "Not enough Supply",
   walls_in_hub: "Would wall in a hub",
@@ -138,7 +139,15 @@ export class TerraformPreviewer {
   }
 
   /** Evaluates a brush edit at `(cx, cy)` with Chebyshev radius `radius` and `delta` (+1, -1, 0=ramp). */
-  preview(cx: number, cy: number, radius: number, delta: number, player: number, charge = true): PreviewSummary {
+  preview(
+    cx: number,
+    cy: number,
+    radius: number,
+    delta: number,
+    player: number,
+    charge = true,
+    teams?: Uint8Array,
+  ): PreviewSummary {
     const cells =
       cx < 0 || cy < 0 || cx >= this.world.width || cy >= this.world.height
         ? [-1]
@@ -147,6 +156,7 @@ export class TerraformPreviewer {
       player,
       charge,
       baseCost: this.dozerCost,
+      teams,
     });
     return {
       ...res,

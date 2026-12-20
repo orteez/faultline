@@ -1,5 +1,5 @@
 import type { MatchStateDisaster } from "@faultline/sim";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DisasterBanner, formatDisasterBanner } from "../src/ui/disaster-banner.ts";
 import { formatNetworkStatus, MultiplayerPanel } from "../src/ui/multiplayer-panel.ts";
 
@@ -148,6 +148,40 @@ describe("formatNetworkStatus", () => {
     });
   });
 
+  it("shows Spectating dotLabel when spectating is true", () => {
+    expect(
+      formatNetworkStatus({
+        inMultiplayer: true,
+        connectionState: "connected",
+        spectating: true,
+        rttMs: 48,
+        inputDelayTicks: 2,
+      }),
+    ).toEqual({
+      visible: true,
+      dotColor: "ok",
+      dotLabel: "Spectating",
+      rttText: "48 ms",
+      delayText: "2t",
+      bannerKind: "none",
+      bannerText: "",
+      showDownloadReport: false,
+      takeoverBadges: [],
+    });
+
+    expect(
+      formatNetworkStatus({
+        inMultiplayer: true,
+        connectionState: "idle",
+        spectating: true,
+      }),
+    ).toMatchObject({
+      visible: true,
+      dotColor: "idle",
+      dotLabel: "Spectating",
+    });
+  });
+
   it("gracefully constructs and operates MultiplayerPanel in Node without document", () => {
     const panel = new MultiplayerPanel();
     expect(panel.isOpen).toBe(false);
@@ -158,10 +192,251 @@ describe("formatNetworkStatus", () => {
     panel.hide();
     expect(panel.isOpen).toBe(false);
     panel.setLobbyState({ joinCode: "WXYZ", shareUrl: "https://example.test/?join=WXYZ", queuing: true });
-    const view = panel.setNetworkStatus({ inMultiplayer: true, connectionState: "connected", rttMs: 33 });
+    panel.setRecentReplays([
+      {
+        id: "r1",
+        name: "Test Match",
+        savedAtMs: 1000,
+        mapId: "basin",
+        mode: "2v2",
+        ticks: 1800,
+        seed: 7,
+        bytes: 2048,
+      },
+    ]);
+    const view = panel.setNetworkStatus({
+      inMultiplayer: true,
+      connectionState: "connected",
+      rttMs: 33,
+      spectating: true,
+    });
     expect(view.rttText).toBe("33 ms");
+    expect(view.dotLabel).toBe("Spectating");
     expect(panel.networkStatus.visible).toBe(true);
     panel.showQuickPingToast({ playerId: 0, kind: "attack", x: 10, y: 20 });
+    panel.dispose();
+  });
+});
+
+interface FakeEl {
+  tagName: string;
+  id: string;
+  type: string;
+  value: string;
+  placeholder: string;
+  textContent: string;
+  title: string;
+  disabled: boolean;
+  style: Record<string, string>;
+  attributes: Record<string, string>;
+  children: FakeEl[];
+  listeners: Map<string, Array<(event: { target: FakeEl }) => void>>;
+  appendChild: (child: FakeEl) => FakeEl;
+  append: (...nodes: FakeEl[]) => void;
+  replaceChildren: (...nodes: FakeEl[]) => void;
+  setAttribute: (k: string, v: string) => void;
+  addEventListener: (event: string, fn: (event: { target: FakeEl }) => void) => void;
+  click: () => void;
+  remove: () => void;
+}
+
+function createFakeDom() {
+  const makeEl = (tag: string): FakeEl => {
+    const el: FakeEl = {
+      tagName: tag.toUpperCase(),
+      id: "",
+      type: "",
+      value: "",
+      placeholder: "",
+      textContent: "",
+      title: "",
+      disabled: false,
+      style: {},
+      attributes: {},
+      children: [],
+      listeners: new Map(),
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      },
+      append(...nodes) {
+        this.children.push(...nodes);
+      },
+      replaceChildren(...nodes) {
+        this.children = [...nodes];
+      },
+      setAttribute(k, v) {
+        this.attributes[k] = v;
+      },
+      addEventListener(event, fn) {
+        const list = this.listeners.get(event) ?? [];
+        list.push(fn);
+        this.listeners.set(event, list);
+      },
+      click() {
+        for (const fn of this.listeners.get("click") ?? []) {
+          fn({ target: this });
+        }
+      },
+      remove() {
+        const idx = body.children.indexOf(this);
+        if (idx >= 0) body.children.splice(idx, 1);
+      },
+    };
+    return el;
+  };
+  const body = makeEl("body");
+  return {
+    document: {
+      body,
+      createElement: (tag: string) => makeEl(tag),
+    },
+    body,
+  };
+}
+
+function findEls(root: FakeEl, pred: (el: FakeEl) => boolean): FakeEl[] {
+  const out: FakeEl[] = [];
+  if (pred(root)) out.push(root);
+  for (const child of root.children) {
+    out.push(...findEls(child, pred));
+  }
+  return out;
+}
+
+function must<T>(value: T | undefined, label: string): T {
+  if (value === undefined) {
+    throw new Error(`Expected ${label} to be defined`);
+  }
+  return value;
+}
+
+describe("MultiplayerPanel DOM behavior", () => {
+  const originalDocument = globalThis.document;
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, "document", {
+      value: originalDocument,
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  it("supports mode selector, spectate button, recent replays list, and hides quick pings while spectating", () => {
+    const { document, body } = createFakeDom();
+    Object.defineProperty(globalThis, "document", { value: document, configurable: true, writable: true });
+
+    const onCreateMatch = vi.fn();
+    const onQuickPlay = vi.fn();
+    const onConnectDirect = vi.fn();
+    const onSpectateMatch = vi.fn();
+    const onPlayLocalReplay = vi.fn();
+
+    const panel = new MultiplayerPanel({
+      defaultRelayUrl: "ws://relay.test/ws",
+      onCreateMatch,
+      onQuickPlay,
+      onConnectDirect,
+      onSpectateMatch,
+      onPlayLocalReplay,
+    });
+
+    const modal = must(
+      body.children.find((el) => el.id === "multiplayer-modal"),
+      "multiplayer modal",
+    );
+    const hudStrip = must(
+      body.children.find((el) => el.id === "network-hud-strip"),
+      "network hud strip",
+    );
+
+    // Default mode is 1v1; switching to 2v2 propagates to Create and Quick Play.
+    const mode2v2 = must(
+      findEls(modal, (el) => el.tagName === "BUTTON" && el.attributes["data-mode"] === "2v2")[0],
+      "2v2 mode button",
+    );
+    mode2v2.click();
+    expect(mode2v2.attributes["aria-pressed"]).toBe("true");
+
+    const quickPlayBtn = must(
+      findEls(modal, (el) => el.tagName === "BUTTON" && el.textContent === "Quick Play 2v2")[0],
+      "Quick Play 2v2 button",
+    );
+    quickPlayBtn.click();
+    expect(onQuickPlay).toHaveBeenCalledWith("2v2");
+
+    const createBtn = must(
+      findEls(modal, (el) => el.tagName === "BUTTON" && el.textContent === "Create Private Match")[0],
+      "Create Private Match button",
+    );
+    createBtn.click();
+    expect(onCreateMatch).toHaveBeenCalledWith("2v2");
+
+    // Direct Connect and Spectate Match share Relay URL and Match ID inputs.
+    const inputs = findEls(modal, (el) => el.tagName === "INPUT");
+    const relayInput = must(
+      inputs.find((el) => el.value === "ws://relay.test/ws"),
+      "relay URL input",
+    );
+    const matchInput = must(
+      inputs.find((el) => el.placeholder === "Match ID"),
+      "match ID input",
+    );
+    relayInput.value = "ws://live.test/ws";
+    matchInput.value = "match-99";
+
+    const directBtn = must(
+      findEls(modal, (el) => el.tagName === "BUTTON" && el.textContent === "Direct Connect")[0],
+      "Direct Connect button",
+    );
+    const spectateBtn = must(
+      findEls(modal, (el) => el.tagName === "BUTTON" && el.textContent === "Spectate Match")[0],
+      "Spectate Match button",
+    );
+    directBtn.click();
+    spectateBtn.click();
+    expect(onConnectDirect).toHaveBeenCalledWith("ws://live.test/ws", "match-99");
+    expect(onSpectateMatch).toHaveBeenCalledWith("ws://live.test/ws", "match-99");
+
+    // Recent Replays section populates and invokes onPlayLocalReplay with id.
+    panel.setRecentReplays([
+      {
+        id: "local-abc",
+        name: "Ridge Clash",
+        savedAtMs: 5000,
+        mapId: "ridge",
+        mode: "2v2",
+        ticks: 2400,
+        seed: 42,
+        bytes: 4096,
+      },
+    ]);
+    const replayBtn = must(
+      findEls(modal, (el) => el.tagName === "BUTTON" && el.attributes["data-replay-id"] === "local-abc")[0],
+      "recent replay button",
+    );
+    replayBtn.click();
+    expect(onPlayLocalReplay).toHaveBeenCalledWith("local-abc");
+
+    // Spectating shows badge and hides quick-ping buttons.
+    panel.setNetworkStatus({ inMultiplayer: true, connectionState: "connected", spectating: true, rttMs: 25 });
+    const specBadge = must(findEls(hudStrip, (el) => el.textContent === "Spectating")[0], "Spectating badge");
+    const attackBtn = must(
+      findEls(hudStrip, (el) => el.tagName === "BUTTON" && el.textContent === "Attack")[0],
+      "Attack ping button",
+    );
+    const pingRow = must(
+      hudStrip.children.find((child) => child.children.includes(attackBtn)),
+      "quick ping row",
+    );
+    expect(specBadge.style.display).toBe("inline-flex");
+    expect(pingRow.style.display).toBe("none");
+
+    // Non-spectator state hides badge and restores quick-ping buttons.
+    panel.setNetworkStatus({ inMultiplayer: true, connectionState: "connected", spectating: false, rttMs: 25 });
+    expect(specBadge.style.display).toBe("none");
+    expect(pingRow.style.display).toBe("flex");
+
     panel.dispose();
   });
 });
