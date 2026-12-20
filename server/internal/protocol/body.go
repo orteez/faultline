@@ -7,11 +7,11 @@ import (
 
 // Command kinds (WIRE.md section 4).
 const (
-	KindMove      uint8 = 1
-	KindAttack    uint8 = 2
-	KindBuild     uint8 = 3
-	KindTrain     uint8 = 4
-	KindTerraform uint8 = 5
+	KindMove          uint8 = 1
+	KindAttack        uint8 = 2
+	KindBuild         uint8 = 3
+	KindTrain         uint8 = 4
+	KindTerraform     uint8 = 5
 	KindCastPower     uint8 = 6
 	KindStop          uint8 = 7
 	KindPlayerControl uint8 = 8
