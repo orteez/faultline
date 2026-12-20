@@ -78,6 +78,67 @@ describe("applyTerraform", () => {
     expect(applyTerraform(w, c, 1).ok).toBe(true); // neutral (disaster)
   });
 
+  it("distinguishes allied vs enemy anchor zones in 2v2 and leaves the world byte-identical on reject (review R24)", () => {
+    const w = flatWorld(32, 32, [
+      [4, 4],
+      [27, 4],
+      [4, 27],
+      [27, 27],
+    ]);
+    const teams = new Uint8Array([0, 1, 0, 1]);
+    w.addAnchorZone(4, 27, 3, 2);
+    w.addAnchorZone(27, 4, 3, 1);
+    w.supply[0] = 100 << 16;
+    w.supply[1] = 100 << 16;
+    w.supply[3] = 100 << 16;
+
+    const p2Cells = cellsInSquare(w, 4, 27, 1);
+    const p1Cells = cellsInSquare(w, 27, 4, 1);
+
+    const hBefore = w.heights.slice();
+    const fBefore = w.flags.slice();
+    const sBefore = w.supply.slice();
+    const revBefore = w.chunkRevision.slice();
+    const regBefore = w.regions.cellRegion.slice();
+
+    // Teammate (player 0 -> player 2's anchor zone) is rejected with "allied_anchor_zone".
+    const allyRes = applyTerraform(w, p2Cells, 1, { player: 0, teams, charge: true });
+    expect(allyRes).toEqual({
+      ok: false,
+      reason: "allied_anchor_zone",
+      cost: 0,
+      changed: 0,
+      cell: Math.min(...p2Cells),
+    });
+    expect(previewTerraform(w, p2Cells, 1, { player: 0, teams, charge: true }).reason).toBe("allied_anchor_zone");
+
+    // Team 1 teammate (player 3 -> player 1's anchor zone) is also rejected with "allied_anchor_zone".
+    expect(applyTerraform(w, p1Cells, 1, { player: 3, teams, charge: true }).reason).toBe("allied_anchor_zone");
+
+    // Enemy (player 1 -> player 2's anchor zone) is rejected with "anchor_zone".
+    const enemyRes = applyTerraform(w, p2Cells, 1, { player: 1, teams, charge: true });
+    expect(enemyRes).toEqual({
+      ok: false,
+      reason: "anchor_zone",
+      cost: 0,
+      changed: 0,
+      cell: Math.min(...p2Cells),
+    });
+    expect(previewTerraform(w, p2Cells, 1, { player: 1, teams, charge: true }).reason).toBe("anchor_zone");
+
+    // World must remain byte-identical with no dirty chunks after all rejections.
+    expect(w.heights).toEqual(hBefore);
+    expect(w.flags).toEqual(fBefore);
+    expect(w.supply).toEqual(sBefore);
+    expect(w.chunkRevision).toEqual(revBefore);
+    expect(w.regions.cellRegion).toEqual(regBefore);
+    expect(w.takeDirtyChunks()).toEqual([]);
+
+    // Owner (player 2) and neutral edits are still permitted inside player 2's anchor zone.
+    expect(applyTerraform(w, [cellIndex(w, 4, 27)], 1, { player: 2, teams }).ok).toBe(true);
+    expect(applyTerraform(w, [cellIndex(w, 4, 27)], -1, { teams }).ok).toBe(true);
+  });
+
   it("rejects footprint cells", () => {
     const w = flatWorld(32, 32, [
       [2, 2],

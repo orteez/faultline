@@ -747,6 +747,7 @@ export class Sim {
           player: p,
           charge: this.config.chargeTerraform,
           baseCost: this.content.dozerCost,
+          teams: this.players.team,
         });
         ev.ok = res.ok;
         ev.reason = res.reason;

@@ -111,6 +111,11 @@ export function removeEntity(sim: Sim, id: number, killer: number): void {
     value = c.bCost[def];
     const node = e.node[id];
     if (node >= 0 && sim.nodeUser[node] === id) sim.nodeUser[node] = NO_ENTITY;
+    const partner = e.linkEntity[id];
+    if (partner !== NO_ENTITY) {
+      if (e.isAlive(partner) && e.linkEntity[partner] === id) e.linkEntity[partner] = NO_ENTITY;
+      e.linkEntity[id] = NO_ENTITY;
+    }
     const parent = e.parent[id];
     if (parent !== NO_ENTITY && sim.sockets[parent * SLOTS_PER_HUB + e.slot[id]] === id)
       sim.sockets[parent * SLOTS_PER_HUB + e.slot[id]] = NO_ENTITY;
@@ -145,6 +150,29 @@ function grantKillLp(sim: Sim, p: number, value: number): void {
     P.lpKill[p] -= per;
     P.lp[p]++;
   }
+}
+
+const VET_THRESHOLDS: readonly [number, number, number] = [200, 500, 1000];
+const TUNNEL_RADIUS_SQ = (4 * 65536) ** 2;
+
+function grantUnitXp(sim: Sim, id: number, baseXp: number): void {
+  const e = sim.world.entities;
+  const c = sim.content;
+  const p = e.owner[id];
+  const leader = p < sim.config.players ? sim.players.leader[p] : -1;
+  const bonusPct = leader >= 0 ? c.lVeterancyRatePct[leader] : 0;
+  const gain = Math.trunc((baseXp * (100 + bonusPct)) / 100);
+  if (gain <= 0) return;
+  const nextXp = Math.min(65535, e.xp[id] + gain);
+  e.xp[id] = nextXp;
+  let rank = e.vetRank[id];
+  while (rank < 3 && nextXp >= VET_THRESHOLDS[rank]) {
+    rank++;
+    const hpBoost = Math.trunc(c.uHp[e.def[id]] / 10);
+    e.maxHp[id] += hpBoost;
+    e.hp[id] = Math.min(e.maxHp[id], e.hp[id] + hpBoost);
+  }
+  e.vetRank[id] = rank;
 }
 
 /** Deals `dmg` to `t`. dtype -1 = leader power damage. Kills at hp ≤ 0. */
@@ -185,6 +213,35 @@ export function structuresSystem(sim: Sim): void {
         S.buildingsBuilt[p * S.nBuildings + e.def[id]]++;
       }
       continue;
+    }
+    e.ageTicks[id]++;
+    if (type === EntityType.Building && e.def[id] === c.tunnelDef && tick % 10 === 0) {
+      const partner = e.linkEntity[id];
+      if (partner !== NO_ENTITY && e.isAlive(partner) && e.buildLeft[partner] === 0) {
+        const tx = e.posX[id];
+        const ty = e.posY[id];
+        const px = e.posX[partner];
+        const py = e.posY[partner];
+        const pCell = cellOf(sim, partner);
+        if (!isBlockingTerrain(sim.world.terrain[pCell])) {
+          const myTeam = e.team[id];
+          for (let uid = 0; uid < hw; uid++) {
+            if (!e.alive[uid] || !e.isUnit(uid) || e.team[uid] !== myTeam || !e.moving[uid]) continue;
+            if ((c.uFlags[e.def[uid]] & UnitFlag.Flying) !== 0) continue;
+            const dux = e.posX[uid] - tx;
+            const duy = e.posY[uid] - ty;
+            if (dux * dux + duy * duy > TUNNEL_RADIUS_SQ) continue;
+            const gdxA = e.targetX[uid] - tx;
+            const gdyA = e.targetY[uid] - ty;
+            const gdxB = e.targetX[uid] - px;
+            const gdyB = e.targetY[uid] - py;
+            if (gdxB * gdxB + gdyB * gdyB < gdxA * gdxA + gdyA * gdyA) {
+              e.posX[uid] = px;
+              e.posY[uid] = py;
+            }
+          }
+        }
+      }
     }
     const node = e.node[id];
     if (node >= 0) {
@@ -303,6 +360,9 @@ export function combatSystem(sim: Sim): void {
       if (e.buildLeft[id] > 0) continue;
       dmg = c.bDamage[def];
       if (dmg <= 0) continue;
+      if (type === EntityType.Building && def === c.seedPodDef) {
+        dmg += 5 * Math.min(4, Math.trunc(e.ageTicks[id] / 400));
+      }
       range = c.bRange[def];
       sight = range + Math.trunc((range * c.hgRangePct) / 100);
       dtype = c.bDamageType[def];
@@ -359,13 +419,29 @@ export function combatSystem(sim: Sim): void {
       let d = Math.trunc((dmg * c.matrix[dtype * 4 + armor]) / 100);
       if (isUnit && e.statusUntil[base + StatusSlot.DamageBuff] > tick)
         d += Math.trunc((d * e.statusMag[base + StatusSlot.DamageBuff]) / 100);
+      if (isUnit && e.vetRank[id] > 0) d += Math.trunc((d * e.vetRank[id] * 10) / 100);
       if (dtype === EXPLOSIVE && armor === ArmorClass.Structure) {
         const leader = P.leader[e.owner[id]];
         if (leader >= 0) d += Math.trunc((d * c.lExplosiveStructurePct[leader]) / 100);
       }
       if (myH < tH) d -= Math.trunc((d * c.hgDamageReductionPct) / 100);
-      damageEntity(sim, t, Math.max(d, 1), e.owner[id], dtype, isUnit ? def : -1);
-      if (!e.alive[t]) {
+      if (tIsUnit && e.burrowed[t] !== 0) d -= Math.trunc((d * 20) / 100);
+      const finalDmg = Math.max(d, 1);
+      damageEntity(sim, t, finalDmg, e.owner[id], dtype, isUnit ? def : -1);
+      const targetKilled = !e.alive[t];
+      if (isUnit && e.alive[id]) {
+        grantUnitXp(sim, id, finalDmg + (targetKilled ? 100 : 0));
+      }
+      if (
+        isUnit &&
+        (c.uFlags[def] & UnitFlag.MakesCraters) !== 0 &&
+        (!tIsUnit || (c.uFlags[e.def[t]] & UnitFlag.Flying) === 0) &&
+        sim.rngs.combat.chance(1, 4)
+      ) {
+        const tCell = (e.posY[t] >> CELL_POS_SHIFT) * W + (e.posX[t] >> CELL_POS_SHIFT);
+        applyTerraform(w, [tCell], -1, { player: NEUTRAL_PLAYER, charge: false });
+      }
+      if (targetKilled) {
         e.target[id] = NO_ENTITY;
         e.engaged[id] = 0;
       }
@@ -692,10 +768,22 @@ export function movementSystem(sim: Sim): void {
     const leader = p < sim.config.players ? P.leader[p] : -1;
     const cell = (e.posY[id] >> CELL_POS_SHIFT) * W + (e.posX[id] >> CELL_POS_SHIFT);
     const terrain = w.terrain[cell];
+    const isInfantry = c.uArmor[def] === ArmorClass.Infantry;
+    const canBurrow = isInfantry && leader >= 0 && c.lInfantryBurrow[leader] !== 0;
+    if (canBurrow) {
+      if (e.moving[id] === 0 && e.engaged[id] === 0 && (e.lastHit[id] < 0 || tick >= e.lastHit[id] + 60)) {
+        e.burrowed[id] = 1;
+      } else {
+        e.burrowed[id] = 0;
+      }
+    } else if (e.burrowed[id] !== 0) {
+      e.burrowed[id] = 0;
+    }
     if (everySecond && e.hp[id] < e.maxHp[id]) {
       let heal = 0;
       if (e.statusUntil[base + StatusSlot.Heal] > tick) heal += e.statusMag[base + StatusSlot.Heal];
       if (leader >= 0 && terrain === TerrainType.Forest) heal += c.lForestHealPerSec[leader];
+      if (e.burrowed[id] !== 0) heal += 3;
       if (heal > 0) e.hp[id] = Math.min(e.maxHp[id], e.hp[id] + heal);
     }
     if (e.order[id] === Order.Terraform) {
@@ -715,11 +803,17 @@ export function movementSystem(sim: Sim): void {
     }
     if (!e.moving[id] || e.engaged[id]) continue;
     if (e.statusUntil[base + StatusSlot.Stun] > tick || e.statusUntil[base + StatusSlot.Root] > tick) continue;
+    if (c.uArmor[def] === ArmorClass.Vehicle && statusActive(sim, id, StatusSlot.VehicleBlock)) continue;
     const flying = (c.uFlags[def] & UnitFlag.Flying) !== 0;
+    if (!flying && (c.uFlags[def] & UnitFlag.FlattensForest) !== 0 && terrain === TerrainType.Forest) {
+      w.terrain[cell] = TerrainType.Grass;
+      w.markChunkDirty(chunkOfCell(w, cell));
+    }
     let pct = 100;
     if (!flying) {
       if (terrain === TerrainType.Water) {
-        if (leader < 0 || !c.lWaterImmune[leader]) pct -= c.waterSlowPct;
+        if ((c.uFlags[def] & UnitFlag.SwimsFloods) === 0 && (leader < 0 || !c.lWaterImmune[leader]))
+          pct -= c.waterSlowPct;
       } else if (terrain === TerrainType.Mud) pct -= c.mudSlowPct;
     }
     if (e.statusUntil[base + StatusSlot.Slow] > tick)
@@ -743,6 +837,7 @@ function dozerEdit(sim: Sim, id: number): void {
     player: p,
     charge: sim.config.chargeTerraform,
     baseCost: sim.content.dozerCost,
+    teams: sim.players.team,
   });
   if (res.ok) {
     sim.stats.terraformEdits[p]++;
@@ -1004,11 +1099,12 @@ function executeEffect(sim: Sim, i: number): void {
         if (!e.alive[id] || !e.isUnit(id) || !inShape(sim, id, global) || !affected(sim, id, p, ef.affects)) continue;
         if (ef.condition === "highGround" && w.heights[cellOf(sim, id)] < c.tuning.highGroundLevel) continue;
         if (ef.condition === "inForest" && w.terrain[cellOf(sim, id)] !== TerrainType.Forest) continue;
+        if (ef.status === "aircraftSlow" && (c.uFlags[e.def[id]] & UnitFlag.Flying) === 0) continue;
         if (ef.status === "knockback") {
           knockback(sim, id, cx, cy, ef.magnitude);
           continue;
         }
-        if (slot < 0) continue; // reveal / blind / vehicleBlock / aircraftSlow: no fog or blocking layer yet
+        if (slot < 0) continue; // reveal / blind: no fog layer yet
         const s = id * STATUS_SLOTS + slot;
         if (e.statusUntil[s] < until) e.statusUntil[s] = until;
         e.statusMag[s] = ef.magnitude;
@@ -1021,6 +1117,25 @@ function executeEffect(sim: Sim, i: number): void {
       const b = source.spawnBuilding[k];
       const x = cx * 2 * 65536 + 65536;
       const y = cy * 2 * 65536 + 65536;
+      if (b === c.tunnelDef && ef.count === 2) {
+        const x2 = cx2 * 2 * 65536 + 65536;
+        const y2 = cy2 * 2 * 65536 + 65536;
+        const id0 = sim.spawnStructure(b, p, x, y, 0);
+        const id1 = sim.spawnStructure(b, p, x2, y2, 0);
+        if (id0 !== NO_ENTITY) {
+          completeStructure(sim, id0);
+          if (ef.lifetimeTicks > 0) e.expire[id0] = sim.tick + ef.lifetimeTicks;
+        }
+        if (id1 !== NO_ENTITY) {
+          completeStructure(sim, id1);
+          if (ef.lifetimeTicks > 0) e.expire[id1] = sim.tick + ef.lifetimeTicks;
+        }
+        if (id0 !== NO_ENTITY && id1 !== NO_ENTITY) {
+          e.linkEntity[id0] = id1;
+          e.linkEntity[id1] = id0;
+        }
+        return;
+      }
       for (let j = 0; j < ef.count; j++) {
         const ox = ((j % 3) - 1) * 2 * 65536;
         const oy = (((j / 3) | 0) - 0) * 2 * 65536;
@@ -1043,7 +1158,9 @@ function statusSlotOf(s: string): number {
   switch (s) {
     case "slow":
     case "aircraftSlow":
-      return s === "slow" ? StatusSlot.Slow : -1;
+      return StatusSlot.Slow;
+    case "vehicleBlock":
+      return StatusSlot.VehicleBlock;
     case "haste":
       return StatusSlot.Haste;
     case "stun":

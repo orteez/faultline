@@ -190,12 +190,14 @@ export type ToWorker =
   | { type: "setRunning"; running: boolean }
   /** Request an export of the recorded turns and checkpoint hashes for the current match. */
   | { type: "exportReplay" }
-  /** Local playback speed multiplier (clamped to 1..4). */
+  /** Local playback speed multiplier (clamped to 0.5..4). */
   | { type: "setSpeed"; multiplier: number }
   /** Serialize the live simulation into a full `FLS1` binary snapshot (ADR-0014 §2). */
   | { type: "captureState" }
   /** Restore a full `FLS1` snapshot and synchronously fast-forward through any missed turns. */
-  | { type: "restoreState"; snapshot: ArrayBuffer; fastForwardTurns?: RecordedTurn[] };
+  | { type: "restoreState"; snapshot: ArrayBuffer; fastForwardTurns?: RecordedTurn[] }
+  /** Seek an active local replay to `targetTick` via indexed `FLS1` snapshots (ADR-0014 §4). */
+  | { type: "seekReplay"; targetTick: number };
 
 export interface TerrainPayload {
   /** Chunk ids included, ascending. */

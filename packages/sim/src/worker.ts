@@ -113,6 +113,9 @@ export class SimHost {
   private simClockMs = 0;
   private lastPumpNow = 0;
   private isReplay = false;
+  private maxReplayTick = 0;
+  private readonly replayTurnLog = new Map<number, Command[]>();
+  private readonly replayIndex: { tick: number; bytes: Uint8Array }[] = [];
   private readonly recordedTurns: RecordedTurn[] = [];
   private readonly recordedCheckpoints: RecordedCheckpoint[] = [];
   private readonly stateSnapshots: { tick: number; hash: number; bytes: Uint8Array }[] = [];
@@ -197,6 +200,9 @@ export class SimHost {
       case "restoreState":
         this.restoreState(msg.snapshot, msg.fastForwardTurns);
         return;
+      case "seekReplay":
+        this.seekReplay(msg.targetTick);
+        return;
     }
   }
 
@@ -222,14 +228,24 @@ export class SimHost {
     this.recordedTurns.length = 0;
     this.recordedCheckpoints.length = 0;
     this.stateSnapshots.length = 0;
+    this.replayTurnLog.clear();
+    this.replayIndex.length = 0;
+    this.maxReplayTick = 0;
     this.recordedCheckpoints.push({ tick: s.tick, hash: s.stateHash() });
     this.lastRecordedCheckpointTick = s.tick;
     if (msg.replayTurns) {
+      let maxTick = 0;
       for (const t of msg.replayTurns) {
+        if (t.tick > maxTick) maxTick = t.tick;
         const existing = this.turns.get(t.tick);
         if (existing) existing.push(...t.commands);
         else this.turns.set(t.tick, t.commands.slice());
+        const logged = this.replayTurnLog.get(t.tick);
+        if (logged) logged.push(...t.commands);
+        else this.replayTurnLog.set(t.tick, t.commands.slice());
       }
+      this.maxReplayTick = maxTick;
+      this.replayIndex.push({ tick: 0, bytes: serializeSimState(s) });
     }
     const factory = this.botFactoryOverride ?? registeredBotFactory;
     if (this.mode === "local" && !this.isReplay && factory && msg.aiPlayers) {
@@ -280,7 +296,7 @@ export class SimHost {
   }
 
   private setSpeed(multiplier: number): void {
-    const nextSpeed = Number.isFinite(multiplier) ? Math.max(1, Math.min(4, multiplier)) : 1;
+    const nextSpeed = Number.isFinite(multiplier) ? Math.max(0.5, Math.min(4, multiplier)) : 1;
     if (nextSpeed === this.speedMultiplier) return;
     this.advanceClock(this.env.now());
     this.speedMultiplier = nextSpeed;
@@ -360,6 +376,60 @@ export class SimHost {
     for (const tick of [...this.turns.keys()]) {
       if (tick < restored.tick) this.turns.delete(tick);
     }
+    const w = restored.world;
+    const allChunks = Array.from({ length: w.chunkCount }, (_, i) => i);
+    const p = terrainPayload(restored, allChunks);
+    this.env.post({ type: "terrain", tick: restored.tick, ...p }, [
+      p.chunks.buffer,
+      p.heights.buffer,
+      p.terrain.buffer,
+      p.flags.buffer,
+    ]);
+    w.takeDirtyChunks();
+    this.env.post({ type: "matchState", ...buildMatchState(restored) });
+    this.publishFrame(restored, 0);
+    this.env.post({
+      type: "restored",
+      tick: restored.tick,
+      hash: restored.stateHash(),
+      fastForwardTicks: restored.tick - startTick,
+    });
+  }
+
+  private cacheReplaySnapshot(s: Sim): void {
+    if (this.replayIndex.some((entry) => entry.tick === s.tick)) return;
+    if (this.replayIndex.length >= 40) return;
+    this.replayIndex.push({ tick: s.tick, bytes: serializeSimState(s) });
+    this.replayIndex.sort((a, b) => a.tick - b.tick);
+  }
+
+  private seekReplay(rawTargetTick: number): void {
+    if (!this.isReplay || !this.simRef) return;
+    const upper = Math.max(this.maxReplayTick, this.simRef.tick, Math.max(0, Math.floor(rawTargetTick)));
+    const targetTick = Math.max(0, Math.min(upper, Math.floor(rawTargetTick)));
+    let base = this.replayIndex[0];
+    for (let i = 1; i < this.replayIndex.length; i++) {
+      const entry = this.replayIndex[i];
+      if (entry.tick <= targetTick && (!base || entry.tick > base.tick)) base = entry;
+    }
+    if (!base) return;
+    const restored = deserializeSimState(base.bytes, this.simRef.content.source);
+    const startTick = restored.tick;
+    while (restored.tick < targetTick) {
+      const cmds = this.replayTurnLog.get(restored.tick) ?? [];
+      restored.step(cmds);
+      if (restored.tick > 0 && restored.tick % SNAPSHOT_STATE_INTERVAL_TICKS === 0) {
+        this.cacheReplaySnapshot(restored);
+      }
+    }
+    this.simRef = restored;
+    this.outcomeSent = restored.outcome !== null;
+    this.turns.clear();
+    for (const [tick, cmds] of this.replayTurnLog) {
+      if (tick >= restored.tick) this.turns.set(tick, cmds.slice());
+    }
+    this.relayRef?.start(this.simClockMs, restored.tick);
+    if (!this.running) this.relayRef?.pause();
     const w = restored.world;
     const allChunks = Array.from({ length: w.chunkCount }, (_, i) => i);
     const p = terrainPayload(restored, allChunks);
@@ -490,6 +560,7 @@ export class SimHost {
       const hash = s.stateHash();
       this.stateSnapshots.push({ tick: s.tick, hash, bytes });
       if (this.stateSnapshots.length > 2) this.stateSnapshots.shift();
+      if (this.isReplay) this.cacheReplaySnapshot(s);
       const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
       this.env.post({ type: "stateSnapshot", tick: s.tick, hash, snapshot: buf, automatic: true }, [buf]);
     }
