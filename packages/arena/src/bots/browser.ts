@@ -9,5 +9,7 @@ export {
   type Bot,
   type BotContext,
   type BotParams,
+  DIFFICULTY_NAMES,
+  type Difficulty,
   getBot,
 } from "./index.ts";
