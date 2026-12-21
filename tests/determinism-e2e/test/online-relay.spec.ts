@@ -6,6 +6,7 @@ import {
   CommandKind,
   decodeMessage,
   encodeMessage,
+  type MatchDescriptor,
   MsgType,
   NO_UNIT,
   PlayerControlMode,
@@ -97,6 +98,22 @@ function decodeWsFrames(client: WsClient, onFrame: (opcode: number, payload: Buf
 interface TestRelayHandle {
   port: number;
   close: () => Promise<void>;
+}
+
+function testDescriptor(matchId: string): MatchDescriptor {
+  return {
+    v: 1,
+    matchId,
+    versions: { sim: 0, protocol: PROTOCOL_VERSION, content: 0 },
+    seed: 202604,
+    mode: "1v1",
+    map: { id: "procedural", hash: 0 },
+    slots: [
+      { slot: 0, team: 0, leader: "terra", controller: "human" },
+      { slot: 1, team: 1, leader: "mara", controller: "human" },
+    ],
+    rules: { disasters: "off", startingSupply: 600, allowUnitlessTerraform: true },
+  };
 }
 
 /**
@@ -220,12 +237,12 @@ async function startTestRelay(): Promise<TestRelayHandle> {
                 type: "welcome",
                 protocolVersion: PROTOCOL_VERSION,
                 playerId: SPECTATOR_PLAYER_ID,
-                matchId: parsed.matchId ?? "e2e-online",
-                seed: 202604,
+                descriptor: testDescriptor(parsed.matchId ?? "e2e-online"),
+                resumeToken: "",
                 tickHz: 20,
                 inputDelayTicks: 3,
-                playerCount: 2,
-                serverTimeMs: Date.now(),
+                hashIntervalTicks: 50,
+                startTick: 0,
               }),
             );
             client.sendText(JSON.stringify({ type: "start", startTick: 0, players: [0, 1] }));
@@ -242,12 +259,12 @@ async function startTestRelay(): Promise<TestRelayHandle> {
                 type: "welcome",
                 protocolVersion: PROTOCOL_VERSION,
                 playerId,
-                matchId: parsed.matchId ?? "e2e-online",
-                seed: 202604,
+                descriptor: testDescriptor(parsed.matchId ?? "e2e-online"),
+                resumeToken: "",
                 tickHz: 20,
                 inputDelayTicks: 3,
-                playerCount: 2,
-                serverTimeMs: Date.now(),
+                hashIntervalTicks: 50,
+                startTick: 0,
               }),
             );
             if (players.length === 2) {

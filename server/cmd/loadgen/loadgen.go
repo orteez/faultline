@@ -543,7 +543,7 @@ func runClient(ctx context.Context, wsURL, matchID string, cfg Config, seed int6
 			stats.latenciesMs = append(stats.latenciesMs, slipMs)
 
 			if v.Tick%hashInterval == 0 {
-				h := protocol.Hash{Tick: v.Tick, StateHash: checkpointHash(welcome.Seed, v.Tick)}
+				h := protocol.Hash{Tick: v.Tick, StateHash: checkpointHash(welcome.Descriptor.Seed, v.Tick)}
 				enqueue(queuedFrame{typ: websocket.MessageBinary, data: h.Encode()})
 			}
 		}

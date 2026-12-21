@@ -66,7 +66,7 @@ const BRUSH_RADIUS = 1;
 import type {
   DesyncControlMessage,
   QuickPingControlMessage,
-  ResumeSnapshotControlMessage,
+  ResumeStateControlMessage,
   SnapshotRequestControlMessage,
   TurnPacket,
 } from "@faultline/protocol";
@@ -75,7 +75,7 @@ export interface EarlyRelayEvents {
   desync: DesyncControlMessage | null;
   quickPings: QuickPingControlMessage[];
   snapshotRequests: SnapshotRequestControlMessage[];
-  resume: { snapshotBytes: Uint8Array; bufferedTurns: TurnPacket[]; meta: ResumeSnapshotControlMessage } | null;
+  resume: { snapshotBytes: Uint8Array; bufferedTurns: TurnPacket[]; meta: ResumeStateControlMessage } | null;
 }
 
 export interface StartGameOptions {
@@ -646,7 +646,7 @@ export async function startGame(
         playerId: localPlayer,
         simVersion: info.simVersion,
         contentVersion: info.contentVersion,
-        seed: opts.welcome?.seed ?? 0,
+        seed: opts.welcome?.descriptor.seed ?? 0,
         hashes: desyncHashes,
       });
       void apiClient.submitDesync(report).catch(() => {});

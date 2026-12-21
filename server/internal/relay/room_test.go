@@ -635,7 +635,7 @@ func TestTurnAtAndSpectatorCatchUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w.Type != "welcome" || w.PlayerID != SpectatorPlayerID || w.PlayerCount != 2 || w.StartTick != 0 {
+	if w.Type != "welcome" || w.PlayerID != SpectatorPlayerID || len(w.Descriptor.Slots) != 2 || w.StartTick != 0 {
 		t.Fatalf("unexpected spectator welcome: %+v", w)
 	}
 	if snap != nil || cutoff != 6 || len(turnsBuf) != 6 || turnsBuf[0].Tick != 0 || turnsBuf[5].Tick != 5 {

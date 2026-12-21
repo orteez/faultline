@@ -1,4 +1,4 @@
-# Faultline wire format (PROTOCOL_VERSION = 2)
+# Faultline wire format (PROTOCOL_VERSION = 3)
 
 This file is the single source of truth for the network wire format. The TypeScript
 implementation lives in `packages/protocol/src/` and the Go mirror in
@@ -23,20 +23,23 @@ Client → server, first frame after the socket opens:
 ```json
 {
   "type": "hello",
-  "protocolVersion": 2,
+  "protocolVersion": 3,
   "simVersion": 5,
   "contentVersion": 305419896,
   "matchId": "abc123",
   "token": "opaque-or-empty",
   "clientBuild": "0.1.0-alpha.0",
-  "resume": false,
+  "resume": true,
+  "resumeToken": "00112233445566778899aabbccddeeff",
   "playerId": 0,
   "role": "player"
 }
 ```
 
 - `protocolVersion`, `simVersion`: integers. `contentVersion`: u32 integer (FNV-1a of canonical content JSON).
-- Optional fields: `resume` (boolean, reconnect to an active match), `playerId` (slot being resumed), `role` (`"player"` | `"spectator"`).
+- Optional fields: `resume` (boolean, reconnect to an active match), `resumeToken` (32 lowercase hex chars from the
+  last `welcome`; required by the relay when `resume` is true, ADR-0028), `playerId` (ignored on resume: the token names
+  the slot), `role` (`"player"` | `"spectator"`).
 - The relay rejects the connection if `protocolVersion` differs from its own. `simVersion`
   and `contentVersion` must match **every other player in the match** (the relay compares,
   it does not need to know the values itself).
@@ -47,8 +50,8 @@ Server → client on success:
 {
   "type": "welcome",
   "playerId": 0,
-  "playerCount": 2,
-  "seed": 123456789,
+  "descriptor": { "v": 1, "...": "see §2.1" },
+  "resumeToken": "00112233445566778899aabbccddeeff",
   "tickHz": 20,
   "inputDelayTicks": 3,
   "hashIntervalTicks": 50,
@@ -56,17 +59,99 @@ Server → client on success:
 }
 ```
 
-Server → client on failure (socket is then closed with code 4000 + reason index):
+`descriptor` replaces the v2 `seed` and `playerCount`. `resumeToken` is 128 random bits as 32 lowercase hex chars, or
+`""` when the connection cannot resume (spectators). The relay stores only its SHA-256, issues a new one on each
+resume, and keeps the previous one valid until the client's first message on the new connection (ADR-0028).
+
+> Staged rollout: until the relay reads tickets, it sends a stand-in descriptor (only `seed`, the slot count and
+> `versions` are meaningful) and an empty `resumeToken`.
+
+Server → client on failure (socket is then closed with code 4000 + reason index). `setup_mismatch` can also follow
+`welcome`, when a tick-0 hash disagrees; no TURN has been sent at that point.
 
 ```json
 { "type": "reject", "reason": "protocol_mismatch" }
 ```
 
-Reasons: `protocol_mismatch`, `sim_mismatch`, `content_mismatch`, `match_full`, `bad_token`, `match_not_found`.
+| Code | Reason              | Meaning                                                            |
+| ---: | ------------------- | ------------------------------------------------------------------ |
+| 4000 | `protocol_mismatch` | `protocolVersion` differs from the relay's                         |
+| 4001 | `sim_mismatch`      | `simVersion` differs from the match                                |
+| 4002 | `content_mismatch`  | `contentVersion` differs from the match                            |
+| 4003 | `match_full`        | No free slot                                                       |
+| 4004 | `bad_token`         | Ticket invalid or expired                                          |
+| 4005 | `match_not_found`   | No such room                                                       |
+| 4006 | `setup_mismatch`    | Ticket descriptor differs from the room's, or tick-0 hashes differ |
+| 4007 | `bad_resume_token`  | Resume token missing, unknown or superseded                        |
+| 4008 | `slot_claimed`      | The ticket's slot was already claimed; resume instead              |
+| 4009 | `match_ended`       | The room has ended                                                 |
+| 4010 | `server_draining`   | The relay is shutting down and takes no new rooms                  |
 
-Other JSON messages (`start`, `inputDelay`, `desync`, `quickPing`, `snapshotRequest`, `snapshotUpload`, `resumeSnapshot`, `caughtUp`, `chat`, ...) are defined by the relay
-and are not part of the deterministic stream. The legacy JSON `takeover` message from v0.1 is
-superseded by the in-TURN `playerControl` command (`kind = 8`) so replays and reconnect
+### 2.1 MatchDescriptor v1 (ADR-0026)
+
+The only input to `new Sim(...)` for online play, spectating and replays.
+
+```json
+{
+  "v": 1,
+  "matchId": "m1",
+  "versions": { "sim": 6, "protocol": 3, "content": 305419896 },
+  "seed": 123456789,
+  "mode": "1v1",
+  "map": { "id": "sunlit-canyon", "hash": 2166136261 },
+  "slots": [
+    { "slot": 0, "team": 0, "leader": "terra", "controller": "human" },
+    { "slot": 1, "team": 1, "leader": "mara", "controller": "bot", "bot": "hard" }
+  ],
+  "rules": { "disasters": "off", "startingSupply": 600, "allowUnitlessTerraform": false }
+}
+```
+
+- Every key shown is required and no other is allowed; `bot` is present if and only if `controller` is `"bot"`.
+- Strings (`matchId`, `map.id`, `leader`, `bot`) match `^[A-Za-z0-9._:-]{1,64}$`.
+- `seed`, `versions.*` and `map.hash` are u32. `startingSupply` is 0..1000000.
+- `mode`: `1v1`, `2v2`, `3v3` (exactly 2, 4, 6 slots, split evenly between teams 0 and 1) or `coop` (1..8 slots).
+- `slots[i].slot == i`; `team` is 0..7. `disasters`: `off` | `light` | `chaos`.
+- **Canonical encoding:** UTF-8 JSON, keys sorted at every level, no whitespace, integers in plain decimal (the bytes
+  are always ASCII). **Descriptor hash:** FNV-1a 32 of those bytes.
+- Tick 0: after building the sim each client sends `HASH{tick: 0}`; the turn clock starts only when all human slots
+  agree.
+
+### 2.2 Ticket claims (ADR-0028)
+
+Tickets are opaque to this format and travel in `hello.token`. Signing (Ed25519) and encoding belong to the `auth`
+package. A ticket lives 60 s and carries:
+
+| Claim        | Value                                                     |
+| ------------ | --------------------------------------------------------- |
+| `kind`       | `"play"` or `"spectate"`                                  |
+| `accountId`  | Account admitted                                          |
+| `matchId`    | Equals `descriptor.matchId`                               |
+| `slot`       | The slot a `play` ticket claims, once; unused to spectate |
+| `descriptor` | MatchDescriptor v1                                        |
+| `exp`        | Expiry, Unix seconds                                      |
+
+### 2.3 Control messages
+
+Other JSON messages are not part of the deterministic stream. Those below are validated by `parseControlMessage` (TS)
+and `ParseControl` (Go). Integers are u32 unless stated. `tick` and `hash` follow the checkpoint definition in §3.
+
+| `type`             | Direction      | Fields                              | Notes                                                                                                                            |
+| ------------------ | -------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `resumeState`      | relay → client | `tick` `hash` `data` `currentTurn`  | See below                                                                                                                        |
+| `snapshotRejected` | client → relay | `tick` `hash`                       | Snapshot did not hash to the `hash` sent with it                                                                                 |
+| `caughtUp`         | client → relay | `tick` `hash`                       | Slot returns to the human only if the hash matches                                                                               |
+| `matchResult`      | client → relay | `tick` `winnerTeam` `reason` `hash` | `winnerTeam` -1..7 (-1 draw); `reason`: `elimination`, `control`, `timeout`                                                      |
+| `matchEnd`         | relay → client | `reason` `winnerTeam` `tick`        | No TURNs follow. `reason`: `result`, `unresolved`, `abandoned`, `desync`, `time_limit`, `relay_shutdown`; `winnerTeam` -1 = none |
+
+`resumeState` **always** follows a resume or spectate `welcome`, and may arrive on a live connection to resync an
+outlier. `data` is a base64 snapshot (at most 2 MiB decoded) or `null`; when `null`, `tick` and `hash` are 0 and the
+client builds tick 0 from the descriptor. TURNs `tick .. currentTurn - 1` follow. The receiver recomputes the state
+hash and answers `snapshotRejected` if it differs (ADR-0029).
+
+`start`, `inputDelay`, `desync`, `quickPing`, `snapshotRequest{tick}` (names a future checkpoint),
+`snapshotUpload{tick, hash, dataBase64}`, `chat`, ... are unchanged and defined by the relay. The legacy JSON
+`takeover` message from v0.1 is superseded by the in-TURN `playerControl` command (`kind = 8`) so replays and reconnect
 fast-forward reproduce AI takeovers bit-identically.
 
 ## 3. Binary messages
@@ -99,7 +184,8 @@ schedules the commands into the earliest turn `>= max(targetTick, nextUnsentTurn
 ### HASH
 
 Sent every `hashIntervalTicks` ticks (default 50). `tick` is a checkpoint `T`: the state after exactly `T` ticks
-(ticks `0..T-1`) and before `TURN(T)` is applied (ADR-0029). `HASH{tick: 50}` is sent once `TURN(49)` has been
+(ticks `0..T-1`) and before `TURN(T)` is applied (ADR-0029). `HASH{tick: 0}` is the
+tick-0 setup check (§2.1). `HASH{tick: 50}` is sent once `TURN(49)` has been
 simulated, so the relay accepts `tick <= nextUnsentTurn`.
 `stateHash` is the FNV-1a 32-bit hash produced by `Sim.stateHash()`.
 

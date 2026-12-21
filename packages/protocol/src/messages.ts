@@ -10,6 +10,14 @@
  * Handshake/control messages are JSON text frames.
  */
 import { type Command, commandSize, ProtocolError, readCommand, writeCommand } from "./commands.ts";
+import type {
+  CaughtUpControlMessage,
+  MatchEndControlMessage,
+  MatchResultControlMessage,
+  ResumeStateControlMessage,
+  SnapshotRejectedControlMessage,
+} from "./control.ts";
+import { type MatchDescriptor, validateDescriptor } from "./descriptor.ts";
 import { CONTENT_VERSION_PLACEHOLDER, PROTOCOL_VERSION } from "./version.ts";
 
 export const MsgType = {
@@ -135,6 +143,9 @@ export interface HelloMessage {
   token: string;
   clientBuild: string;
   resume?: boolean;
+  /** Required by the relay when `resume` is true (ADR-0028): the token from the last `welcome`. */
+  resumeToken?: string;
+  /** Ignored by the relay on resume; the token names the slot. */
   playerId?: number;
   role?: "player" | "spectator";
 }
@@ -142,8 +153,9 @@ export interface HelloMessage {
 export interface WelcomeMessage {
   type: "welcome";
   playerId: number;
-  playerCount: number;
-  seed: number;
+  descriptor: MatchDescriptor;
+  /** 32 lowercase hex chars (128 bits), or "" when this connection cannot resume. */
+  resumeToken: string;
   tickHz: number;
   inputDelayTicks: number;
   hashIntervalTicks: number;
@@ -157,7 +169,14 @@ export const RejectReason = [
   "match_full",
   "bad_token",
   "match_not_found",
+  "setup_mismatch",
+  "bad_resume_token",
+  "slot_claimed",
+  "match_ended",
+  "server_draining",
 ] as const;
+
+const RESUME_TOKEN_PATTERN = /^[0-9a-f]{32}$/;
 export type RejectReason = (typeof RejectReason)[number];
 
 export interface RejectMessage {
@@ -205,20 +224,6 @@ export interface SnapshotUploadControlMessage {
   dataBase64: string;
 }
 
-export interface ResumeSnapshotControlMessage {
-  type: "resumeSnapshot";
-  tick: number;
-  hash: number;
-  dataBase64: string;
-  currentTurn: number;
-}
-
-export interface CaughtUpControlMessage {
-  type: "caughtUp";
-  tick: number;
-  hash: number;
-}
-
 export type RelayControlMessage =
   | StartControlMessage
   | InputDelayControlMessage
@@ -226,8 +231,11 @@ export type RelayControlMessage =
   | QuickPingControlMessage
   | SnapshotRequestControlMessage
   | SnapshotUploadControlMessage
-  | ResumeSnapshotControlMessage
-  | CaughtUpControlMessage;
+  | ResumeStateControlMessage
+  | SnapshotRejectedControlMessage
+  | CaughtUpControlMessage
+  | MatchResultControlMessage
+  | MatchEndControlMessage;
 
 export type HandshakeMessage = HelloMessage | WelcomeMessage | RejectMessage;
 
@@ -238,6 +246,7 @@ export function makeHello(opts: {
   token?: string;
   clientBuild: string;
   resume?: boolean;
+  resumeToken?: string;
   playerId?: number;
   role?: "player" | "spectator";
 }): HelloMessage {
@@ -251,6 +260,7 @@ export function makeHello(opts: {
     clientBuild: opts.clientBuild,
   };
   if (opts.resume !== undefined) msg.resume = opts.resume;
+  if (opts.resumeToken) msg.resumeToken = opts.resumeToken;
   if (opts.playerId !== undefined) msg.playerId = opts.playerId;
   if (opts.role !== undefined) msg.role = opts.role;
   return msg;
@@ -273,19 +283,17 @@ export function parseHandshake(text: string): HandshakeMessage {
   switch (m.type) {
     case "hello":
       for (const k of ["protocolVersion", "simVersion", "contentVersion"]) int(k);
+      if (
+        m.resumeToken !== undefined &&
+        !(typeof m.resumeToken === "string" && RESUME_TOKEN_PATTERN.test(m.resumeToken))
+      )
+        throw new ProtocolError("handshake.resumeToken is malformed");
       return m as unknown as HelloMessage;
     case "welcome":
-      for (const k of [
-        "playerId",
-        "playerCount",
-        "seed",
-        "tickHz",
-        "inputDelayTicks",
-        "hashIntervalTicks",
-        "startTick",
-      ])
-        int(k);
-      return m as unknown as WelcomeMessage;
+      for (const k of ["playerId", "tickHz", "inputDelayTicks", "hashIntervalTicks", "startTick"]) int(k);
+      if (m.resumeToken !== "" && !(typeof m.resumeToken === "string" && RESUME_TOKEN_PATTERN.test(m.resumeToken)))
+        throw new ProtocolError("handshake.resumeToken is malformed");
+      return { ...m, descriptor: validateDescriptor(m.descriptor) } as unknown as WelcomeMessage;
     case "reject":
       if (!RejectReason.includes(m.reason as RejectReason)) throw new ProtocolError("unknown reject reason");
       return m as unknown as RejectMessage;

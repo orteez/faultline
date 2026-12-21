@@ -1,5 +1,5 @@
 /**
- * WebSocket lockstep relay client for multiplayer matches (ADR-0010, PROTOCOL_VERSION 2).
+ * WebSocket lockstep relay client for multiplayer matches (ADR-0010, PROTOCOL_VERSION 3).
  *
  * Uses an injectable `SocketLike` factory, clock, timers, and storage so unit tests run
  * deterministically in Node without browser globals or real sockets.
@@ -17,7 +17,7 @@ import {
   type QuickPingControlMessage,
   type QuickPingKind,
   type RejectMessage,
-  type ResumeSnapshotControlMessage,
+  type ResumeStateControlMessage,
   type SnapshotRequestControlMessage,
   type SnapshotUploadControlMessage,
   type StartControlMessage,
@@ -219,7 +219,7 @@ export interface RelayClientOptions {
   onDesync?: (msg: DesyncControlMessage) => void;
   onQuickPing?: (msg: QuickPingControlMessage) => void;
   onSnapshotRequest?: (msg: SnapshotRequestControlMessage) => void;
-  onResume?: (snapshotBytes: Uint8Array, bufferedTurns: TurnPacket[], meta: ResumeSnapshotControlMessage) => void;
+  onResume?: (snapshotBytes: Uint8Array, bufferedTurns: TurnPacket[], meta: ResumeStateControlMessage) => void;
   onStateChange?: (state: RelayConnectionState) => void;
   onRtt?: (rttMs: number) => void;
   onError?: (err: Error) => void;
@@ -705,11 +705,11 @@ export class RelayClient {
         this.opts.onSnapshotRequest?.(msg as unknown as SnapshotRequestControlMessage);
         break;
       }
-      case "resumeSnapshot": {
-        const resume = msg as unknown as ResumeSnapshotControlMessage;
-        let snapshotBytes: Uint8Array;
+      case "resumeState": {
+        const resume = msg as unknown as ResumeStateControlMessage;
+        let snapshotBytes: Uint8Array | null;
         try {
-          snapshotBytes = base64ToBytes(resume.dataBase64);
+          snapshotBytes = resume.data === null ? null : base64ToBytes(resume.data);
         } catch (err) {
           this.opts.onError?.(err instanceof Error ? err : new Error("Failed to decode resume snapshot"));
           return;
@@ -723,7 +723,12 @@ export class RelayClient {
         if (resume.tick > this._highestTurnTick) {
           this._highestTurnTick = resume.tick;
         }
-        this.opts.onResume?.(snapshotBytes, flushed, resume);
+        if (snapshotBytes === null) {
+          // No snapshot: the turns start at tick 0 and apply as they are.
+          for (const turn of flushed) this.opts.onTurn?.(turn);
+        } else {
+          this.opts.onResume?.(snapshotBytes, flushed, resume);
+        }
         break;
       }
       default:

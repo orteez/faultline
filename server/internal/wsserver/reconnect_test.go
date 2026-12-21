@@ -227,7 +227,7 @@ func TestAPIRelayReconnectTakeoverAndHandback(t *testing.T) {
 	// 6. Client A must receive an in-TURN relay-authored PlayerControl(slot=1, mode=AI).
 	waitForPlayerControlTurn(t, ctx, a, 1, protocol.ControlAI)
 
-	// 7. Client B reconnects with resume=true and receives welcome + resumeSnapshot + buffered turns.
+	// 7. Client B reconnects with resume=true and receives welcome + resumeState + buffered turns.
 	b2 := dial(t, ctx, wsURL)
 	defer b2.CloseNow()
 	resumeHello, _ := json.Marshal(protocol.Hello{
@@ -248,10 +248,10 @@ func TestAPIRelayReconnectTakeoverAndHandback(t *testing.T) {
 		t.Fatalf("unexpected resume welcome B2: %v", w)
 	}
 	rs := readJSON(t, ctx, b2)
-	if rs["type"] != "resumeSnapshot" || uint32(rs["tick"].(float64)) != 1 {
-		t.Fatalf("expected resumeSnapshot at tick 1, got %v", rs)
+	if rs["type"] != "resumeState" || uint32(rs["tick"].(float64)) != 1 {
+		t.Fatalf("expected resumeState at tick 1, got %v", rs)
 	}
-	decodedSnap, err := base64.StdEncoding.DecodeString(rs["dataBase64"].(string))
+	decodedSnap, err := base64.StdEncoding.DecodeString(rs["data"].(string))
 	if err != nil || !bytes.Equal(decodedSnap, snapPayload) {
 		t.Fatalf("snapshot payload mismatch: got %q err=%v", decodedSnap, err)
 	}

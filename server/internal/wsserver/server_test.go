@@ -377,7 +377,7 @@ func TestResumeWithSnapshotAndCaughtUp(t *testing.T) {
 		}
 	}
 
-	// Player 1 resumes and must receive welcome, resumeSnapshot, and contiguous turns starting at snapTick.
+	// Player 1 resumes and must receive welcome, resumeState, and contiguous turns starting at snapTick.
 	b2 := dial(t, ctx, url)
 	defer b2.CloseNow()
 	sendJSONMsg(t, ctx, b2, protocol.Hello{
@@ -394,10 +394,10 @@ func TestResumeWithSnapshotAndCaughtUp(t *testing.T) {
 		t.Fatalf("resume welcome = %v, want startTick=%d", w, snapTick)
 	}
 	rs := readJSON(t, ctx, b2)
-	if rs["type"] != "resumeSnapshot" || uint32(rs["tick"].(float64)) != snapTick || uint32(rs["hash"].(float64)) != snapHash {
-		t.Fatalf("resumeSnapshot = %v", rs)
+	if rs["type"] != "resumeState" || uint32(rs["tick"].(float64)) != snapTick || uint32(rs["hash"].(float64)) != snapHash {
+		t.Fatalf("resumeState = %v", rs)
 	}
-	gotBytes, err := base64.StdEncoding.DecodeString(rs["dataBase64"].(string))
+	gotBytes, err := base64.StdEncoding.DecodeString(rs["data"].(string))
 	if err != nil || !bytes.Equal(gotBytes, snapPayload) {
 		t.Fatalf("snapshot bytes = %q, err=%v", gotBytes, err)
 	}
@@ -662,7 +662,7 @@ func TestPerMatchPlayersQueryParamAndMetricsAndReplayUpload(t *testing.T) {
 		conns[i] = c
 		sendJSONMsg(t, ctx, c, protocol.Hello{Type: "hello", ProtocolVersion: protocol.ProtocolVersion, SimVersion: 6, ContentVersion: 99, MatchID: "m-2v2"})
 		w := readJSON(t, ctx, c)
-		if w["type"] != "welcome" || int(w["playerId"].(float64)) != i || int(w["playerCount"].(float64)) != 4 {
+		if w["type"] != "welcome" || int(w["playerId"].(float64)) != i || len(w["descriptor"].(map[string]any)["slots"].([]any)) != 4 {
 			t.Fatalf("player %d welcome = %v", i, w)
 		}
 	}
