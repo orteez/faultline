@@ -14,9 +14,12 @@ ARG CMD=relay
 ARG VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/server ./cmd/${CMD}
+RUN mkdir /out/data
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/server /server
+# Mount point for the api's API_DATA_DIR; a new named volume inherits the owner.
+COPY --from=build --chown=nonroot:nonroot /out/data /data
 USER nonroot:nonroot
 EXPOSE 8080 8081
 ENTRYPOINT ["/server"]
