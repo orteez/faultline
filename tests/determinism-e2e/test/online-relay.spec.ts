@@ -26,6 +26,7 @@ interface ClientHook {
     matchState: { players: { slot: number; aiControlled: boolean }[] } | null;
     send: (commands: Command[]) => void;
   };
+  matchHud: { opts: { localPlayer: number } };
 }
 
 interface WsClient {
@@ -410,9 +411,13 @@ test("online lockstep relay keeps 2 clients and a late-joining spectator bit-ide
     expect(resA.aiControlled).toBe(true);
     expect(resB.aiControlled).toBe(true);
 
-    // F5 on player B: resume from the stored token, catch up and take the slot back from the AI.
-    await pageB.reload();
-    await pageB.waitForFunction(
+    // F5 on the page holding slot 1 (join order decides which): resume, catch up and take the slot back from the AI.
+    const slotOfB = await pageB.evaluate(
+      () => (window as unknown as { __faultline: ClientHook }).__faultline.matchHud.opts.localPlayer,
+    );
+    const [reloaded, stayed] = slotOfB === 1 ? [pageB, pageA] : [pageA, pageB];
+    await reloaded.reload();
+    await reloaded.waitForFunction(
       () => {
         const fl = (window as unknown as { __faultline?: ClientHook }).__faultline;
         const p1 = fl?.sim.matchState?.players.find((pl) => pl.slot === 1);
@@ -421,15 +426,15 @@ test("online lockstep relay keeps 2 clients and a late-joining spectator bit-ide
       undefined,
       { timeout: 45_000 },
     );
-    await pageA.waitForFunction(
+    await stayed.waitForFunction(
       () => (window as unknown as { __faultline: ClientHook }).__faultline.sim.hashes.has(100),
       undefined,
       { timeout: 45_000 },
     );
     const readHash100 = (p: typeof pageA) =>
       p.evaluate(() => (window as unknown as { __faultline: ClientHook }).__faultline.sim.hashes.get(100));
-    expect(await readHash100(pageB)).toBe(await readHash100(pageA));
-    expect(pageB.url()).not.toContain("token");
+    expect(await readHash100(reloaded)).toBe(await readHash100(stayed));
+    expect(reloaded.url()).not.toContain("token");
 
     // Late-joining spectator replays turn history and matches players at tick 50.
     const pageS = await context.newPage();

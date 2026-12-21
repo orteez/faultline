@@ -1,51 +1,38 @@
 /**
- * MatchDescriptor → SimConfig (ADR-0026). `simConfigFromDescriptor` is the only way the client builds a simulation
- * for online play, spectating and local matches. Replays still carry their own config until ADR-0027 lands.
+ * Client side of match setup (ADR-0026). The mapping itself is `simConfigFromDescriptor` in @faultline/protocol;
+ * this checks what that leaves to the caller, and proposes descriptors for local play and development relays.
  */
 import { CONTENT_VERSION } from "@faultline/content";
-import { DESCRIPTOR_ID_PATTERN, type MatchDescriptor, type MatchMode, PROTOCOL_VERSION } from "@faultline/protocol";
+import {
+  DESCRIPTOR_ID_PATTERN,
+  type MatchDescriptor,
+  type MatchMode,
+  PROCEDURAL_MAP_ID,
+  PROTOCOL_VERSION,
+  simConfigFromDescriptor,
+} from "@faultline/protocol";
 import { SIM_VERSION, type SimConfig, type SimMap } from "@faultline/sim";
 
-/** The map id of a seed-generated map (hash 0: there are no bytes). */
-export const PROCEDURAL_MAP_ID = "procedural";
-const PROCEDURAL_SIZE = 128;
-
-export interface DescriptorMap {
+export interface LoadedMap {
   id: string;
   /** FNV-1a 32 of the FMAP bytes the map was decoded from. */
   hash: number;
   map: SimMap;
-  /** Biome name for disaster filtering. */
-  biome?: string;
+  /** The FMAP's `meta.biome`. */
+  mapBiome: string;
 }
 
-export function simConfigFromDescriptor(descriptor: MatchDescriptor, map: DescriptorMap | null): SimConfig {
+/** The config to build the sim from. Throws rather than start a match that would not match the others'. */
+export function matchConfig(descriptor: MatchDescriptor, map: LoadedMap | null): SimConfig {
   if (descriptor.versions.sim !== SIM_VERSION || descriptor.versions.content !== CONTENT_VERSION) {
     throw new Error("This match was made with a different game version — refresh to update.");
   }
-  const procedural = descriptor.map.id === PROCEDURAL_MAP_ID && descriptor.map.hash === 0;
-  if (!procedural) {
-    if (!map || map.id !== descriptor.map.id) throw new Error(`Map "${descriptor.map.id}" is not available.`);
-    if (map.hash !== descriptor.map.hash) {
-      throw new Error(`Map "${descriptor.map.id}" differs from the match's copy — refresh to update.`);
-    }
+  if (descriptor.map.id === PROCEDURAL_MAP_ID) return simConfigFromDescriptor(descriptor, null) as SimConfig;
+  if (!map || map.id !== descriptor.map.id) throw new Error(`Map "${descriptor.map.id}" is not available.`);
+  if (map.hash !== descriptor.map.hash) {
+    throw new Error(`Map "${descriptor.map.id}" differs from the match's copy — refresh to update.`);
   }
-  const authored = procedural ? null : map;
-  const config: SimConfig = {
-    seed: descriptor.seed,
-    width: authored?.map.width ?? PROCEDURAL_SIZE,
-    height: authored?.map.height ?? PROCEDURAL_SIZE,
-    players: descriptor.slots.map((s) => ({ leader: s.leader, team: s.team })),
-    mode: descriptor.mode,
-    startingSupply: descriptor.rules.startingSupply,
-    allowUnitlessTerraform: descriptor.rules.allowUnitlessTerraform,
-    disasters: descriptor.rules.disasters,
-  };
-  if (authored) {
-    config.map = authored.map;
-    if (authored.biome !== undefined) config.biome = authored.biome;
-  }
-  return config;
+  return simConfigFromDescriptor(descriptor, { sim: map.map, biome: map.mapBiome }) as SimConfig;
 }
 
 /** Makes any string usable as a descriptor id. */

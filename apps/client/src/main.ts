@@ -4,14 +4,14 @@
  */
 import type { BiomeId } from "@faultline/art-tokens";
 import { CONTENT_VERSION } from "@faultline/content";
-import type { MatchDescriptor, WelcomeMessage } from "@faultline/protocol";
+import { type MatchDescriptor, PROCEDURAL_MAP_ID, type WelcomeMessage } from "@faultline/protocol";
 import { type RecordedTurn, SIM_VERSION, type SimConfig } from "@faultline/sim";
 import { pickLoreTip } from "./lore-tips.ts";
 import type { OnlineSession } from "./net/online-session.ts";
 import type { RelayClient } from "./net/relay-client.ts";
 import { type ClientReplayDoc, parseTimeParam } from "./replay/client-replay.ts";
 import { SimClient, type WorldInfo } from "./sim-client.ts";
-import { type DescriptorMap, PROCEDURAL_MAP_ID, proposeDescriptor, simConfigFromDescriptor } from "./sim-config.ts";
+import { type LoadedMap, matchConfig, proposeDescriptor } from "./sim-config.ts";
 import type { MatchMode } from "./ui/match-hud.ts";
 
 const DEFAULT_LOCAL_PLAYER = 0;
@@ -140,7 +140,7 @@ function replayBoot(doc: ClientReplayDoc): ResolvedBoot {
   };
 }
 
-interface RequestedMap extends DescriptorMap {
+interface RequestedMap extends LoadedMap {
   biome: BiomeId;
   name: string;
   players: number;
@@ -151,7 +151,6 @@ async function loadRequestedMap(id: string): Promise<RequestedMap | null> {
   if (id === "playtest") {
     const { readPlaytestMap } = await import("./playtest.ts");
     const pt = await readPlaytestMap();
-    // No art biome: playtest matches keep every disaster available.
     return pt ? { ...pt, name: `Playtest: ${pt.id}`, biome: "canyon" } : null;
   }
   const { loadStarterMap } = await import("./map-loader.ts");
@@ -171,12 +170,6 @@ function propose(matchId: string, mode: MatchMode, map: RequestedMap | null, onl
     disasters: disastersMode,
     bot: online || aiBot === "none" ? undefined : aiBot,
   });
-}
-
-/** The config for `descriptor`, with the map as the simulation must see it. */
-function configFor(descriptor: MatchDescriptor, map: RequestedMap | null): SimConfig {
-  const playtest = map?.name.startsWith("Playtest:");
-  return simConfigFromDescriptor(descriptor, map && { ...map, biome: playtest ? undefined : map.biome });
 }
 
 function fitMapToMode(mapId: string, mode: MatchMode): string {
@@ -251,7 +244,7 @@ async function resolveOnline(matchParamOrJoined: {
       // Online play takes starter maps only, and never substitutes another.
       map = proposedMap?.id === descriptor.map.id ? proposedMap : await loadRequestedMap(descriptor.map.id);
     }
-    const config = configFor(descriptor, map);
+    const config = matchConfig(descriptor, map);
     const isSpectator = isSpectatorParam || welcome.playerId === SPECTATOR_PLAYER_ID;
     const localPlayer = isSpectator ? DEFAULT_LOCAL_PLAYER : welcome.playerId;
     document.title = isSpectator ? `Spectating ${matchId} · Faultline` : `Match ${matchId} · Faultline`;
@@ -361,7 +354,7 @@ async function resolveBoot(): Promise<ResolvedBoot> {
   if (map) document.title = wanted === "playtest" ? map.name : `${map.name} · Faultline`;
   const descriptor = propose("local", initialMode, map, false);
   return {
-    config: configFor(descriptor, map),
+    config: matchConfig(descriptor, map),
     mapId: map?.id ?? PROCEDURAL_MAP_ID,
     biome: map?.biome ?? "canyon",
     localPlayer: DEFAULT_LOCAL_PLAYER,

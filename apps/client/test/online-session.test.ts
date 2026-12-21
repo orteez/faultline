@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 import { bytesToBase64, type DesyncReport, loadActiveMatch, RelayClient } from "../src/net/index.ts";
 import { OnlineSession } from "../src/net/online-session.ts";
 import { SimClient } from "../src/sim-client.ts";
-import { proposeDescriptor, simConfigFromDescriptor } from "../src/sim-config.ts";
+import { matchConfig, proposeDescriptor } from "../src/sim-config.ts";
 
 const TOKEN_A = "a".repeat(32);
 const TOKEN_B = "b".repeat(32);
@@ -28,7 +28,7 @@ const DESCRIPTOR: MatchDescriptor = proposeDescriptor({
   ],
   disasters: "off",
 });
-const CONFIG = simConfigFromDescriptor(DESCRIPTOR, null);
+const CONFIG = matchConfig(DESCRIPTOR, null);
 
 function welcome(resumeToken: string): WelcomeMessage {
   return {

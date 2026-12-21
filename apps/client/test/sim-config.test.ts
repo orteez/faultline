@@ -3,14 +3,14 @@ import { decodeMap, toSimMap } from "@faultline/map";
 import { validateDescriptor } from "@faultline/protocol";
 import { fnv1aBytes, Sim } from "@faultline/sim";
 import { describe, expect, it } from "vitest";
-import { type DescriptorMap, proposeDescriptor, simConfigFromDescriptor } from "../src/sim-config.ts";
+import { type LoadedMap, matchConfig, proposeDescriptor } from "../src/sim-config.ts";
 
 const bytes = new Uint8Array(readFileSync(new URL("../../../maps/sunlit-canyon.fmap", import.meta.url)));
-const map: DescriptorMap = {
+const map: LoadedMap = {
   id: "sunlit-canyon",
   hash: fnv1aBytes(bytes),
   map: toSimMap(decodeMap(bytes)),
-  biome: "canyon",
+  mapBiome: "canyon",
 };
 
 const descriptor = proposeDescriptor({
@@ -24,10 +24,10 @@ const descriptor = proposeDescriptor({
   disasters: "light",
 });
 
-describe("simConfigFromDescriptor", () => {
+describe("matchConfig", () => {
   it("takes every setup choice from the descriptor and map", () => {
     expect(validateDescriptor(descriptor)).toEqual(descriptor);
-    const config = simConfigFromDescriptor(descriptor, map);
+    const config = matchConfig(descriptor, map);
     expect(config).toMatchObject({
       seed: 7,
       players: [
@@ -39,23 +39,23 @@ describe("simConfigFromDescriptor", () => {
       biome: "canyon",
       map: map.map,
     });
-    expect(new Sim(config).stateHash()).toBe(new Sim(simConfigFromDescriptor(descriptor, map)).stateHash());
+    expect(new Sim(config).stateHash()).toBe(new Sim(matchConfig(descriptor, map)).stateHash());
   });
 
   it("never substitutes a map", () => {
-    expect(() => simConfigFromDescriptor(descriptor, null)).toThrow(/not available/);
-    expect(() => simConfigFromDescriptor(descriptor, { ...map, hash: map.hash + 1 })).toThrow(/differs/);
-    expect(() => simConfigFromDescriptor(descriptor, { ...map, id: "snow-ridge" })).toThrow(/not available/);
+    expect(() => matchConfig(descriptor, null)).toThrow(/not available/);
+    expect(() => matchConfig(descriptor, { ...map, hash: map.hash + 1 })).toThrow(/differs/);
+    expect(() => matchConfig(descriptor, { ...map, id: "snow-ridge" })).toThrow(/not available/);
   });
 
   it("builds an explicitly procedural match without a map", () => {
     const procedural = { ...descriptor, map: { id: "procedural", hash: 0 } };
-    expect(simConfigFromDescriptor(procedural, map).map).toBeUndefined();
+    expect(matchConfig(procedural, map).map).toBeUndefined();
   });
 
   it("rejects another game version", () => {
     const stale = { ...descriptor, versions: { ...descriptor.versions, content: descriptor.versions.content + 1 } };
-    expect(() => simConfigFromDescriptor(stale, map)).toThrow(/version/);
+    expect(() => matchConfig(stale, map)).toThrow(/version/);
   });
 
   it("marks later slots as bots when asked", () => {
