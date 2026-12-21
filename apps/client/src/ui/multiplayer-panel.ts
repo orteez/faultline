@@ -20,6 +20,10 @@ export interface NetworkStatusInput {
   aiTakeoverPlayers?: readonly number[];
   desyncTick?: number | null;
   spectating?: boolean;
+  /** Set once the relay ends the match. */
+  matchEndText?: string | null;
+  /** Why the relay refused us. */
+  rejectText?: string | null;
 }
 
 export interface NetworkStatusView {
@@ -28,7 +32,7 @@ export interface NetworkStatusView {
   dotLabel: string;
   rttText: string;
   delayText: string;
-  bannerKind: "none" | "stall" | "reconnecting" | "desync" | "rejected" | "offline";
+  bannerKind: "none" | "stall" | "reconnecting" | "desync" | "rejected" | "offline" | "ended";
   bannerText: string;
   showDownloadReport: boolean;
   takeoverBadges: string[];
@@ -126,6 +130,20 @@ export function formatNetworkStatus(status: NetworkStatusInput): NetworkStatusVi
   const uniquePlayers = Array.from(new Set(status.aiTakeoverPlayers ?? [])).sort((a, b) => a - b);
   const takeoverBadges = uniquePlayers.map((id) => `AI commanding Player ${id + 1}`);
 
+  if (status.matchEndText) {
+    return {
+      visible: true,
+      dotColor: "idle",
+      dotLabel: "Ended",
+      rttText,
+      delayText,
+      bannerKind: "ended",
+      bannerText: status.matchEndText,
+      showDownloadReport: status.desyncTick !== null && status.desyncTick !== undefined,
+      takeoverBadges,
+    };
+  }
+
   if (status.desyncTick !== null && status.desyncTick !== undefined) {
     return {
       visible: true,
@@ -148,7 +166,7 @@ export function formatNetworkStatus(status: NetworkStatusInput): NetworkStatusVi
       rttText,
       delayText,
       bannerKind: "rejected",
-      bannerText: "Connection rejected",
+      bannerText: status.rejectText ?? "Connection rejected",
       showDownloadReport: false,
       takeoverBadges,
     };

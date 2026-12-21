@@ -16,6 +16,7 @@ import {
   type FromWorker,
   type HostOptions,
   initShared,
+  type MatchEndReason,
   type MatchStatePayload,
   type RecordedTurn,
   type ReplayDataPayload,
@@ -30,6 +31,15 @@ import {
 } from "@faultline/sim";
 
 const DEFAULT_INPUT_DELAY_TICKS = 3;
+
+export interface DesyncDump {
+  desyncTick: number;
+  tick: number;
+  hash: number;
+  sectionHashes: Record<string, number>;
+  state: Uint8Array;
+  lastSnapshot: Uint8Array | null;
+}
 
 export interface WorldInfo {
   width: number;
@@ -102,6 +112,20 @@ export class SimClient {
   onHeartbeat: (beat: { tick: number; away: boolean; behind: number }) => void = () => {};
   /** Emitted when a full `FLS1` snapshot is captured (automatic every 600 ticks or requested). */
   onStateSnapshot: (snap: { tick: number; hash: number; snapshot: Uint8Array; automatic: boolean }) => void = () => {};
+
+  /** A `restore` was applied. */
+  onRestored: (res: { tick: number; hash: number }) => void = () => {};
+  /** A `restore` snapshot failed verification; the running sim was kept. */
+  onRestoreRejected: (res: { tick: number; hash: number }) => void = () => {};
+  /** The sim reached a `restore`'s `catchUpTick`. */
+  onCaughtUp: (res: { tick: number; hash: number }) => void = () => {};
+  /** Answer to `requestSnapshot`. */
+  onCheckpointSnapshot: (snap: { tick: number; hash: number; snapshot: Uint8Array }) => void = () => {};
+  /** Answer to `requestDesyncDump`. */
+  onDesyncDump: (dump: DesyncDump) => void = () => {};
+  /** The match outcome, once, as the sim first reaches it. */
+  onMatchResult: (result: { tick: number; winnerTeam: number; reason: MatchEndReason; hash: number }) => void =
+    () => {};
 
   private readonly sab: SharedArrayBuffer | undefined;
   private prevBuf: ArrayBuffer | null = null;
@@ -203,6 +227,32 @@ export class SimClient {
       this.restoreResolvers.push(resolve);
       this.post({ type: "restoreState", snapshot: copy, fastForwardTurns }, [copy]);
     });
+  }
+
+  /**
+   * Replaces the simulation with a verified snapshot, or with tick 0 when `snapshot` is null. Turns handed to
+   * `turn` afterwards apply on top. See the `restoreState` worker message.
+   */
+  restore(opts: {
+    snapshot: Uint8Array | null;
+    expected?: { tick: number; hash: number };
+    catchUpTick?: number;
+  }): void {
+    const copy = opts.snapshot ? (opts.snapshot.slice().buffer as ArrayBuffer) : null;
+    this.post(
+      { type: "restoreState", snapshot: copy, expected: opts.expected, catchUpTick: opts.catchUpTick },
+      copy ? [copy] : [],
+    );
+  }
+
+  /** Asks for the snapshot after exactly `tick` ticks (answered via `onCheckpointSnapshot`). */
+  requestSnapshot(tick: number): void {
+    this.post({ type: "captureCheckpoint", tick });
+  }
+
+  /** Asks for desync diagnostics (answered via `onDesyncDump`). */
+  requestDesyncDump(tick: number): void {
+    this.post({ type: "desyncDump", tick });
   }
 
   /**
@@ -344,7 +394,31 @@ export class SimClient {
         }
         return;
       }
+      case "restoreRejected":
+        this.onRestoreRejected({ tick: msg.tick, hash: msg.hash });
+        return;
+      case "caughtUp":
+        this.onCaughtUp({ tick: msg.tick, hash: msg.hash });
+        return;
+      case "checkpointSnapshot":
+        this.onCheckpointSnapshot({ tick: msg.tick, hash: msg.hash, snapshot: new Uint8Array(msg.snapshot) });
+        return;
+      case "desyncDump": {
+        const { type: _type, state, lastSnapshot, ...rest } = msg;
+        this.onDesyncDump({
+          ...rest,
+          state: new Uint8Array(state),
+          lastSnapshot: lastSnapshot ? new Uint8Array(lastSnapshot) : null,
+        });
+        return;
+      }
+      case "matchResult": {
+        const { type: _type, ...result } = msg;
+        this.onMatchResult(result);
+        return;
+      }
       case "restored": {
+        this.onRestored({ tick: msg.tick, hash: msg.hash });
         for (const resolve of this.restoreResolvers.splice(0)) {
           resolve({ tick: msg.tick, hash: msg.hash, fastForwardTicks: msg.fastForwardTicks });
         }

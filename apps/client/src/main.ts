@@ -4,20 +4,14 @@
  */
 import type { BiomeId } from "@faultline/art-tokens";
 import { CONTENT_VERSION } from "@faultline/content";
-import type {
-  DesyncControlMessage,
-  InputDelayControlMessage,
-  QuickPingControlMessage,
-  ResumeStateControlMessage,
-  SnapshotRequestControlMessage,
-  TurnPacket,
-  WelcomeMessage,
-} from "@faultline/protocol";
+import type { MatchDescriptor, WelcomeMessage } from "@faultline/protocol";
 import { type RecordedTurn, SIM_VERSION, type SimConfig } from "@faultline/sim";
 import { pickLoreTip } from "./lore-tips.ts";
+import type { OnlineSession } from "./net/online-session.ts";
 import type { RelayClient } from "./net/relay-client.ts";
 import { type ClientReplayDoc, parseTimeParam } from "./replay/client-replay.ts";
 import { SimClient, type WorldInfo } from "./sim-client.ts";
+import { type DescriptorMap, PROCEDURAL_MAP_ID, proposeDescriptor, simConfigFromDescriptor } from "./sim-config.ts";
 import type { MatchMode } from "./ui/match-hud.ts";
 
 const DEFAULT_LOCAL_PLAYER = 0;
@@ -64,7 +58,12 @@ const joinParam = params.get("join");
 const matchParam = params.get("match");
 const isSpectatorParam = params.get("spectate") === "1";
 const relayUrlParam = params.get("relay") ?? "ws://localhost:8080/ws";
-const tokenParam = params.get("token") ?? "";
+// Tickets never travel in URLs (ADR-0028); scrub one left by an old link.
+if (params.has("token")) {
+  const clean = new URL(location.href);
+  clean.searchParams.delete("token");
+  history.replaceState(history.state, "", clean);
+}
 const apiUrlParam = params.get("api") ?? "http://localhost:8081";
 
 const rawMode = (params.get("mode") ?? "1v1").toLowerCase();
@@ -100,40 +99,216 @@ boot.style.whiteSpace = "pre-line";
 boot.style.textAlign = "center";
 boot.style.padding = "0 24px";
 
-export interface EarlyRelayEvents {
-  desync: DesyncControlMessage | null;
-  quickPings: QuickPingControlMessage[];
-  snapshotRequests: SnapshotRequestControlMessage[];
-  resume: { snapshotBytes: Uint8Array; bufferedTurns: TurnPacket[]; meta: ResumeStateControlMessage } | null;
-}
-
 interface ResolvedBoot {
   config: SimConfig;
   mapId: string;
   biome: BiomeId;
   localPlayer: number;
   matchMode: MatchMode;
+  leaderId: string;
+  disasters: "off" | "light" | "chaos";
   isSpectator: boolean;
+  /** Local mode: AI opponents, from the descriptor's bot slots. */
+  aiPlayers?: { slot: number; bot: string; intervalTicks: number }[];
   replayDoc?: ClientReplayDoc;
   replayTurns?: RecordedTurn[];
-  relay?: RelayClient;
-  welcome?: WelcomeMessage;
-  resolvedMatchId?: string;
-  earlyTurns: TurnPacket[];
-  earlyInputDelay: InputDelayControlMessage | null;
-  earlyEvents: EarlyRelayEvents;
+  online?: { relay: RelayClient; session: OnlineSession; welcome: WelcomeMessage; matchId: string };
+}
+
+function replayBoot(doc: ClientReplayDoc): ResolvedBoot {
+  document.title = `Replay: ${doc.name} · Faultline`;
+  return {
+    // Replays carry their own config until the canonical container lands (ADR-0027).
+    config: {
+      seed: doc.seed,
+      width: doc.config.width,
+      height: doc.config.height,
+      players: doc.config.players,
+      startingSupply: doc.config.startingSupply,
+      chargeTerraform: doc.config.chargeTerraform,
+      disasters: doc.config.disasters ?? "off",
+    },
+    mapId: doc.name,
+    biome: "canyon",
+    localPlayer: DEFAULT_LOCAL_PLAYER,
+    matchMode: doc.config.players === 4 ? "2v2" : "1v1",
+    leaderId: playerLeader,
+    disasters: disastersMode,
+    isSpectator: false,
+    replayDoc: doc,
+    replayTurns: doc.commands,
+  };
+}
+
+interface RequestedMap extends DescriptorMap {
+  biome: BiomeId;
+  name: string;
+  players: number;
+}
+
+/** A starter map, or the Map Builder's playtest map (local only). Null when it cannot be had. */
+async function loadRequestedMap(id: string): Promise<RequestedMap | null> {
+  if (id === "playtest") {
+    const { readPlaytestMap } = await import("./playtest.ts");
+    const pt = await readPlaytestMap();
+    // No art biome: playtest matches keep every disaster available.
+    return pt ? { ...pt, name: `Playtest: ${pt.id}`, biome: "canyon" } : null;
+  }
+  const { loadStarterMap } = await import("./map-loader.ts");
+  return loadStarterMap(id);
+}
+
+/** The descriptor this client would choose: local play, or `hello.descriptor` for a dev relay. */
+function propose(matchId: string, mode: MatchMode, map: RequestedMap | null, online: boolean): MatchDescriptor {
+  const team4 = mode === "2v2" || mode === "coop";
+  const count = online || !map ? (team4 ? 4 : 2) : team4 ? Math.min(map.players, 4) : map.players;
+  return proposeDescriptor({
+    matchId,
+    seed: resolvedSeed,
+    map: map ? { id: map.id, hash: map.hash } : { id: PROCEDURAL_MAP_ID, hash: 0 },
+    slots: buildTeamPlayers(count, playerLeader),
+    coop: mode === "coop",
+    disasters: disastersMode,
+    bot: online || aiBot === "none" ? undefined : aiBot,
+  });
+}
+
+/** The config for `descriptor`, with the map as the simulation must see it. */
+function configFor(descriptor: MatchDescriptor, map: RequestedMap | null): SimConfig {
+  const playtest = map?.name.startsWith("Playtest:");
+  return simConfigFromDescriptor(descriptor, map && { ...map, biome: playtest ? undefined : map.biome });
+}
+
+function fitMapToMode(mapId: string, mode: MatchMode): string {
+  return (mode === "2v2" || mode === "coop") && TWO_PLAYER_MAPS.has(mapId) ? "snow-ridge" : mapId;
+}
+
+async function resolveOnline(matchParamOrJoined: {
+  matchId: string;
+  relayUrl: string;
+  mapId: string;
+  matchMode: MatchMode;
+}): Promise<ResolvedBoot> {
+  const { matchId, relayUrl } = matchParamOrJoined;
+  boot.textContent = `FAULTLINE · connecting to match ${matchId}…`;
+  const [{ RelayClient: RelayClientCtor, loadActiveMatch }, { OnlineSession: Session }] = await Promise.all([
+    import("./net/relay-client.ts"),
+    import("./net/online-session.ts"),
+  ]);
+
+  // The stored session is only ever offered back to the relay it came from.
+  const stored = loadActiveMatch();
+  const saved = stored && stored.matchId === matchId && stored.relayUrl === relayUrl ? stored : null;
+  const resume = !isSpectatorParam && saved !== null && saved.playerId >= 0;
+
+  let proposal: MatchDescriptor | undefined;
+  let proposedMap: RequestedMap | null = null;
+  if (!resume && !isSpectatorParam) {
+    const wanted = fitMapToMode(matchParamOrJoined.mapId, matchParamOrJoined.matchMode);
+    if (wanted !== PROCEDURAL_MAP_ID) {
+      proposedMap = await loadRequestedMap(wanted);
+      if (!proposedMap) throw new Error(`Could not load map "${wanted}".`);
+    }
+    proposal = propose(matchId, matchParamOrJoined.matchMode, proposedMap, true);
+  }
+
+  const session = new Session();
+  let welcomed: (w: WelcomeMessage) => void = () => {};
+  let refused: (err: Error) => void = () => {};
+  const welcomePromise = new Promise<WelcomeMessage>((resolve, reject) => {
+    welcomed = resolve;
+    refused = reject;
+  });
+  const handlers = session.handlers();
+  const relay = new RelayClientCtor({
+    relayUrl,
+    matchId,
+    token: saved?.token ?? "",
+    role: isSpectatorParam ? "spectator" : "player",
+    simVersion: SIM_VERSION,
+    contentVersion: CONTENT_VERSION,
+    resume,
+    resumeToken: resume ? saved?.resumeToken : undefined,
+    playerId: resume ? saved?.playerId : undefined,
+    descriptor: proposal,
+    ...handlers,
+    onWelcome: (w) => welcomed(w),
+    onReject: (msg, friendly) => {
+      handlers.onReject?.(msg, friendly);
+      refused(new Error(friendly));
+    },
+    onStateChange: (state) => {
+      if (state === "closed") refused(new Error("Could not reach the match server."));
+    },
+  });
+  relay.connect();
+  const welcome = await welcomePromise;
+
+  const descriptor = welcome.descriptor;
+  let map: RequestedMap | null = null;
+  try {
+    if (descriptor.map.id !== PROCEDURAL_MAP_ID) {
+      // Online play takes starter maps only, and never substitutes another.
+      map = proposedMap?.id === descriptor.map.id ? proposedMap : await loadRequestedMap(descriptor.map.id);
+    }
+    const config = configFor(descriptor, map);
+    const isSpectator = isSpectatorParam || welcome.playerId === SPECTATOR_PLAYER_ID;
+    const localPlayer = isSpectator ? DEFAULT_LOCAL_PLAYER : welcome.playerId;
+    document.title = isSpectator ? `Spectating ${matchId} · Faultline` : `Match ${matchId} · Faultline`;
+    return {
+      config,
+      mapId: descriptor.map.id,
+      biome: map?.biome ?? "canyon",
+      localPlayer,
+      matchMode: descriptor.mode === "coop" ? "coop" : descriptor.slots.length > 2 ? "2v2" : "1v1",
+      leaderId: descriptor.slots[localPlayer]?.leader ?? playerLeader,
+      disasters: descriptor.rules.disasters,
+      isSpectator,
+      online: { relay, session, welcome, matchId },
+    };
+  } catch (err) {
+    relay.close();
+    throw err;
+  }
+}
+
+async function joinLobby(code: string): Promise<{ matchId: string; relayUrl: string; mapId: string; mode: MatchMode }> {
+  boot.textContent = `FAULTLINE · joining lobby ${code}…`;
+  const [{ ApiClient, apiErrorMessage }, { saveActiveMatch }] = await Promise.all([
+    import("./net/api-client.ts"),
+    import("./net/relay-client.ts"),
+  ]);
+  const api = new ApiClient({ baseUrl: apiUrlParam });
+  let joined: Awaited<ReturnType<typeof api.joinMatch>>;
+  try {
+    await api.ensureGuest();
+    joined = await api.joinMatch(code, { simVersion: SIM_VERSION, contentVersion: CONTENT_VERSION });
+  } catch (err) {
+    throw new Error(apiErrorMessage(err, "join"));
+  }
+  const mode: MatchMode = joined.maxPlayers === 4 || joined.mode === "2v2" ? "2v2" : initialMode;
+  const mapId = params.get("map") ?? joined.mapId ?? initialRequestedMap;
+  saveActiveMatch({
+    matchId: joined.matchId,
+    relayUrl: joined.relayUrl,
+    token: joined.ticket,
+    playerId: -1,
+    simVersion: SIM_VERSION,
+    contentVersion: CONTENT_VERSION,
+    resumeToken: "",
+  });
+  // Point the URL at the match, so that F5 resumes it instead of joining the lobby again.
+  const url = new URL(location.href);
+  url.searchParams.delete("join");
+  url.searchParams.set("match", joined.matchId);
+  url.searchParams.set("relay", joined.relayUrl);
+  url.searchParams.set("map", mapId);
+  url.searchParams.set("mode", mode);
+  history.replaceState(history.state, "", url);
+  return { matchId: joined.matchId, relayUrl: joined.relayUrl, mapId, mode };
 }
 
 async function resolveBoot(): Promise<ResolvedBoot> {
-  const earlyTurns: TurnPacket[] = [];
-  let earlyInputDelay: InputDelayControlMessage | null = null;
-  const earlyEvents: EarlyRelayEvents = {
-    desync: null,
-    quickPings: [],
-    snapshotRequests: [],
-    resume: null,
-  };
-
   if (replayIdParam) {
     const [{ ApiClient }, { parseClientReplay }] = await Promise.all([
       import("./net/api-client.ts"),
@@ -142,29 +317,7 @@ async function resolveBoot(): Promise<ResolvedBoot> {
     try {
       const api = new ApiClient({ baseUrl: apiUrlParam });
       const bytes = await api.getReplay(replayIdParam);
-      const doc = parseClientReplay(new TextDecoder().decode(bytes));
-      document.title = `Replay: ${doc.name} · Faultline`;
-      return {
-        config: {
-          seed: doc.seed,
-          width: doc.config.width,
-          height: doc.config.height,
-          players: doc.config.players,
-          startingSupply: doc.config.startingSupply,
-          chargeTerraform: doc.config.chargeTerraform,
-          disasters: doc.config.disasters ?? "off",
-        },
-        mapId: doc.name,
-        biome: "canyon",
-        localPlayer: DEFAULT_LOCAL_PLAYER,
-        matchMode: doc.config.players === 4 ? "2v2" : "1v1",
-        isSpectator: false,
-        replayDoc: doc,
-        replayTurns: doc.commands,
-        earlyTurns,
-        earlyInputDelay,
-        earlyEvents,
-      };
+      return replayBoot(parseClientReplay(new TextDecoder().decode(bytes)));
     } catch (err) {
       console.warn(`?replayId=${replayIdParam} failed to load; starting normal match`, err);
     }
@@ -181,247 +334,79 @@ async function resolveBoot(): Promise<ResolvedBoot> {
     })();
     if (raw) {
       try {
-        const doc = parseClientReplay(raw);
-        document.title = `Replay: ${doc.name} · Faultline`;
-        return {
-          config: {
-            seed: doc.seed,
-            width: doc.config.width,
-            height: doc.config.height,
-            players: doc.config.players,
-            startingSupply: doc.config.startingSupply,
-            chargeTerraform: doc.config.chargeTerraform,
-            disasters: doc.config.disasters ?? "off",
-          },
-          mapId: doc.name,
-          biome: "canyon",
-          localPlayer: DEFAULT_LOCAL_PLAYER,
-          matchMode: doc.config.players === 4 ? "2v2" : "1v1",
-          isSpectator: false,
-          replayDoc: doc,
-          replayTurns: doc.commands,
-          earlyTurns,
-          earlyInputDelay,
-          earlyEvents,
-        };
+        return replayBoot(parseClientReplay(raw));
       } catch (err) {
         console.warn("?replay=1 failed to parse pending replay; starting normal match", err);
       }
     }
   }
 
-  let resolvedMatchId = matchParam ?? undefined;
-  let resolvedRelayUrl = relayUrlParam;
-  let resolvedToken = tokenParam;
-  let requestedMap = initialRequestedMap;
-  let matchMode: MatchMode = initialMode;
-
-  if (!resolvedMatchId && joinParam) {
-    boot.textContent = `FAULTLINE · joining lobby ${joinParam}…`;
-    const { ApiClient } = await import("./net/api-client.ts");
-    const api = new ApiClient({ baseUrl: apiUrlParam });
-    await api.ensureGuest();
-    const joined = await api.joinMatch(joinParam, {
-      simVersion: SIM_VERSION,
-      contentVersion: CONTENT_VERSION,
+  if (matchParam) {
+    return resolveOnline({
+      matchId: matchParam,
+      relayUrl: relayUrlParam,
+      mapId: initialRequestedMap,
+      matchMode: initialMode,
     });
-    resolvedMatchId = joined.matchId;
-    resolvedRelayUrl = joined.relayUrl;
-    resolvedToken = joined.ticket;
-    if (joined.maxPlayers === 4 || joined.mode === "2v2") {
-      matchMode = "2v2";
-      if (!params.has("map")) requestedMap = "snow-ridge";
-    }
-    if (joined.mapId && !params.has("map")) requestedMap = joined.mapId;
+  }
+  if (joinParam) {
+    const joined = await joinLobby(joinParam);
+    return resolveOnline({ ...joined, matchMode: joined.mode });
   }
 
-  let relay: RelayClient | undefined;
-  let welcome: WelcomeMessage | undefined;
-  let matchSeed = resolvedSeed;
-  let localPlayer = DEFAULT_LOCAL_PLAYER;
-  let onlinePlayerCount: number | undefined;
-  let isSpectator = isSpectatorParam;
-  if (resolvedMatchId) {
-    boot.textContent = `FAULTLINE · connecting to match ${resolvedMatchId}…`;
-    const { RelayClient: RelayClientCtor, rejectReasonMessage } = await import("./net/relay-client.ts");
-    let welcomeResolve: ((w: WelcomeMessage) => void) | undefined;
-    let welcomeReject: ((err: Error) => void) | undefined;
-    const welcomePromise = new Promise<WelcomeMessage>((resolve, reject) => {
-      welcomeResolve = resolve;
-      welcomeReject = reject;
-    });
-    relay = new RelayClientCtor({
-      relayUrl: resolvedRelayUrl,
-      matchId: resolvedMatchId,
-      token: resolvedToken,
-      role: isSpectatorParam ? "spectator" : "player",
-      simVersion: SIM_VERSION,
-      contentVersion: CONTENT_VERSION,
-      onWelcome: (w) => welcomeResolve?.(w),
-      onReject: (r) => welcomeReject?.(new Error(rejectReasonMessage(r.reason))),
-      onTurn: (t) => earlyTurns.push(t),
-      onInputDelay: (m) => {
-        earlyInputDelay = m;
-      },
-      onDesync: (m) => {
-        earlyEvents.desync = m;
-      },
-      onQuickPing: (m) => earlyEvents.quickPings.push(m),
-      onSnapshotRequest: (m) => earlyEvents.snapshotRequests.push(m),
-      onResume: (snapshotBytes, bufferedTurns, meta) => {
-        earlyEvents.resume = { snapshotBytes, bufferedTurns, meta };
-      },
-    });
-    relay.connect();
-    welcome = await welcomePromise;
-    matchSeed = welcome.descriptor.seed >>> 0;
-    onlinePlayerCount = welcome.descriptor.slots.length;
-    isSpectator = isSpectatorParam || welcome.playerId === SPECTATOR_PLAYER_ID;
-    localPlayer = isSpectator ? DEFAULT_LOCAL_PLAYER : welcome.playerId;
-    if (onlinePlayerCount === 4 && matchMode === "1v1") {
-      matchMode = "2v2";
-      if (!params.has("map")) requestedMap = "snow-ridge";
-    }
-    document.title = isSpectator ? `Spectating ${resolvedMatchId} · Faultline` : `Match ${resolvedMatchId} · Faultline`;
-  }
-
-  const wantsTeam4 = matchMode === "2v2" || matchMode === "coop";
-  if (wantsTeam4 && TWO_PLAYER_MAPS.has(requestedMap)) {
-    requestedMap = "snow-ridge";
-  }
-
-  const count = onlinePlayerCount ?? (wantsTeam4 ? 4 : 2);
-  const players = buildTeamPlayers(count, playerLeader);
-  const baseConfig: SimConfig = {
-    seed: matchSeed,
-    width: 128,
-    height: 128,
-    players,
-    startingSupply: 600,
-    allowUnitlessTerraform: true,
-    disasters: disastersMode,
-  };
-
-  if (requestedMap === "playtest") {
-    const { readPlaytestMap } = await import("./playtest.ts");
-    const pt = await readPlaytestMap();
-    if (!pt) {
-      console.warn("?map=playtest but no map was handed over; using a procedural map");
-      return {
-        config: baseConfig,
-        mapId: "procedural",
-        biome: "canyon",
-        localPlayer,
-        matchMode,
-        isSpectator,
-        relay,
-        welcome,
-        resolvedMatchId,
-        earlyTurns,
-        earlyInputDelay,
-        earlyEvents,
-      };
-    }
-    document.title = `Playtest: ${pt.id} · Faultline`;
-    const ptCount = onlinePlayerCount ?? pt.players;
-    const ptPlayers = buildTeamPlayers(ptCount, playerLeader);
-    return {
-      config: { ...baseConfig, width: pt.map.width, height: pt.map.height, players: ptPlayers, map: pt.map },
-      mapId: pt.id,
-      biome: "canyon",
-      localPlayer,
-      matchMode,
-      isSpectator,
-      relay,
-      welcome,
-      resolvedMatchId,
-      earlyTurns,
-      earlyInputDelay,
-      earlyEvents,
-    };
-  }
-
-  if (requestedMap !== "procedural") {
-    const { loadStarterMap } = await import("./map-loader.ts");
-    const loaded = await loadStarterMap(requestedMap);
-    if (loaded) {
-      if (!resolvedMatchId) document.title = `${loaded.name} · Faultline`;
-      const mapCount = onlinePlayerCount ?? (wantsTeam4 ? Math.min(loaded.players, 4) : loaded.players);
-      const mapPlayers = buildTeamPlayers(mapCount, playerLeader);
-      return {
-        config: {
-          ...baseConfig,
-          width: loaded.map.width,
-          height: loaded.map.height,
-          players: mapPlayers,
-          map: loaded.map,
-          biome: loaded.biome,
-        },
-        mapId: loaded.id,
-        biome: loaded.biome,
-        localPlayer,
-        matchMode,
-        isSpectator,
-        relay,
-        welcome,
-        resolvedMatchId,
-        earlyTurns,
-        earlyInputDelay,
-        earlyEvents,
-      };
-    }
-  }
-
+  // Local play: the same descriptor path as online, but a map that fails to load becomes a procedural one.
+  const wanted = fitMapToMode(initialRequestedMap, initialMode);
+  const map = wanted === PROCEDURAL_MAP_ID ? null : await loadRequestedMap(wanted);
+  if (!map && wanted !== PROCEDURAL_MAP_ID) console.warn(`?map=${wanted} unavailable; using a procedural map`);
+  if (map) document.title = wanted === "playtest" ? map.name : `${map.name} · Faultline`;
+  const descriptor = propose("local", initialMode, map, false);
   return {
-    config: baseConfig,
-    mapId: "procedural",
-    biome: "canyon",
-    localPlayer,
-    matchMode,
-    isSpectator,
-    relay,
-    welcome,
-    resolvedMatchId,
-    earlyTurns,
-    earlyInputDelay,
-    earlyEvents,
+    config: configFor(descriptor, map),
+    mapId: map?.id ?? PROCEDURAL_MAP_ID,
+    biome: map?.biome ?? "canyon",
+    localPlayer: DEFAULT_LOCAL_PLAYER,
+    matchMode: initialMode,
+    leaderId: playerLeader,
+    disasters: disastersMode,
+    isSpectator: isSpectatorParam,
+    aiPlayers: descriptor.slots.flatMap((s) =>
+      s.bot === undefined ? [] : [{ slot: s.slot, bot: s.bot, intervalTicks: 10 }],
+    ),
   };
 }
 
-const resolved = await resolveBoot();
-const totalPlayers = Array.isArray(resolved.config.players)
-  ? resolved.config.players.length
-  : (resolved.config.players ?? 2);
-const aiPlayers =
-  resolved.relay || resolved.replayTurns || aiBot === "none"
-    ? undefined
-    : Array.from({ length: Math.max(0, totalPlayers - 1) }, (_, idx) => ({
-        slot: idx + 1,
-        bot: aiBot,
-        intervalTicks: 10,
-      }));
+function fail(err: unknown): void {
+  boot.hidden = false;
+  boot.textContent = `Failed to start: ${err instanceof Error ? err.message : String(err)}`;
+  console.error(err);
+}
+
+const resolved = await resolveBoot().catch((err: unknown) => {
+  fail(err);
+  throw err;
+});
+const online = resolved.online;
+// Loaded before the worker starts: nothing may be awaited between creating the sim and attaching the session.
+const onlineApi = online ? new (await import("./net/api-client.ts")).ApiClient({ baseUrl: apiUrlParam }) : undefined;
 const sim = new SimClient(resolved.config, resolved.localPlayer, {
-  mode: resolved.relay ? "lockstep" : "local",
-  inputDelayTicks: resolved.earlyInputDelay?.ticks ?? resolved.welcome?.inputDelayTicks,
-  aiPlayers,
+  mode: online ? "lockstep" : "local",
+  inputDelayTicks: online?.welcome.inputDelayTicks,
+  aiPlayers: resolved.aiPlayers,
   benchScene: isBenchUnits300 ? "units300" : undefined,
   biome: resolved.biome,
   replayTurns: resolved.replayTurns,
 });
 
-if (resolved.relay) {
-  for (const t of resolved.earlyTurns) sim.turn(t.tick, t.commands);
-  resolved.earlyTurns.length = 0;
-  resolved.relay.setHandlers({
-    onTurn: (turn) => sim.turn(turn.tick, turn.commands),
-    onInputDelay: (msg) => sim.setInputDelay(msg.ticks),
+if (online && onlineApi) {
+  online.session.attach(sim, online.relay, {
+    localPlayer: resolved.localPlayer,
+    isSpectator: resolved.isSpectator,
+    matchId: online.matchId,
+    simVersion: SIM_VERSION,
+    contentVersion: CONTENT_VERSION,
+    seed: online.welcome.descriptor.seed,
+    api: onlineApi,
   });
-  if (!resolved.isSpectator) {
-    sim.onHash = (tick, hash) => resolved.relay?.sendHash(tick, hash);
-  }
-  sim.onHeartbeat = () => {
-    resolved.relay?.sendHeartbeat();
-  };
 }
 
 const worldReady = new Promise<WorldInfo>((resolve) => {
@@ -436,34 +421,37 @@ async function run(): Promise<void> {
       await sim.seekReplay(Math.min(parsedTick, resolved.replayDoc.ticks));
     }
   }
-  if (resolved.relay && !sim.hasSnapshot) {
+  if (online && !sim.hasSnapshot) {
     boot.textContent = resolved.isSpectator
       ? "FAULTLINE · waiting for match state…"
       : "FAULTLINE · waiting for opponent to join…";
   }
-  while (!sim.hasSnapshot) await new Promise((r) => setTimeout(r, 10));
+  while (!sim.hasSnapshot) {
+    // The relay can still refuse the setup, or give up on the match, before the first tick.
+    if (online?.session.rejectText) throw new Error(online.session.rejectText);
+    if (online?.session.matchEnd) {
+      const { matchEndMessage } = await import("./net/online-session.ts");
+      throw new Error(matchEndMessage(online.session.matchEnd));
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
   await startGame(canvas, hud, sim, info, resolved.localPlayer, {
     bootStartMs,
     biome: resolved.biome,
     mapId: resolved.mapId,
-    leaderId: playerLeader,
-    aiBot: resolved.relay || resolved.replayTurns ? "none" : aiBot,
+    leaderId: resolved.leaderId,
+    aiBot: online || resolved.replayTurns ? "none" : aiBot,
     matchMode: resolved.matchMode,
     isSpectator: resolved.isSpectator,
-    disastersMode,
+    disastersMode: resolved.disasters,
     replayDoc: resolved.replayDoc,
     isBench: isBenchUnits300,
-    relay: resolved.relay,
-    welcome: resolved.welcome,
+    relay: online?.relay,
+    session: online?.session,
     apiUrl: apiUrlParam,
-    matchId: resolved.resolvedMatchId,
-    earlyRelayEvents: resolved.earlyEvents,
   });
   boot.hidden = true;
   canvas.focus();
 }
 
-run().catch((err: unknown) => {
-  boot.textContent = `Failed to start: ${err instanceof Error ? err.message : String(err)}`;
-  console.error(err);
-});
+run().catch(fail);

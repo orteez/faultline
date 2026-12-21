@@ -371,7 +371,7 @@ describe("SimHost lockstep mode", () => {
     env.runUntil(1_000);
     expect(sim.tick).toBe(120);
     expect(sim.stateHash()).toBe(direct.stateHash());
-    expect(env.of("hash").map((h) => h.tick)).toEqual([50, 100]);
+    expect(env.of("hash").map((h) => h.tick)).toEqual([0, 50, 100]); // 0 is the setup check (ADR-0026)
   });
 });
 

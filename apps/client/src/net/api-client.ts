@@ -73,12 +73,43 @@ export class ApiError extends Error {
   override readonly name = "ApiError";
   readonly status: number;
   readonly body: string;
+  /** From the `Retry-After` header, in seconds. */
+  readonly retryAfterSeconds: number | null;
 
-  constructor(status: number, body: string, message?: string) {
-    super(message ?? `API request failed (${status})${body ? `: ${body}` : ""}`);
+  constructor(status: number, body: string, retryAfterSeconds: number | null = null) {
+    super(`API request failed (${status})${body ? `: ${body}` : ""}`);
     this.status = status;
     this.body = body;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
+}
+
+/** True when the API asks us to back off (ADR-0031: rate limit or capacity). */
+export function isServerBusy(err: unknown): err is ApiError {
+  return err instanceof ApiError && (err.status === 429 || err.status === 503);
+}
+
+/** Player-facing text for a failed lobby or queue request. */
+export function apiErrorMessage(err: unknown, action: "create" | "join" | "queue"): string {
+  if (isServerBusy(err)) {
+    const wait = err.retryAfterSeconds;
+    return `Server busy — try again in ${wait === null ? "a moment" : `${wait} s`}.`;
+  }
+  if (action === "join" && err instanceof ApiError) {
+    if (err.status === 404) {
+      return "Lobby code not found or expired (lobbies close after 10 minutes without activity) — ask for a new code.";
+    }
+    if (err.body.includes("match_full")) return "That lobby is full.";
+    if (err.body.includes("version_mismatch")) return "Version mismatch — refresh to update.";
+  }
+  if (err instanceof Error) return err.message;
+  return action === "create" ? "Failed to create lobby" : action === "join" ? "Failed to join lobby" : "Queue failed";
+}
+
+async function apiError(res: Response): Promise<ApiError> {
+  const header = res.headers.get("Retry-After");
+  const seconds = header === null ? Number.NaN : Number(header);
+  return new ApiError(res.status, await safeText(res), Number.isFinite(seconds) && seconds >= 0 ? seconds : null);
 }
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -236,7 +267,7 @@ export class ApiClient {
       method: "DELETE",
     });
     if (!res.ok && res.status !== 204) {
-      throw new ApiError(res.status, await safeText(res));
+      throw await apiError(res);
     }
   }
 
@@ -259,7 +290,7 @@ export class ApiClient {
       method: "GET",
     });
     if (!res.ok) {
-      throw new ApiError(res.status, await safeText(res));
+      throw await apiError(res);
     }
     return new Uint8Array(await res.arrayBuffer());
   }
@@ -274,7 +305,7 @@ export class ApiClient {
   private async requestJson<T>(path: string, init: RequestInit, contentType = "application/json"): Promise<T> {
     const res = await this.send(path, init, contentType);
     if (!res.ok) {
-      throw new ApiError(res.status, await safeText(res));
+      throw await apiError(res);
     }
     return (await res.json()) as T;
   }

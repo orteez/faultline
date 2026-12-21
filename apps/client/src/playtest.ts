@@ -3,7 +3,7 @@
  * Prefer storage (same origin); fall back to a postMessage handshake with window.opener (dev: editor :5174,
  * client :5173). Lazy-loaded only when the URL has ?map=playtest, so the boot shell stays small.
  */
-import { mapFromJSON, type SimMapShape, toSimMap } from "@faultline/map";
+import { mapFromJSON, mapHash, type SimMapShape, toSimMap } from "@faultline/map";
 
 export const PLAYTEST_KEY = "faultline:playtest-map";
 const PLAYTEST_READY = "faultline:playtest-ready";
@@ -39,9 +39,14 @@ function fromOpener(): Promise<string | null> {
 }
 
 /** Returns the playtest map, or null when none was handed over. Throws if the JSON is not a valid map. */
-export async function readPlaytestMap(): Promise<{ id: string; players: number; map: SimMapShape } | null> {
+export async function readPlaytestMap(): Promise<{
+  id: string;
+  players: number;
+  map: SimMapShape;
+  hash: number;
+} | null> {
   const json = fromStorage() ?? (await fromOpener());
   if (!json) return null;
   const m = mapFromJSON(json);
-  return { id: m.meta.id, players: m.meta.players, map: toSimMap(m) };
+  return { id: m.meta.id, players: m.meta.players, map: toSimMap(m), hash: mapHash(m) };
 }
