@@ -141,10 +141,10 @@ func (r *Room) judgeLocked(tick uint32) []Event {
 	}
 	cp.judged, cp.hash = true, want
 	var evs []Event
-	var outliers []uint8
+	var outliers []int
 	for _, h := range hs {
 		if h.Hash != want {
-			outliers = append(outliers, h.PlayerID)
+			outliers = append(outliers, int(h.PlayerID))
 		}
 	}
 	if len(outliers) > 0 {
@@ -169,15 +169,15 @@ func (r *Room) lateReportLocked(id PlayerID, tick uint32, cp *checkpoint) []Even
 		return r.noContestLocked(tick, hs)
 	}
 	r.stats.Desyncs++
-	r.desyncs = append(r.desyncs, replayDesync{Tick: tick, Slots: []uint8{uint8(id)}})
+	r.desyncs = append(r.desyncs, replayDesync{Tick: tick, Slots: []int{int(id)}})
 	return append([]Event{DesyncEvent{Tick: tick, Hashes: hs}}, r.divergeLocked(id, tick)...)
 }
 
 func (r *Room) noContestLocked(tick uint32, hs []protocol.PlayerHash) []Event {
 	r.stats.Desyncs++
-	ids := make([]uint8, len(hs))
+	ids := make([]int, len(hs))
 	for i, h := range hs {
-		ids[i] = h.PlayerID
+		ids[i] = int(h.PlayerID)
 	}
 	r.desyncs = append(r.desyncs, replayDesync{Tick: tick, Slots: ids})
 	return append([]Event{DesyncEvent{Tick: tick, Hashes: hs}}, r.endLocked(protocol.EndDesync, -1, r.nextTurn)...)

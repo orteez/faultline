@@ -19,8 +19,8 @@ type Checkpoint struct {
 
 // Desync is one checkpoint at which some slots disagreed.
 type Desync struct {
-	Tick  uint32  `json:"tick"`
-	Slots []uint8 `json:"slots"` // outliers; every reporter when there was no majority
+	Tick  uint32 `json:"tick"`
+	Slots []int  `json:"slots"` // outliers; every reporter when there was no majority
 }
 
 // Record is everything a replay writer and the result upload need.

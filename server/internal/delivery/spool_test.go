@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,7 +23,10 @@ func record(id string) replay.Record {
 		Rules: protocol.MatchRules{Disasters: "off"},
 		Slots: []protocol.MatchSlot{{Leader: "terra", Controller: protocol.ControllerHuman}},
 	}
-	return replay.Record{MatchID: id, Descriptor: d, Started: true, Reason: protocol.EndResult, WinnerTeam: 0}
+	return replay.Record{
+		MatchID: id, Descriptor: d, Started: true, Reason: protocol.EndResult,
+		Desyncs: []replay.Desync{{Tick: 50, Slots: []int{1}}}, LockedSlots: []uint8{1},
+	}
 }
 
 // The api is down, the relay restarts, and each file still arrives exactly once.
@@ -40,6 +44,14 @@ func TestRetryAcrossRestart(t *testing.T) {
 		if !up {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
+		}
+		if r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			for _, want := range []string{`"desyncs":[{"tick":50,"slots":[1]}]`, `"lockedSlots":[1]`} {
+				if !strings.Contains(string(body), want) {
+					t.Errorf("result body lacks %s: %s", want, body)
+				}
+			}
 		}
 		key := r.Method + " " + r.URL.Path
 		stored[key]++
