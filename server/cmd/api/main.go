@@ -4,7 +4,10 @@
 // Configuration (env):
 //
 //	API_ADDR          listen address (default :8081)
-//	API_TOKEN_SECRET  HMAC-SHA256 signing secret (dev fallback with warning if unset)
+//	API_TOKEN_SECRET  HMAC-SHA256 secret for guest tokens (required)
+//	API_TICKET_PRIVATE_KEY  base64 Ed25519 key that signs match tickets (required)
+//	FAULTLINE_SERVICE_TOKEN bearer token the relay uploads results and replays
+//	                        with (required)
 //	RELAY_PUBLIC_URL  public relay WebSocket URL returned in tickets (default ws://localhost:8080/ws)
 //	API_CORS_ORIGIN   Access-Control-Allow-Origin value (default *)
 //	API_DATA_DIR      directory for replays, desync reports and the match log
@@ -12,13 +15,17 @@
 //	API_DISK_QUOTA_BYTES  quota for stored blobs (default 10 GiB)
 //	API_TRUSTED_PROXIES   comma-separated proxy addresses or CIDRs whose
 //	                      X-Forwarded-For is believed (default none)
-//	FAULTLINE_DEV_INSECURE  1 allows running without API_DATA_DIR (in memory)
+//	FAULTLINE_DEV_INSECURE  1 allows running without the required values above:
+//	                        a built-in guest secret, a throwaway ticket key, no
+//	                        relay uploads and in-memory data
 //	LOG_LEVEL         debug|info|warn|error (default info)
 //	LOG_FORMAT        json|text (default json)
 package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log"
@@ -34,6 +41,7 @@ import (
 	"time"
 
 	"github.com/orteez/faultline/server/internal/api"
+	"github.com/orteez/faultline/server/internal/auth"
 	"github.com/orteez/faultline/server/internal/env"
 )
 
@@ -50,17 +58,37 @@ func newHandler(logger *slog.Logger) (*api.Server, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	secret := os.Getenv("API_TOKEN_SECRET")
+	insecure := os.Getenv("FAULTLINE_DEV_INSECURE") == "1"
+	// require fails closed (ADR-0028 §6).
+	require := func(name, fallback string) (string, error) {
+		v := os.Getenv(name)
+		if v != "" {
+			return v, nil
+		}
+		if !insecure {
+			return "", fmt.Errorf("%s is required; set FAULTLINE_DEV_INSECURE=1 for local development", name)
+		}
+		logger.Warn("FAULTLINE_DEV_INSECURE=1: " + name + " is unset; " + fallback)
+		return "", nil
+	}
+	secret, err := require("API_TOKEN_SECRET", "using an insecure built-in secret")
+	if err != nil {
+		return nil, err
+	}
 	if secret == "" {
-		logger.Warn("API_TOKEN_SECRET is unset; using insecure dev fallback secret")
 		secret = devFallbackSecret
 	}
-	dataDir := os.Getenv("API_DATA_DIR")
-	if dataDir == "" {
-		if os.Getenv("FAULTLINE_DEV_INSECURE") != "1" {
-			return nil, errors.New("API_DATA_DIR is required; set FAULTLINE_DEV_INSECURE=1 to keep data in memory for local development")
-		}
-		logger.Warn("FAULTLINE_DEV_INSECURE=1 and no API_DATA_DIR; replays and reports are lost on exit")
+	key, err := ticketKey(logger, require)
+	if err != nil {
+		return nil, err
+	}
+	serviceToken, err := require("FAULTLINE_SERVICE_TOKEN", "relay results and replays are refused")
+	if err != nil {
+		return nil, err
+	}
+	dataDir, err := require("API_DATA_DIR", "replays and reports are lost on exit")
+	if err != nil {
+		return nil, err
 	}
 	quota, err := diskQuota(os.Getenv("API_DISK_QUOTA_BYTES"))
 	if err != nil {
@@ -72,6 +100,8 @@ func newHandler(logger *slog.Logger) (*api.Server, error) {
 	}
 	return api.New(api.Config{
 		Secret:         []byte(secret),
+		TicketKey:      key,
+		ServiceToken:   serviceToken,
 		RelayURL:       env.String("RELAY_PUBLIC_URL", defaultRelayPublicURL),
 		AllowedOrigin:  env.String("API_CORS_ORIGIN", defaultCORSOrigin),
 		DataDir:        dataDir,
@@ -79,6 +109,28 @@ func newHandler(logger *slog.Logger) (*api.Server, error) {
 		TrustedProxies: proxies,
 		Logger:         logger,
 	})
+}
+
+// ticketKey reads API_TICKET_PRIVATE_KEY. In insecure mode without one it
+// makes a throwaway key and logs the public half, for a relay that verifies.
+func ticketKey(logger *slog.Logger, require func(name, fallback string) (string, error)) (ed25519.PrivateKey, error) {
+	v, err := require("API_TICKET_PRIVATE_KEY", "signing tickets with a throwaway key")
+	if err != nil {
+		return nil, err
+	}
+	if v != "" {
+		key, err := auth.ParsePrivateKey(v)
+		if err != nil {
+			return nil, fmt.Errorf("API_TICKET_PRIVATE_KEY: %w", err)
+		}
+		return key, nil
+	}
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return nil, err
+	}
+	logger.Warn("throwaway ticket key", "RELAY_TICKET_PUBLIC_KEYS", base64.StdEncoding.EncodeToString(pub))
+	return key, nil
 }
 
 // diskQuota parses API_DISK_QUOTA_BYTES; empty means the api default.

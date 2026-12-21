@@ -19,16 +19,9 @@ import (
 const (
 	// KindGuest identifies a 30-day guest session token.
 	KindGuest = "guest"
-	// KindMatch identifies a short-lived relay match ticket.
-	KindMatch = "match"
 
 	// GuestTTL is the lifetime of a signed guest account token.
 	GuestTTL = 30 * 24 * time.Hour
-	// MatchTicketTTL is the lifetime of a signed relay match ticket.
-	MatchTicketTTL = 60 * time.Second
-
-	// OpenSlot indicates the relay should assign the next open player slot.
-	OpenSlot = -1
 )
 
 var (
@@ -57,18 +50,6 @@ type GuestClaims struct {
 	ExpiresAt   int64  `json:"expiresAt"`
 }
 
-// MatchTicketClaims is the payload carried by a signed relay match ticket.
-type MatchTicketClaims struct {
-	Kind       string `json:"kind"`
-	AccountID  string `json:"accountId"`
-	MatchID    string `json:"matchId"`
-	RelayURL   string `json:"relayUrl"`
-	Slot       int    `json:"slot"`
-	MaxPlayers int    `json:"maxPlayers,omitempty"`
-	IssuedAt   int64  `json:"issuedAt"`
-	ExpiresAt  int64  `json:"expiresAt"`
-}
-
 // Option configures a Signer.
 type Option func(*Signer)
 
@@ -81,7 +62,7 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-// Signer signs and verifies guest tokens and match tickets using HMAC-SHA256.
+// Signer signs and verifies guest tokens using HMAC-SHA256.
 type Signer struct {
 	secret []byte
 	now    func() time.Time
@@ -140,69 +121,6 @@ func (s *Signer) VerifyGuest(token string) (GuestClaims, error) {
 	}
 	if claims.ExpiresAt <= s.now().Unix() {
 		return GuestClaims{}, ErrExpiredToken
-	}
-	return claims, nil
-}
-
-// SignMatchTicket issues a signed match ticket valid for MatchTicketTTL.
-//
-// Deprecated: the relay no longer accepts HMAC tickets. Use TicketSigner; this
-// remains only until the api moves to it.
-// Pass OpenSlot (-1) to let the relay assign an open slot.
-func (s *Signer) SignMatchTicket(accountID, matchID, relayURL string, slot int) (string, int64, error) {
-	return s.SignMatchTicketWithPlayers(accountID, matchID, relayURL, slot, 0)
-}
-
-// Deprecated: use TicketSigner.
-//
-// SignMatchTicketWithPlayers issues a signed match ticket valid for
-// MatchTicketTTL carrying an optional maxPlayers hint (0 = unspecified).
-// Pass OpenSlot (-1) to let the relay assign an open slot.
-func (s *Signer) SignMatchTicketWithPlayers(accountID, matchID, relayURL string, slot, maxPlayers int) (string, int64, error) {
-	if accountID == "" || matchID == "" || maxPlayers < 0 {
-		return "", 0, ErrInvalidClaims
-	}
-	now := s.now()
-	expiresAt := now.Add(MatchTicketTTL).Unix()
-	claims := MatchTicketClaims{
-		Kind:       KindMatch,
-		AccountID:  accountID,
-		MatchID:    matchID,
-		RelayURL:   relayURL,
-		Slot:       slot,
-		MaxPlayers: maxPlayers,
-		IssuedAt:   now.Unix(),
-		ExpiresAt:  expiresAt,
-	}
-	tok, err := s.sign(claims)
-	if err != nil {
-		return "", 0, err
-	}
-	return tok, expiresAt, nil
-}
-
-// VerifyMatchTicket validates a match ticket's signature, kind, required fields,
-// expiry, and (when expectedMatchID is non-empty) exact matchId equality.
-func (s *Signer) VerifyMatchTicket(token string, expectedMatchID string) (MatchTicketClaims, error) {
-	var claims MatchTicketClaims
-	payload, err := s.verifyAndDecode(token)
-	if err != nil {
-		return claims, err
-	}
-	if err := json.Unmarshal(payload, &claims); err != nil {
-		return MatchTicketClaims{}, ErrMalformedToken
-	}
-	if claims.Kind != KindMatch {
-		return MatchTicketClaims{}, ErrWrongKind
-	}
-	if claims.AccountID == "" || claims.MatchID == "" {
-		return MatchTicketClaims{}, ErrInvalidClaims
-	}
-	if claims.ExpiresAt <= s.now().Unix() {
-		return MatchTicketClaims{}, ErrExpiredToken
-	}
-	if expectedMatchID != "" && claims.MatchID != expectedMatchID {
-		return MatchTicketClaims{}, ErrMatchMismatch
 	}
 	return claims, nil
 }

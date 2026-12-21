@@ -52,7 +52,7 @@ func newClockServer(t *testing.T, mutate func(*Config)) (*Server, *fakeClock) {
 func enqueue(t *testing.T, srv *Server, content int) *httptest.ResponseRecorder {
 	t.Helper()
 	return doJSON(t, srv, http.MethodPost, "/v1/queue", map[string]any{
-		"versions": map[string]any{"sim": 1, "protocol": 2, "content": content},
+		"versions": map[string]any{"sim": 1, "protocol": 3, "content": content},
 	}, nil)
 }
 
@@ -110,8 +110,10 @@ func TestPollingKeepsQueueEntryAndMatchedEntryExpires(t *testing.T) {
 func TestLobbyExpiry(t *testing.T) {
 	matches := store.NewMemoryMatchStore(store.Options{})
 	srv, clock := newClockServer(t, func(cfg *Config) { cfg.Matches = matches })
+	host, joiner := guestAuth(t, "g_host", "Host", clock.Now()), guestAuth(t, "g_join", "Join", clock.Now())
+	body := map[string]any{"versions": testVersions}
 	create := func() (string, string) {
-		resp := wantStatus(t, doJSON(t, srv, http.MethodPost, "/v1/matches", nil, nil), http.StatusCreated)
+		resp := wantStatus(t, doJSON(t, srv, http.MethodPost, "/v1/matches", body, host), http.StatusCreated)
 		return "/v1/matches/" + resp["joinCode"].(string), resp["matchId"].(string)
 	}
 
@@ -122,18 +124,21 @@ func TestLobbyExpiry(t *testing.T) {
 	wantStatus(t, doJSON(t, srv, http.MethodGet, idle, nil, nil), http.StatusOK)
 	clock.Advance(10 * time.Minute)
 	wantStatus(t, doJSON(t, srv, http.MethodGet, idle, nil, nil), http.StatusNotFound)
-	wantStatus(t, doJSON(t, srv, http.MethodPost, idle+"/join", nil, nil), http.StatusNotFound)
+	wantStatus(t, doJSON(t, srv, http.MethodPost, idle+"/join", body, joiner), http.StatusNotFound)
 
-	// A full lobby has launched: it lasts only as long as a ticket.
+	// A launched lobby lasts only as long as a ticket.
 	full, matchID := create()
+	wantStatus(t, doJSON(t, srv, http.MethodPost, full+"/join", body, joiner), http.StatusOK)
+	for _, who := range []map[string]string{host, joiner} {
+		wantStatus(t, doJSON(t, srv, http.MethodPost, full+"/ready", nil, who), http.StatusOK)
+	}
 	if _, err := matches.Get(context.Background(), matchID); err == nil {
 		t.Fatal("unlaunched lobby was recorded")
 	}
-	wantStatus(t, doJSON(t, srv, http.MethodPost, full+"/join", nil, nil), http.StatusOK)
+	wantStatus(t, doJSON(t, srv, http.MethodPost, full+"/launch", nil, host), http.StatusOK)
 	if _, err := matches.Get(context.Background(), matchID); err != nil {
 		t.Fatalf("launched match not recorded: %v", err)
 	}
-	wantStatus(t, doJSON(t, srv, http.MethodPost, full+"/join", nil, nil), http.StatusConflict)
 	clock.Advance(59 * time.Second)
 	wantStatus(t, doJSON(t, srv, http.MethodGet, full, nil, nil), http.StatusOK)
 	clock.Advance(time.Second)
@@ -145,10 +150,12 @@ func TestCapsReturn503WithRetryAfter(t *testing.T) {
 		cfg.MaxLobbies = 2
 		cfg.MaxQueueEntries = 2
 	})
+	host := guestAuth(t, "g_host", "Host", clock.Now())
+	body := map[string]any{"versions": testVersions}
 	for range 2 {
-		wantStatus(t, doJSON(t, srv, http.MethodPost, "/v1/matches", nil, nil), http.StatusCreated)
+		wantStatus(t, doJSON(t, srv, http.MethodPost, "/v1/matches", body, host), http.StatusCreated)
 	}
-	rec := doJSON(t, srv, http.MethodPost, "/v1/matches", nil, nil)
+	rec := doJSON(t, srv, http.MethodPost, "/v1/matches", body, host)
 	wantStatus(t, rec, http.StatusServiceUnavailable)
 	if rec.Header().Get("Retry-After") != "60" || rec.Header().Get("Access-Control-Expose-Headers") != "Retry-After" {
 		t.Fatalf("headers = %v", rec.Header())
@@ -167,16 +174,17 @@ func TestCapsReturn503WithRetryAfter(t *testing.T) {
 
 	clock.Advance(10 * time.Minute)
 	srv.Sweep()
-	wantStatus(t, doJSON(t, srv, http.MethodPost, "/v1/matches", nil, nil), http.StatusCreated)
+	wantStatus(t, doJSON(t, srv, http.MethodPost, "/v1/matches", body, host), http.StatusCreated)
 	wantStatus(t, enqueue(t, srv, 3), http.StatusAccepted)
 }
 
 func TestLongNamesRejected(t *testing.T) {
 	srv, _ := newClockServer(t, nil)
 	long := strings.Repeat("a", 65)
+	auth := guestAuth(t, "g_1", "A", newFakeClock().Now())
 	for _, path := range []string{"/v1/matches", "/v1/queue"} {
-		wantStatus(t, doJSON(t, srv, http.MethodPost, path, map[string]any{"mapId": long}, nil), http.StatusBadRequest)
-		wantStatus(t, doJSON(t, srv, http.MethodPost, path, map[string]any{"mode": long}, nil), http.StatusBadRequest)
+		wantStatus(t, doJSON(t, srv, http.MethodPost, path, map[string]any{"mapId": long}, auth), http.StatusBadRequest)
+		wantStatus(t, doJSON(t, srv, http.MethodPost, path, map[string]any{"mode": long}, auth), http.StatusBadRequest)
 	}
 }
 
@@ -207,7 +215,7 @@ func TestRateLimits(t *testing.T) {
 	// Another address, and the general bucket, are unaffected.
 	wantStatus(t, post(srv, "/v1/guests", b, ""), http.StatusCreated)
 	for range 3 {
-		wantStatus(t, post(srv, "/v1/matches", a, ""), http.StatusCreated)
+		wantStatus(t, post(srv, "/v1/matches", a, ""), http.StatusUnauthorized)
 	}
 	for _, path := range []string{"/v1/matches", "/v1/queue", "/v1/desync", "/v1/replays", "/v1/matches/ABCDEF/join"} {
 		wantStatus(t, post(srv, path, a, ""), http.StatusTooManyRequests)
@@ -218,7 +226,7 @@ func TestRateLimits(t *testing.T) {
 	wantStatus(t, doJSON(t, srv, http.MethodGet, "/healthz", nil, nil), http.StatusOK)
 
 	clock.Advance(time.Second)
-	wantStatus(t, post(srv, "/v1/matches", a, ""), http.StatusCreated)
+	wantStatus(t, post(srv, "/v1/matches", a, ""), http.StatusUnauthorized)
 	wantStatus(t, post(srv, "/v1/matches", a, ""), http.StatusTooManyRequests)
 }
 
@@ -279,21 +287,20 @@ func TestReplayQuota(t *testing.T) {
 		cfg.DiskQuotaBytes = 2 * (store.BlobOverhead + 100)
 		cfg.MaxReplayBytes = 4 * store.BlobOverhead
 	})
-	put := func(id string, n int) *httptest.ResponseRecorder {
+	player := guestAuth(t, "g_1", "A", clock.Now())
+	put := func(n int) *httptest.ResponseRecorder {
 		clock.Advance(time.Second)
-		req := httptest.NewRequest(http.MethodPut, "/v1/replays/"+id, strings.NewReader(strings.Repeat("x", n)))
-		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, req)
-		return rec
+		return upload(srv, http.MethodPost, "/v1/replays", []byte(strings.Repeat("x", n)), player)
 	}
-	for _, id := range []string{"a", "b", "c"} {
-		wantStatus(t, put(id, 10), http.StatusOK)
+	var ids []string
+	for range 3 {
+		ids = append(ids, wantStatus(t, put(10), http.StatusCreated)["id"].(string))
 	}
-	wantStatus(t, doJSON(t, srv, http.MethodGet, "/v1/replays/a", nil, nil), http.StatusNotFound)
-	if rec := doJSON(t, srv, http.MethodGet, "/v1/replays/c", nil, nil); rec.Code != http.StatusOK {
+	wantStatus(t, doJSON(t, srv, http.MethodGet, "/v1/replays/"+ids[0], nil, nil), http.StatusNotFound)
+	if rec := doJSON(t, srv, http.MethodGet, "/v1/replays/"+ids[2], nil, nil); rec.Code != http.StatusOK {
 		t.Fatalf("GET newest = %d", rec.Code)
 	}
-	wantStatus(t, put("big", int(3*store.BlobOverhead)), http.StatusInsufficientStorage)
+	wantStatus(t, put(int(3*store.BlobOverhead)), http.StatusInsufficientStorage)
 }
 
 func heapAlloc() uint64 {
@@ -311,15 +318,19 @@ func TestLoadStaysBounded(t *testing.T) {
 	// Rate limiting is off here so every request reaches the capped maps.
 	srv, clock := newClockServer(t, nil)
 	const requests = 100_000
+	host := guestAuth(t, "g_host", "Host", clock.Now())
 	call := func(i int) int {
-		path, body := "/v1/matches", `{}`
+		path, body := "/v1/matches", `{"versions":{"sim":1,"protocol":3,"content":1}}`
 		if i%2 == 1 {
 			// A version triple per request: nobody pairs, so the queue fills.
-			path, body = "/v1/queue", fmt.Sprintf(`{"versions":{"content":%d}}`, i)
+			path, body = "/v1/queue", fmt.Sprintf(`{"versions":{"protocol":3,"content":%d}}`, i)
 		}
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		// A new address each time grows the limiter too.
 		req.RemoteAddr = fmt.Sprintf("10.%d.%d.%d:1", i>>16&255, i>>8&255, i&255)
+		if i%2 == 0 {
+			req.Header.Set("Authorization", host["Authorization"])
+		}
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
 		return rec.Code
