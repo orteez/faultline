@@ -3,7 +3,7 @@
  *
  * Uses an injectable `fetchImpl` and storage so tests run offline in Node.
  */
-import { PROTOCOL_VERSION } from "@faultline/protocol";
+import { type MatchDescriptor, PROTOCOL_VERSION } from "@faultline/protocol";
 import type { DesyncReport, StorageLike } from "./relay-client.ts";
 
 export const GUEST_TOKEN_STORAGE_KEY = "faultline.guestToken";
@@ -21,41 +21,80 @@ export interface GuestSession {
   expiresAt?: number | string;
 }
 
+/** What a client needs to connect to the relay. Tickets live 60 s; every poll returns a fresh one. */
+export interface Grant {
+  relayUrl: string;
+  descriptor: MatchDescriptor;
+  ticket: string;
+  expiresAt: number | string;
+}
+
+export interface LobbySlot {
+  slot: number;
+  team: number;
+  occupied: boolean;
+  displayName?: string;
+  leader?: string;
+  ready: boolean;
+  host: boolean;
+}
+
+/** A lobby as the API shows it to the caller. A launched lobby carries a member's grant. */
+export interface Lobby extends Partial<Grant> {
+  matchId: string;
+  joinCode: string;
+  mapId: string;
+  mode: string;
+  disasters: string;
+  maxPlayers: number;
+  playerCount: number;
+  status: "open" | "launched";
+  slots: LobbySlot[];
+  yourSlot: number | null;
+}
+
 export interface CreateMatchOptions extends VersionTriple {
   mode?: string;
   mapId?: string;
   maxPlayers?: number;
+  disasters?: string;
+  leader?: string;
 }
 
-export interface MatchInfo {
-  matchId: string;
-  joinCode?: string;
-  relayUrl: string;
-  ticket: string;
-  expiresAt?: number | string;
-  mode?: string;
-  mapId?: string;
-  playerCount?: number;
-  maxPlayers?: number;
-  versions?: { sim: number; protocol: number; content: number };
+export interface JoinMatchOptions extends VersionTriple {
+  leader?: string;
 }
 
 export interface EnterQueueOptions extends VersionTriple {
   mode?: string;
   mapId?: string;
+  leader?: string;
   displayName?: string;
 }
 
-export interface QueueTicket {
+export interface QueueTicket extends Partial<Grant> {
   status: "queued" | "matched";
   queueId?: string;
   matchId?: string;
-  relayUrl?: string;
-  ticket?: string;
+  slot?: number;
   opponentName?: string;
   mapId?: string;
   mode?: string;
   maxPlayers?: number;
+}
+
+export interface SpectateGrant extends Grant {
+  matchId: string;
+}
+
+/** The API refuses guest replay uploads beyond this. */
+export const MAX_REPLAY_UPLOAD_BYTES = 2 * 1024 * 1024;
+
+/** The grant inside a lobby or queue reply, or null when it has none yet. */
+export function grantOf(reply: Partial<Grant>): Grant | null {
+  const { relayUrl, descriptor, ticket, expiresAt } = reply;
+  if (!relayUrl || !descriptor || !ticket) return null;
+  return { relayUrl, descriptor, ticket, expiresAt: expiresAt ?? 0 };
 }
 
 export interface UploadReplayResult {
@@ -73,12 +112,76 @@ export class ApiError extends Error {
   override readonly name = "ApiError";
   readonly status: number;
   readonly body: string;
+  /** From the `Retry-After` header, in seconds. */
+  readonly retryAfterSeconds: number | null;
 
-  constructor(status: number, body: string, message?: string) {
-    super(message ?? `API request failed (${status})${body ? `: ${body}` : ""}`);
+  constructor(status: number, body: string, retryAfterSeconds: number | null = null) {
+    super(`API request failed (${status})${body ? `: ${body}` : ""}`);
     this.status = status;
     this.body = body;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
+
+  /** The `error` code of an `{"error":"<code>"}` reply. */
+  get code(): string | null {
+    try {
+      const parsed = JSON.parse(this.body) as { error?: unknown };
+      return typeof parsed?.error === "string" ? parsed.error : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+/** True when the API asks us to back off (ADR-0031: rate limit or capacity). */
+export function isServerBusy(err: unknown): err is ApiError {
+  return err instanceof ApiError && (err.status === 429 || err.status === 503);
+}
+
+export type ApiAction = "create" | "join" | "queue" | "lobby";
+
+const ERROR_TEXT: Readonly<Record<string, string>> = {
+  version_mismatch: "Version mismatch — refresh to update.",
+  match_full: "That lobby is full.",
+  slot_taken: "That slot is taken.",
+  not_ready: "Every slot must be filled and ready before launch.",
+  not_host: "Only the host can launch.",
+  not_a_member: "You are no longer in this lobby.",
+  already_launched: "That match has already launched.",
+  match_ended: "That match has already ended.",
+  unknown_map: "That map cannot be played online.",
+  map_too_small: "That map is too small for this mode.",
+  replay_too_large: "This replay is too large to share.",
+};
+
+const FALLBACK_TEXT: Readonly<Record<ApiAction, string>> = {
+  create: "Failed to create lobby",
+  join: "Failed to join lobby",
+  queue: "Queue failed",
+  lobby: "Lobby request failed",
+};
+
+/** Player-facing text for a failed lobby or queue request. */
+export function apiErrorMessage(err: unknown, action: ApiAction): string {
+  if (isServerBusy(err)) {
+    const wait = err.retryAfterSeconds;
+    return `Server busy — try again in ${wait === null ? "a moment" : `${wait} s`}.`;
+  }
+  if (err instanceof ApiError) {
+    if (err.status === 404 && (action === "join" || action === "lobby")) {
+      return "Lobby code not found or expired (lobbies close after 10 minutes without activity) — ask for a new code.";
+    }
+    const text = ERROR_TEXT[err.code ?? ""];
+    if (text) return text;
+  }
+  if (err instanceof Error) return err.message;
+  return FALLBACK_TEXT[action];
+}
+
+async function apiError(res: Response): Promise<ApiError> {
+  const header = res.headers.get("Retry-After");
+  const seconds = header === null ? Number.NaN : Number(header);
+  return new ApiError(res.status, await safeText(res), Number.isFinite(seconds) && seconds >= 0 ? seconds : null);
 }
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -174,54 +277,55 @@ export class ApiClient {
     return session;
   }
 
-  createMatch(opts: CreateMatchOptions): Promise<MatchInfo> {
-    return this.requestJson<MatchInfo>("/v1/matches", {
-      method: "POST",
-      body: JSON.stringify({
-        mapId: opts.mapId,
-        mode: opts.mode,
-        maxPlayers: opts.maxPlayers,
-        versions: {
-          sim: opts.simVersion,
-          protocol: opts.protocolVersion ?? PROTOCOL_VERSION,
-          content: opts.contentVersion >>> 0,
-        },
-      }),
+  createMatch(opts: CreateMatchOptions): Promise<Lobby> {
+    return this.post<Lobby>("/v1/matches", {
+      mapId: opts.mapId,
+      mode: opts.mode,
+      maxPlayers: opts.maxPlayers,
+      disasters: opts.disasters,
+      leader: opts.leader,
+      versions: versionsBody(opts),
     });
   }
 
-  joinMatch(code: string, versions: VersionTriple): Promise<MatchInfo> {
-    return this.requestJson<MatchInfo>(`/v1/matches/${encodeURIComponent(code)}/join`, {
-      method: "POST",
-      body: JSON.stringify({
-        versions: {
-          sim: versions.simVersion,
-          protocol: versions.protocolVersion ?? PROTOCOL_VERSION,
-          content: versions.contentVersion >>> 0,
-        },
-      }),
-    });
+  joinMatch(code: string, opts: JoinMatchOptions): Promise<Lobby> {
+    return this.post<Lobby>(lobbyPath(code, "join"), { leader: opts.leader, versions: versionsBody(opts) });
   }
 
-  getMatch(code: string): Promise<Omit<MatchInfo, "ticket">> {
-    return this.requestJson<Omit<MatchInfo, "ticket">>(`/v1/matches/${encodeURIComponent(code)}`, {
-      method: "GET",
-    });
+  /** The lobby poll. With our guest token it carries `yourSlot` and, after launch, a fresh grant. */
+  getMatch(code: string): Promise<Lobby> {
+    return this.requestJson<Lobby>(lobbyPath(code), { method: "GET" });
+  }
+
+  /** Change leader and/or move to an empty slot. Either clears ready. */
+  pickSlot(code: string, pick: { leader?: string; slot?: number }): Promise<Lobby> {
+    return this.post<Lobby>(lobbyPath(code, "slot"), pick);
+  }
+
+  setReady(code: string, ready: boolean): Promise<Lobby> {
+    return this.post<Lobby>(lobbyPath(code, "ready"), { ready });
+  }
+
+  leaveLobby(code: string): Promise<Lobby> {
+    return this.post<Lobby>(lobbyPath(code, "leave"), {});
+  }
+
+  launchMatch(code: string): Promise<Lobby> {
+    return this.post<Lobby>(lobbyPath(code, "launch"), {});
+  }
+
+  async spectateMatch(matchId: string): Promise<SpectateGrant> {
+    await this.ensureGuest();
+    return this.post<SpectateGrant>(`/v1/matches/${encodeURIComponent(matchId)}/spectate`, {});
   }
 
   enterQueue(opts: EnterQueueOptions): Promise<QueueTicket> {
-    return this.requestJson<QueueTicket>("/v1/queue", {
-      method: "POST",
-      body: JSON.stringify({
-        mode: opts.mode,
-        mapId: opts.mapId,
-        displayName: opts.displayName,
-        versions: {
-          sim: opts.simVersion,
-          protocol: opts.protocolVersion ?? PROTOCOL_VERSION,
-          content: opts.contentVersion >>> 0,
-        },
-      }),
+    return this.post<QueueTicket>("/v1/queue", {
+      mode: opts.mode,
+      mapId: opts.mapId,
+      leader: opts.leader,
+      displayName: opts.displayName,
+      versions: versionsBody(opts),
     });
   }
 
@@ -236,14 +340,18 @@ export class ApiClient {
       method: "DELETE",
     });
     if (!res.ok && res.status !== 204) {
-      throw new ApiError(res.status, await safeText(res));
+      throw await apiError(res);
     }
   }
 
-  uploadReplay(
+  /** Guest replay upload (`POST /v1/replays`, at most 2 MiB). */
+  async uploadReplay(
     body: Uint8Array | ArrayBuffer | string,
     contentType = "application/octet-stream",
   ): Promise<UploadReplayResult> {
+    const bytes = typeof body === "string" ? new TextEncoder().encode(body).byteLength : body.byteLength;
+    if (bytes > MAX_REPLAY_UPLOAD_BYTES) throw new ApiError(413, '{"error":"replay_too_large"}');
+    await this.ensureGuest();
     return this.requestJson<UploadReplayResult>(
       "/v1/replays",
       {
@@ -259,7 +367,7 @@ export class ApiClient {
       method: "GET",
     });
     if (!res.ok) {
-      throw new ApiError(res.status, await safeText(res));
+      throw await apiError(res);
     }
     return new Uint8Array(await res.arrayBuffer());
   }
@@ -271,10 +379,20 @@ export class ApiClient {
     });
   }
 
+  private post<T>(path: string, body: unknown): Promise<T> {
+    return this.requestJson<T>(path, { method: "POST", body: JSON.stringify(body) });
+  }
+
   private async requestJson<T>(path: string, init: RequestInit, contentType = "application/json"): Promise<T> {
-    const res = await this.send(path, init, contentType);
+    let res = await this.send(path, init, contentType);
+    if (res.status === 401 && path !== "/v1/guests") {
+      // The stored guest token is no longer accepted (the api restarted with new keys): get a new one once.
+      this.clearGuest();
+      await this.ensureGuest();
+      res = await this.send(path, init, contentType);
+    }
     if (!res.ok) {
-      throw new ApiError(res.status, await safeText(res));
+      throw await apiError(res);
     }
     return (await res.json()) as T;
   }
@@ -329,6 +447,14 @@ export class ApiClient {
       // Ignore storage quota or security errors.
     }
   }
+}
+
+function versionsBody(v: VersionTriple): { sim: number; protocol: number; content: number } {
+  return { sim: v.simVersion, protocol: v.protocolVersion ?? PROTOCOL_VERSION, content: v.contentVersion >>> 0 };
+}
+
+function lobbyPath(code: string, action?: string): string {
+  return `/v1/matches/${encodeURIComponent(code)}${action ? `/${action}` : ""}`;
 }
 
 async function safeText(res: Response): Promise<string> {

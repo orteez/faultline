@@ -11,17 +11,24 @@ import {
   decodeMessage,
   encodeMessage,
   type InputDelayControlMessage,
+  type MatchDescriptor,
+  type MatchEndControlMessage,
+  type MatchResultControlMessage,
   MsgType,
   makeHello,
   PROTOCOL_VERSION,
+  parseControlMessage,
+  parseHandshake,
   type QuickPingControlMessage,
   type QuickPingKind,
   type RejectMessage,
   type ResumeStateControlMessage,
+  type SnapshotRejectedControlMessage,
   type SnapshotRequestControlMessage,
   type SnapshotUploadControlMessage,
   type StartControlMessage,
   type TurnPacket,
+  validateDescriptor,
   type WelcomeMessage,
 } from "@faultline/protocol";
 
@@ -147,10 +154,16 @@ export type RelayConnectionState = "idle" | "connecting" | "connected" | "reconn
 export interface ActiveMatchRecord {
   matchId: string;
   relayUrl: string;
+  /** The join ticket. Stored here (sessionStorage) and never in a URL (ADR-0028). */
   token: string;
+  /** -1 until the relay has seated us. */
   playerId: number;
   simVersion: number;
   contentVersion: number;
+  /** From the last `welcome`; "" when the relay gave none. */
+  resumeToken: string;
+  /** From an API grant, until the relay seats us. A development relay takes it as `hello.descriptor`. */
+  descriptor?: MatchDescriptor;
 }
 
 export interface DesyncReportTurn {
@@ -171,6 +184,9 @@ export interface DesyncReportInput {
   turns?: readonly DesyncReportTurn[];
   subHashes?: Readonly<Record<string, number>>;
   snapshotBase64?: string | null;
+  /** `FLS1` of the state the dump was taken from (ADR-0021), and its tick. */
+  stateTick?: number | null;
+  stateBase64?: string | null;
   userAgent?: string;
   timestamp?: string;
 }
@@ -191,6 +207,8 @@ export interface DesyncReport {
   turns: { tick: number; commands: Command[] }[];
   subHashes: Record<string, number>;
   snapshotBase64: string | null;
+  stateTick: number | null;
+  stateBase64: string | null;
   userAgent: string;
   timestamp: string;
 }
@@ -204,7 +222,10 @@ export interface RelayClientOptions {
   clientBuild?: string;
   role?: "player" | "spectator";
   resume?: boolean;
+  resumeToken?: string;
   playerId?: number;
+  /** Sent on a first join; only an unverified development relay reads it (ADR-0026). */
+  descriptor?: MatchDescriptor;
   autoReconnect?: boolean;
   createSocket?: (url: string) => SocketLike;
   now?: () => number;
@@ -219,7 +240,12 @@ export interface RelayClientOptions {
   onDesync?: (msg: DesyncControlMessage) => void;
   onQuickPing?: (msg: QuickPingControlMessage) => void;
   onSnapshotRequest?: (msg: SnapshotRequestControlMessage) => void;
-  onResume?: (snapshotBytes: Uint8Array, bufferedTurns: TurnPacket[], meta: ResumeStateControlMessage) => void;
+  /**
+   * `resumeState`: after a resume or spectate welcome, or unprompted to resync. `snapshotBytes` is null when the
+   * match has to be rebuilt from tick 0. Buffered turns follow through `onTurn`.
+   */
+  onResume?: (snapshotBytes: Uint8Array | null, meta: ResumeStateControlMessage) => void;
+  onMatchEnd?: (msg: MatchEndControlMessage) => void;
   onStateChange?: (state: RelayConnectionState) => void;
   onRtt?: (rttMs: number) => void;
   onError?: (err: Error) => void;
@@ -237,6 +263,16 @@ export function rejectReasonMessage(reason: string): string {
       return "Session expired or invalid token — refresh to sign in again.";
     case "match_not_found":
       return "Match not found.";
+    case "setup_mismatch":
+      return "Match setup differs between players — refresh and start a new match.";
+    case "bad_resume_token":
+      return "Could not resume this match — your session has been replaced or has expired.";
+    case "slot_claimed":
+      return "That seat is already taken. If it is yours, return in the tab you joined from.";
+    case "match_ended":
+      return "That match has already ended.";
+    case "server_draining":
+      return "The server is restarting — try a new match in a moment.";
     default:
       return `Connection rejected (${reason}).`;
   }
@@ -275,6 +311,8 @@ export function buildDesyncReport(input: DesyncReportInput): DesyncReport {
     turns: input.turns ? input.turns.map((t) => ({ tick: t.tick, commands: [...t.commands] })) : [],
     subHashes,
     snapshotBase64: input.snapshotBase64 ?? null,
+    stateTick: input.stateTick ?? null,
+    stateBase64: input.stateBase64 ?? null,
     userAgent,
     timestamp,
   };
@@ -316,7 +354,8 @@ export function loadActiveMatch(storage?: StorageLike | null): ActiveMatchRecord
       !Number.isInteger(rec.playerId) ||
       typeof rec.simVersion !== "number" ||
       !Number.isInteger(rec.simVersion) ||
-      typeof rec.contentVersion !== "number"
+      typeof rec.contentVersion !== "number" ||
+      typeof rec.resumeToken !== "string"
     ) {
       return null;
     }
@@ -327,6 +366,8 @@ export function loadActiveMatch(storage?: StorageLike | null): ActiveMatchRecord
       playerId: rec.playerId,
       simVersion: rec.simVersion,
       contentVersion: rec.contentVersion >>> 0,
+      resumeToken: rec.resumeToken,
+      ...(rec.descriptor === undefined ? {} : { descriptor: validateDescriptor(rec.descriptor) }),
     };
   } catch {
     return null;
@@ -366,6 +407,7 @@ export type RelayClientHandlers = Pick<
   | "onQuickPing"
   | "onSnapshotRequest"
   | "onResume"
+  | "onMatchEnd"
   | "onStateChange"
   | "onRtt"
   | "onError"
@@ -399,6 +441,11 @@ export class RelayClient {
   private pingNonce = 0;
   private readonly pendingPings = new Map<number, number>();
   private bufferedTurns: TurnPacket[] = [];
+  private resumeToken: string;
+  private ended = false;
+  /** Kept to repeat after a reconnect: the tick-0 hash until turns flow, the result until the match ends. */
+  private setupHash: number | null = null;
+  private result: MatchResultControlMessage | null = null;
 
   constructor(opts: RelayClientOptions) {
     this.opts = opts;
@@ -413,9 +460,11 @@ export class RelayClient {
     this.storage = opts.sessionStorage === undefined ? defaultSessionStorage() : opts.sessionStorage;
     this.autoReconnect = opts.autoReconnect ?? true;
     this._playerId = opts.playerId ?? null;
-    if (opts.resume) {
-      this.awaitingResumeSnapshot = true;
-    }
+    this.resumeToken = opts.resumeToken ?? "";
+    // `resumeState` always follows a resume or spectate welcome; turns wait for it.
+    this.awaitingResumeSnapshot = Boolean(opts.resume) || opts.role === "spectator";
+    // A resume that drops before its welcome is retried like any other reconnect.
+    this.hasWelcomed = Boolean(opts.resume);
   }
 
   get state(): RelayConnectionState {
@@ -480,6 +529,7 @@ export class RelayClient {
   }
 
   sendHash(tick: number, hash: number): boolean {
+    if (tick === 0) this.setupHash = hash >>> 0;
     return this.sendBinary(encodeMessage({ type: MsgType.Hash, tick, hash: hash >>> 0 }));
   }
 
@@ -520,8 +570,18 @@ export class RelayClient {
     return this.sendJson(msg);
   }
 
+  sendSnapshotRejected(tick: number, hash: number): boolean {
+    const msg: SnapshotRejectedControlMessage = { type: "snapshotRejected", tick, hash: hash >>> 0 };
+    return this.sendJson(msg);
+  }
+
+  sendMatchResult(result: Omit<MatchResultControlMessage, "type">): boolean {
+    this.result = { type: "matchResult", ...result, hash: result.hash >>> 0 };
+    return this.sendJson(this.result);
+  }
+
   checkStall(nowMs: number = this.now()): boolean {
-    if (!this._started || this._state !== "connected" || this._lastTurnAtMs === null) {
+    if (this.ended || !this._started || this._state !== "connected" || this._lastTurnAtMs === null) {
       return false;
     }
     return nowMs - this._lastTurnAtMs > STALL_THRESHOLD_MS;
@@ -558,7 +618,8 @@ export class RelayClient {
 
     ws.onopen = () => {
       if (this.socket !== ws) return;
-      const resume = this.isReconnecting || Boolean(this.opts.resume);
+      const spectator = this.opts.role === "spectator";
+      const resume = !spectator && (this.isReconnecting || Boolean(this.opts.resume));
       const playerId = resume ? (this._playerId ?? this.opts.playerId) : this.opts.playerId;
       const hello = makeHello({
         simVersion: this.opts.simVersion,
@@ -567,6 +628,8 @@ export class RelayClient {
         token: this.opts.token ?? "",
         clientBuild: this.opts.clientBuild ?? "dev",
         resume: resume ? true : undefined,
+        resumeToken: resume && this.resumeToken ? this.resumeToken : undefined,
+        descriptor: resume || spectator ? undefined : this.opts.descriptor,
         playerId: playerId !== undefined && playerId !== null ? playerId : undefined,
         role: this.opts.role,
       });
@@ -600,7 +663,7 @@ export class RelayClient {
   }
 
   private handleUnexpectedClose(): void {
-    if (this.closedByUser || this.rejected || !this.hasWelcomed || !this.autoReconnect) {
+    if (this.closedByUser || this.rejected || this.ended || !this.hasWelcomed || !this.autoReconnect) {
       if (this._state !== "rejected") {
         this.setState("closed");
       }
@@ -611,6 +674,7 @@ export class RelayClient {
     this._reconnectAttempt += 1;
     this.isReconnecting = true;
     this.awaitingResumeSnapshot = true;
+    this.bufferedTurns = [];
     this.setState("reconnecting");
     this.reconnectTimer = this.setTimer(() => {
       this.reconnectTimer = null;
@@ -647,26 +711,39 @@ export class RelayClient {
     const msg = raw as Record<string, unknown>;
     switch (msg.type) {
       case "welcome": {
-        const welcome = msg as unknown as WelcomeMessage;
+        let welcome: WelcomeMessage;
+        try {
+          welcome = parseHandshake(text) as WelcomeMessage;
+        } catch (err) {
+          this.opts.onError?.(err instanceof Error ? err : new Error("Invalid welcome from relay"));
+          this.close();
+          return;
+        }
         this.hasWelcomed = true;
         this._playerId = welcome.playerId;
         this._inputDelayTicks = welcome.inputDelayTicks;
+        this.resumeToken = welcome.resumeToken;
         if (!this.awaitingResumeSnapshot) {
           this._reconnectAttempt = 0;
         }
         this.isReconnecting = false;
-        saveActiveMatch(
-          {
-            matchId: this.opts.matchId,
-            relayUrl: this.opts.relayUrl,
-            token: this.opts.token ?? "",
-            playerId: welcome.playerId,
-            simVersion: this.opts.simVersion,
-            contentVersion: this.opts.contentVersion >>> 0,
-          },
-          this.storage,
-        );
+        if (this.opts.role !== "spectator") {
+          saveActiveMatch(
+            {
+              matchId: this.opts.matchId,
+              relayUrl: this.opts.relayUrl,
+              token: this.opts.token ?? "",
+              playerId: welcome.playerId,
+              simVersion: this.opts.simVersion,
+              contentVersion: this.opts.contentVersion >>> 0,
+              resumeToken: welcome.resumeToken,
+            },
+            this.storage,
+          );
+        }
         this.setState("connected");
+        if (this.setupHash !== null && this._highestTurnTick < 0) this.sendHash(0, this.setupHash);
+        if (this.result) this.sendJson(this.result);
         this.opts.onWelcome?.(welcome);
         break;
       }
@@ -675,7 +752,8 @@ export class RelayClient {
         this.rejected = true;
         this.closedByUser = true;
         this.cancelReconnectTimer();
-        clearActiveMatch(this.storage);
+        // A draining relay still resumes running rooms, so keep the session for that case.
+        if (reject.reason !== "server_draining") clearActiveMatch(this.storage);
         this.setState("rejected");
         this.opts.onReject?.(reject, rejectReasonMessage(reject.reason));
         break;
@@ -706,29 +784,41 @@ export class RelayClient {
         break;
       }
       case "resumeState": {
-        const resume = msg as unknown as ResumeStateControlMessage;
+        let resume: ResumeStateControlMessage;
         let snapshotBytes: Uint8Array | null;
         try {
+          resume = parseControlMessage(text) as ResumeStateControlMessage;
           snapshotBytes = resume.data === null ? null : base64ToBytes(resume.data);
         } catch (err) {
-          this.opts.onError?.(err instanceof Error ? err : new Error("Failed to decode resume snapshot"));
+          this.opts.onError?.(err instanceof Error ? err : new Error("Invalid resumeState from relay"));
           return;
         }
         const flushed = this.bufferedTurns.slice().sort((a, b) => a.tick - b.tick);
         this.bufferedTurns = [];
         this.awaitingResumeSnapshot = false;
         this._reconnectAttempt = 0;
-        this._started = true;
+        this._started = this._started || resume.currentTurn > 0;
         this._lastTurnAtMs = this.now();
-        if (resume.tick > this._highestTurnTick) {
-          this._highestTurnTick = resume.tick;
+        if (resume.currentTurn - 1 > this._highestTurnTick) {
+          this._highestTurnTick = resume.currentTurn - 1;
         }
-        if (snapshotBytes === null) {
-          // No snapshot: the turns start at tick 0 and apply as they are.
-          for (const turn of flushed) this.opts.onTurn?.(turn);
-        } else {
-          this.opts.onResume?.(snapshotBytes, flushed, resume);
+        this.opts.onResume?.(snapshotBytes, resume);
+        for (const turn of flushed) this.opts.onTurn?.(turn);
+        break;
+      }
+      case "matchEnd": {
+        let end: MatchEndControlMessage;
+        try {
+          end = parseControlMessage(text) as MatchEndControlMessage;
+        } catch (err) {
+          this.opts.onError?.(err instanceof Error ? err : new Error("Invalid matchEnd from relay"));
+          return;
         }
+        this.ended = true;
+        this.result = null;
+        this.cancelReconnectTimer();
+        clearActiveMatch(this.storage);
+        this.opts.onMatchEnd?.(end);
         break;
       }
       default:

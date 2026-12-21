@@ -3,7 +3,7 @@
  * and the sim worker starts generating the map while three downloads.
  */
 import { BIOMES, type BiomeId } from "@faultline/art-tokens";
-import { CommandKind, type WelcomeMessage } from "@faultline/protocol";
+import { CommandKind, type MatchDescriptor } from "@faultline/protocol";
 import {
   CHUNK,
   EntityType,
@@ -31,7 +31,19 @@ import { RtsCamera } from "./camera.ts";
 import { InputController } from "./input/controller.ts";
 import { loadKeybinds, saveKeybinds } from "./input/keybinds.ts";
 import { TerraformPreviewer } from "./input/terraform-preview.ts";
-import { ApiClient, buildDesyncReport, type RelayClient } from "./net/index.ts";
+import {
+  ApiClient,
+  apiErrorMessage,
+  clearActiveMatch,
+  type Grant,
+  LobbyController,
+  loadActiveMatch,
+  matchEndMessage,
+  type OnlineSession,
+  QueueController,
+  type RelayClient,
+  saveActiveMatch,
+} from "./net/index.ts";
 import { FrameStats } from "./perf/frame-stats.ts";
 import { PerfHud } from "./perf/perf-hud.ts";
 import { CombatVfx } from "./render/combat-vfx.ts";
@@ -63,20 +75,7 @@ import { TutorialGuide } from "./ui/tutorial.ts";
 
 const BRUSH_RADIUS = 1;
 
-import type {
-  DesyncControlMessage,
-  QuickPingControlMessage,
-  ResumeStateControlMessage,
-  SnapshotRequestControlMessage,
-  TurnPacket,
-} from "@faultline/protocol";
-
-export interface EarlyRelayEvents {
-  desync: DesyncControlMessage | null;
-  quickPings: QuickPingControlMessage[];
-  snapshotRequests: SnapshotRequestControlMessage[];
-  resume: { snapshotBytes: Uint8Array; bufferedTurns: TurnPacket[]; meta: ResumeStateControlMessage } | null;
-}
+const SHIPPED_ONLINE_MAPS = new Set(["sunlit-canyon", "crystal-marsh", "snow-ridge", "overgrown-city"]);
 
 export interface StartGameOptions {
   bootStartMs?: number;
@@ -90,10 +89,11 @@ export interface StartGameOptions {
   replayDoc?: ClientReplayDoc;
   isBench?: boolean;
   relay?: RelayClient;
-  welcome?: WelcomeMessage;
+  /** Set with `relay`: owns the relay ↔ sim traffic for the online match. */
+  session?: OnlineSession;
   apiUrl?: string;
-  matchId?: string;
-  earlyRelayEvents?: EarlyRelayEvents;
+  /** `?join=CODE`: open the lobby panel and join. */
+  joinCode?: string;
 }
 
 export interface GameHandle {
@@ -138,6 +138,7 @@ export async function startGame(
   const isSpectator = opts.isSpectator === true;
   const disastersMode = opts.disastersMode ?? "light";
   const relay = opts.relay;
+  const session = opts.session;
   const apiClient = new ApiClient({ baseUrl: opts.apiUrl ?? "http://localhost:8081" });
   const isReplay = Boolean(opts.replayDoc);
   const isBench = opts.isBench === true;
@@ -154,7 +155,6 @@ export async function startGame(
   // Spectators are strictly read-only; active lockstep players route commands through the relay.
   if (isSpectator) {
     sim.send = () => {};
-    sim.onHash = () => {};
   } else if (relay) {
     sim.send = (cmds) => {
       const targetTick = (sim.cur[0] ?? 0) + sim.inputDelayTicks;
@@ -422,30 +422,11 @@ export async function startGame(
   // ---------------------------------------------------------------- settings, multiplayer, disaster banner, replay bar & match HUD
   let armedPowerSlot: number | null = null;
   let matchHudRef: MatchHud | null = null;
-  let pendingOnlineLaunch: {
-    matchId: string;
-    relayUrl: string;
-    token: string;
-    mode?: string;
-    mapId?: string;
-  } | null = null;
-  let activeQueueId: string | null = null;
-  let queuePollTimer: ReturnType<typeof setInterval> | null = null;
-  let desyncTick: number | null = null;
-  let desyncHashes: { playerId: number; hash: number }[] = [];
 
-  const stopQueuePolling = () => {
-    if (queuePollTimer !== null) {
-      clearInterval(queuePollTimer);
-      queuePollTimer = null;
-    }
-  };
-
-  const resolveOnlineMap = (mode: "1v1" | "2v2"): string => {
-    if (mode === "2v2" && (mapId === "sunlit-canyon" || mapId === "crystal-marsh")) {
-      return "snow-ridge";
-    }
-    return mapId;
+  /** The API takes shipped maps only; anything else leaves the choice to it. */
+  const resolveOnlineMap = (mode: "1v1" | "2v2"): string | undefined => {
+    if (mode === "2v2" && (mapId === "sunlit-canyon" || mapId === "crystal-marsh")) return "snow-ridge";
+    return SHIPPED_ONLINE_MAPS.has(mapId) ? mapId : undefined;
   };
 
   const navigateToOnlineMatch = (
@@ -454,16 +435,30 @@ export async function startGame(
     token: string,
     overrideMapId?: string,
     overrideMode?: string,
+    descriptor?: MatchDescriptor,
   ) => {
     const nextUrl = new URL(location.href);
+    nextUrl.searchParams.delete("join");
     nextUrl.searchParams.delete("replay");
     nextUrl.searchParams.delete("replayId");
     nextUrl.searchParams.delete("spectate");
     nextUrl.searchParams.delete("t");
     nextUrl.searchParams.set("match", matchId);
     nextUrl.searchParams.set("relay", relayUrl);
-    if (token) nextUrl.searchParams.set("token", token);
-    else nextUrl.searchParams.delete("token");
+    // The ticket goes to sessionStorage, never into the URL. A direct connect keeps a resumable session.
+    const stored = loadActiveMatch();
+    if (token || stored?.matchId !== matchId || stored.relayUrl !== relayUrl) {
+      saveActiveMatch({
+        matchId,
+        relayUrl,
+        token,
+        playerId: -1,
+        simVersion: info.simVersion,
+        contentVersion: info.contentVersion,
+        resumeToken: "",
+        ...(descriptor ? { descriptor } : {}),
+      });
+    }
     nextUrl.searchParams.set("api", opts.apiUrl ?? "http://localhost:8081");
     nextUrl.searchParams.set("map", overrideMapId ?? mapId);
     if (overrideMode) nextUrl.searchParams.set("mode", overrideMode);
@@ -472,150 +467,158 @@ export async function startGame(
     location.href = nextUrl.toString();
   };
 
+  const connectWithGrant = (matchId: string, grant: Grant): void => {
+    const { descriptor, relayUrl, ticket } = grant;
+    navigateToOnlineMatch(matchId, relayUrl, ticket, descriptor.map.id, descriptor.mode, descriptor);
+  };
+
+  /** Keep `?join=CODE` in the URL while in a lobby, so that a reload comes back to the same seat. */
+  const setJoinParam = (code: string | null): void => {
+    const url = new URL(location.href);
+    if ((url.searchParams.get("join") ?? null) === code) return;
+    if (code) url.searchParams.set("join", code);
+    else url.searchParams.delete("join");
+    window.history.replaceState(window.history.state, "", url);
+  };
+
+  const closeLobby = (): void => {
+    setJoinParam(null);
+    multiplayerPanel.setLobbyState({ joinCode: null, shareUrl: null, lobby: null });
+  };
+
+  const lobby = new LobbyController({
+    api: apiClient,
+    onLobby: (view) => {
+      const share = new URL(`${location.origin}${location.pathname}`);
+      share.searchParams.set("join", view.joinCode);
+      if (params.has("api")) share.searchParams.set("api", params.get("api") ?? "");
+      setJoinParam(view.joinCode);
+      multiplayerPanel.setLobbyState({ joinCode: view.joinCode, shareUrl: share.toString(), lobby: view, message: "" });
+    },
+    onGrant: (view, grant) => connectWithGrant(view.matchId, grant),
+    onError: (message, closed) => {
+      if (closed) closeLobby();
+      multiplayerPanel.setLobbyState({ message, messageIsError: true });
+    },
+  });
+
+  const joinLobby = (code: string): void => {
+    queue.cancel();
+    multiplayerPanel.setLobbyState({ queuing: false, message: "Joining lobby…", messageIsError: false });
+    void lobby.join(code.toUpperCase(), {
+      leader: multiplayerPanel.selectedLeader,
+      simVersion: info.simVersion,
+      contentVersion: info.contentVersion,
+    });
+  };
+
+  /** Forget the stored match: the player is leaving it on purpose. */
+  const leaveMatch = (): void => {
+    queue.cancel();
+    lobby.leave();
+    relay?.close();
+    clearActiveMatch();
+  };
+
+  const queue = new QueueController({
+    api: apiClient,
+    onStatus: ({ busy }) => {
+      multiplayerPanel.setLobbyState({ queuing: true, queueText: busy ?? "Searching for a match…" });
+    },
+    onMatched: (ticket) => connectWithGrant(ticket.matchId, ticket),
+    onError: (message) => {
+      multiplayerPanel.setLobbyState({ queuing: false, message, messageIsError: true });
+    },
+  });
+
   const disasterBanner = new DisasterBanner();
   const multiplayerPanel = new MultiplayerPanel({
     defaultRelayUrl: "ws://localhost:8080/ws",
     onUiClick: () => gameSfx.play("uiClick"),
+    defaultLeader: leaderId,
+    onPickLeader: (leader) => void lobby.pick({ leader }),
+    onPickSlot: (slot) => void lobby.pick({ slot }),
+    onReady: (ready) => void lobby.ready(ready),
+    onLaunchMatch: () => void lobby.launch(),
+    onLeaveLobby: () => {
+      lobby.leave();
+      closeLobby();
+    },
     onCreateMatch: (mode) => {
-      void (async () => {
-        try {
-          await apiClient.ensureGuest();
-          const chosenMap = resolveOnlineMap(mode);
-          const m = await apiClient.createMatch({
-            mapId: chosenMap,
-            mode,
-            maxPlayers: mode === "2v2" ? 4 : 2,
-            simVersion: info.simVersion,
-            contentVersion: info.contentVersion,
-          });
-          pendingOnlineLaunch = {
-            matchId: m.matchId,
-            relayUrl: m.relayUrl,
-            token: m.ticket,
-            mode,
-            mapId: chosenMap,
-          };
-          const shareUrl = m.joinCode ? `${location.origin}${location.pathname}?join=${m.joinCode}` : undefined;
-          multiplayerPanel.setLobbyState({
-            joinCode: m.joinCode ?? null,
-            shareUrl: shareUrl ?? null,
-            canLaunch: true,
-            message: `${mode} lobby created. Share code and launch.`,
-          });
-        } catch (err) {
-          multiplayerPanel.setLobbyState({
-            message: err instanceof Error ? err.message : "Failed to create lobby",
-            messageIsError: true,
-          });
-        }
-      })();
+      queue.cancel();
+      multiplayerPanel.setLobbyState({ queuing: false, message: "Creating lobby…", messageIsError: false });
+      void lobby.create({
+        mapId: resolveOnlineMap(mode),
+        mode,
+        maxPlayers: mode === "2v2" ? 4 : 2,
+        disasters: disastersMode,
+        leader: multiplayerPanel.selectedLeader,
+        simVersion: info.simVersion,
+        contentVersion: info.contentVersion,
+      });
     },
-    onJoinMatch: (code) => {
-      void (async () => {
-        try {
-          await apiClient.ensureGuest();
-          const m = await apiClient.joinMatch(code, {
-            simVersion: info.simVersion,
-            contentVersion: info.contentVersion,
-          });
-          navigateToOnlineMatch(m.matchId, m.relayUrl, m.ticket, m.mapId, m.mode);
-        } catch (err) {
-          multiplayerPanel.setLobbyState({
-            message: err instanceof Error ? err.message : "Failed to join lobby",
-            messageIsError: true,
-          });
-        }
-      })();
-    },
+    onJoinMatch: joinLobby,
     onQuickPlay: (mode) => {
       void (async () => {
         try {
-          stopQueuePolling();
+          queue.cancel();
+          lobby.leave();
+          closeLobby();
           await apiClient.ensureGuest();
-          const chosenMap = resolveOnlineMap(mode);
-          const ticket = await apiClient.enterQueue({
+          multiplayerPanel.setLobbyState({ queuing: true, queueText: `Searching for ${mode} match…` });
+          queue.start({
             mode,
-            mapId: chosenMap,
+            mapId: resolveOnlineMap(mode),
+            leader: multiplayerPanel.selectedLeader,
             simVersion: info.simVersion,
             contentVersion: info.contentVersion,
           });
-          if (ticket.status === "matched" && ticket.matchId && ticket.relayUrl && ticket.ticket) {
-            navigateToOnlineMatch(
-              ticket.matchId,
-              ticket.relayUrl,
-              ticket.ticket,
-              ticket.mapId ?? chosenMap,
-              ticket.mode ?? mode,
-            );
-            return;
-          }
-          if (ticket.queueId) {
-            activeQueueId = ticket.queueId;
-            multiplayerPanel.setLobbyState({ queuing: true, queueText: `Searching for ${mode} match…` });
-            queuePollTimer = setInterval(() => {
-              if (!activeQueueId) return;
-              void apiClient
-                .pollQueue(activeQueueId)
-                .then((res) => {
-                  if (res.status === "matched" && res.matchId && res.relayUrl && res.ticket) {
-                    stopQueuePolling();
-                    activeQueueId = null;
-                    navigateToOnlineMatch(
-                      res.matchId,
-                      res.relayUrl,
-                      res.ticket,
-                      res.mapId ?? chosenMap,
-                      res.mode ?? mode,
-                    );
-                  }
-                })
-                .catch(() => {});
-            }, 1500);
-          }
         } catch (err) {
           multiplayerPanel.setLobbyState({
             queuing: false,
-            message: err instanceof Error ? err.message : "Queue failed",
+            message: apiErrorMessage(err, "queue"),
             messageIsError: true,
           });
         }
       })();
     },
     onCancelQuickPlay: () => {
-      stopQueuePolling();
-      if (activeQueueId) {
-        const qid = activeQueueId;
-        activeQueueId = null;
-        void apiClient.leaveQueue(qid).catch(() => {});
-      }
+      queue.cancel();
       multiplayerPanel.setLobbyState({ queuing: false, message: "Queue cancelled." });
-    },
-    onLaunchMatch: () => {
-      if (pendingOnlineLaunch) {
-        navigateToOnlineMatch(
-          pendingOnlineLaunch.matchId,
-          pendingOnlineLaunch.relayUrl,
-          pendingOnlineLaunch.token,
-          pendingOnlineLaunch.mapId,
-          pendingOnlineLaunch.mode,
-        );
-      }
     },
     onConnectDirect: (relayUrl, matchId) => {
       navigateToOnlineMatch(matchId, relayUrl, "");
     },
     onSpectateMatch: (relayUrl, matchId) => {
-      const nextUrl = new URL(location.href);
-      nextUrl.searchParams.delete("replay");
-      nextUrl.searchParams.delete("replayId");
-      nextUrl.searchParams.delete("token");
-      nextUrl.searchParams.delete("t");
-      nextUrl.searchParams.set("match", matchId);
-      nextUrl.searchParams.set("relay", relayUrl);
-      nextUrl.searchParams.set("spectate", "1");
-      nextUrl.searchParams.set("map", mapId);
-      nextUrl.searchParams.set("api", opts.apiUrl ?? "http://localhost:8081");
-      location.href = nextUrl.toString();
+      void (async () => {
+        leaveMatch();
+        // A match the API formed needs a spectate ticket; a development relay needs none.
+        const grant = await apiClient.spectateMatch(matchId).catch(() => null);
+        const relayTarget = grant?.relayUrl ?? relayUrl;
+        if (grant) {
+          saveActiveMatch({
+            matchId,
+            relayUrl: relayTarget,
+            token: grant.ticket,
+            playerId: -1,
+            simVersion: info.simVersion,
+            contentVersion: info.contentVersion,
+            resumeToken: "",
+          });
+        }
+        const nextUrl = new URL(location.href);
+        nextUrl.searchParams.delete("replay");
+        nextUrl.searchParams.delete("replayId");
+        nextUrl.searchParams.delete("token");
+        nextUrl.searchParams.delete("join");
+        nextUrl.searchParams.delete("t");
+        nextUrl.searchParams.set("match", matchId);
+        nextUrl.searchParams.set("relay", relayTarget);
+        nextUrl.searchParams.set("spectate", "1");
+        nextUrl.searchParams.set("map", grant?.descriptor.map.id ?? mapId);
+        nextUrl.searchParams.set("api", opts.apiUrl ?? "http://localhost:8081");
+        location.href = nextUrl.toString();
+      })();
     },
     onPlayLocalReplay: (id) => {
       void replayStore.get(id).then((rec) => {
@@ -625,9 +628,11 @@ export async function startGame(
         } catch {
           return;
         }
+        leaveMatch();
         const nextUrl = new URL(location.href);
         nextUrl.searchParams.delete("replayId");
         nextUrl.searchParams.delete("match");
+        nextUrl.searchParams.delete("join");
         nextUrl.searchParams.delete("token");
         nextUrl.searchParams.delete("spectate");
         nextUrl.searchParams.delete("t");
@@ -639,81 +644,22 @@ export async function startGame(
       if (!isSpectator) relay?.sendQuickPing(kind, Math.round(rts.targetX), Math.round(rts.targetZ));
     },
     onDownloadDesyncReport: () => {
-      if (desyncTick === null) return;
-      const report = buildDesyncReport({
-        matchId: opts.matchId ?? "unknown",
-        tick: desyncTick,
-        playerId: localPlayer,
-        simVersion: info.simVersion,
-        contentVersion: info.contentVersion,
-        seed: opts.welcome?.descriptor.seed ?? 0,
-        hashes: desyncHashes,
-      });
-      void apiClient.submitDesync(report).catch(() => {});
-      downloadReplayJson(
-        `faultline-desync-${opts.matchId ?? "match"}-${desyncTick}.json`,
-        JSON.stringify(report, null, 2),
-      );
+      // Uploaded automatically by the session; this only saves a local copy.
+      const report = session?.lastReport;
+      if (!report) return;
+      downloadReplayJson(`faultline-desync-${report.matchId}-${report.tick}.json`, JSON.stringify(report, null, 2));
     },
   });
   multiplayerPanelRef = multiplayerPanel;
   refreshRecentReplays();
-
-  if (relay) {
-    const handleSnapshotRequest = () => {
-      if (isSpectator) return;
-      void sim.captureState().then((s) => relay.sendSnapshot(s.tick, s.hash, s.snapshot));
-    };
-    const handleResume = (snapBytes: Uint8Array, bufferedTurns: TurnPacket[]) => {
-      void sim
-        .restoreState(
-          snapBytes,
-          bufferedTurns.map((t) => ({ tick: t.tick, commands: t.commands })),
-        )
-        .then((r) => {
-          if (!isSpectator) relay.sendCaughtUp(r.tick, r.hash);
-        });
-    };
-    relay.setHandlers({
-      onTurn: (turn) => sim.turn(turn.tick, turn.commands),
-      onInputDelay: (msg) => sim.setInputDelay(msg.ticks),
-      onDesync: (msg) => {
-        desyncTick = msg.tick;
-        desyncHashes = msg.hashes;
-      },
-      onQuickPing: (msg) => {
-        multiplayerPanel.showQuickPingToast({ playerId: msg.playerId, kind: msg.kind, x: msg.x, y: msg.y });
-      },
-      onSnapshotRequest: handleSnapshotRequest,
-      onResume: handleResume,
-    });
-    if (!isSpectator) {
-      sim.onHash = (tick, hash) => relay.sendHash(tick, hash);
-    }
-    sim.onHeartbeat = () => {
-      relay.sendHeartbeat();
-    };
-    const early = opts.earlyRelayEvents;
-    if (early) {
-      if (early.desync) {
-        desyncTick = early.desync.tick;
-        desyncHashes = early.desync.hashes;
-        early.desync = null;
-      }
-      for (const ping of early.quickPings.splice(0)) {
-        multiplayerPanel.showQuickPingToast({ playerId: ping.playerId, kind: ping.kind, x: ping.x, y: ping.y });
-      }
-      if (early.snapshotRequests.length > 0) {
-        early.snapshotRequests.length = 0;
-        handleSnapshotRequest();
-      }
-      if (early.resume) {
-        const res = early.resume;
-        early.resume = null;
-        handleResume(res.snapshotBytes, res.bufferedTurns);
-      }
-    }
+  if (opts.joinCode) {
+    multiplayerPanel.show();
+    joinLobby(opts.joinCode);
   }
+
+  session?.listenQuickPings((msg) => {
+    multiplayerPanel.showQuickPingToast({ playerId: msg.playerId, kind: msg.kind, x: msg.x, y: msg.y });
+  });
 
   const settingsPanel = new SettingsPanel({
     initialSettings: settings,
@@ -799,10 +745,12 @@ export async function startGame(
     },
     getTerraformMode: () => input.terraformMode,
     onNewMatch: (next) => {
+      leaveMatch();
       const nextUrl = new URL(location.href);
       nextUrl.searchParams.delete("replay");
       nextUrl.searchParams.delete("replayId");
       nextUrl.searchParams.delete("match");
+      nextUrl.searchParams.delete("join");
       nextUrl.searchParams.delete("token");
       nextUrl.searchParams.delete("spectate");
       nextUrl.searchParams.delete("t");
@@ -835,9 +783,11 @@ export async function startGame(
         try {
           parseClientReplay(text);
           sessionStorage.setItem(REPLAY_STORAGE_KEY, text);
+          leaveMatch();
           const nextUrl = new URL(location.href);
           nextUrl.searchParams.delete("replayId");
           nextUrl.searchParams.delete("match");
+          nextUrl.searchParams.delete("join");
           nextUrl.searchParams.delete("token");
           nextUrl.searchParams.delete("spectate");
           nextUrl.searchParams.delete("t");
@@ -889,9 +839,10 @@ export async function startGame(
           onTogglePlay: () => {},
           onSpeedChange: () => {},
           onExit: () => {
-            relay?.close();
+            leaveMatch();
             const nextUrl = new URL(location.href);
             nextUrl.searchParams.delete("match");
+            nextUrl.searchParams.delete("join");
             nextUrl.searchParams.delete("relay");
             nextUrl.searchParams.delete("token");
             nextUrl.searchParams.delete("spectate");
@@ -1072,7 +1023,9 @@ export async function startGame(
         inputDelayTicks: sim.inputDelayTicks,
         stalled: relay.checkStall(now),
         aiTakeoverPlayers,
-        desyncTick,
+        desyncTick: session?.desyncTick ?? null,
+        matchEndText: session?.matchEnd ? matchEndMessage(session.matchEnd) : null,
+        rejectText: session?.rejectText,
         spectating: isSpectator,
       });
     }

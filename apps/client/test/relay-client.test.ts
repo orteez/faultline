@@ -251,6 +251,7 @@ describe("RelayClient", () => {
       playerId: 1,
       simVersion: 5,
       contentVersion: 0xdeadbeef,
+      resumeToken: "",
     });
   });
 
@@ -414,7 +415,7 @@ describe("RelayClient", () => {
     const sockets: FakeSocket[] = [];
     const timers = createFakeTimers();
     const directTurns: TurnPacket[] = [];
-    const resumed: { bytes: Uint8Array; turns: TurnPacket[]; meta: ResumeStateControlMessage }[] = [];
+    const resumed: { bytes: Uint8Array | null; meta: ResumeStateControlMessage }[] = [];
 
     const client = new RelayClient({
       relayUrl: "ws://localhost:8080/ws",
@@ -431,7 +432,7 @@ describe("RelayClient", () => {
         return s;
       },
       onTurn: (t) => directTurns.push(t),
-      onResume: (bytes, turns, meta) => resumed.push({ bytes, turns, meta }),
+      onResume: (bytes, meta) => resumed.push({ bytes, meta }),
     });
 
     client.connect();
@@ -479,14 +480,14 @@ describe("RelayClient", () => {
 
     expect(resumed).toHaveLength(1);
     expect(resumed[0].bytes).toEqual(snapBytes);
-    expect(resumed[0].turns.map((t) => t.tick)).toEqual([11, 12]);
+    expect(directTurns.map((t) => t.tick)).toEqual([1, 11, 12]);
     expect(resumed[0].meta.currentTurn).toBe(12);
     expect(client.bufferedTurnCount).toBe(0);
     expect(client.reconnectAttempts).toBe(0);
 
     // Subsequent turns stream directly to onTurn
     sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 13, commands: [] }));
-    expect(directTurns.map((t) => t.tick)).toEqual([1, 13]);
+    expect(directTurns.map((t) => t.tick)).toEqual([1, 11, 12, 13]);
 
     // sendCaughtUp emits JSON control frame
     expect(client.sendCaughtUp(13, 0x55667788)).toBe(true);

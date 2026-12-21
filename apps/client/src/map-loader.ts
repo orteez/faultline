@@ -4,6 +4,7 @@
  */
 import type { BiomeId } from "@faultline/art-tokens";
 import { type Biome, decodeMap, type SimMapShape, toSimMap } from "@faultline/map";
+import { fnv1aBytes } from "@faultline/sim";
 
 export interface LoadedClientMap {
   id: string;
@@ -11,6 +12,10 @@ export interface LoadedClientMap {
   biome: BiomeId;
   players: number;
   map: SimMapShape;
+  /** The FMAP's `meta.biome` (`biome` above is the art-token id). */
+  mapBiome: Biome;
+  /** FNV-1a 32 of the FMAP bytes (MatchDescriptor `map.hash`). */
+  hash: number;
 }
 
 export function mapBiomeToArtBiome(biome: Biome): BiomeId {
@@ -41,9 +46,11 @@ export async function loadStarterMap(id: string): Promise<LoadedClientMap | null
       biome: mapBiomeToArtBiome(decoded.meta.biome),
       players: decoded.meta.players,
       map: toSimMap(decoded),
+      mapBiome: decoded.meta.biome,
+      hash: fnv1aBytes(bytes),
     };
   } catch (err) {
-    console.warn(`[map-loader] failed to load starter map "${id}", falling back to procedural`, err);
+    console.warn(`[map-loader] failed to load starter map "${id}"`, err);
     return null;
   }
 }

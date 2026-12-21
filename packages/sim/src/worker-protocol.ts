@@ -194,8 +194,23 @@ export type ToWorker =
   | { type: "setSpeed"; multiplier: number }
   /** Serialize the live simulation into a full `FLS1` binary snapshot (ADR-0014 §2). */
   | { type: "captureState" }
-  /** Restore a full `FLS1` snapshot and synchronously fast-forward through any missed turns. */
-  | { type: "restoreState"; snapshot: ArrayBuffer; fastForwardTurns?: RecordedTurn[] }
+  /**
+   * Restore a full `FLS1` snapshot and synchronously fast-forward through any missed turns.
+   * `snapshot: null` rebuilds tick 0 from the init config. With `expected`, a snapshot whose tick or state hash
+   * differs is refused (`restoreRejected`) and the running sim is kept (ADR-0029). With `catchUpTick`, the worker
+   * posts `caughtUp` once the sim has reached that tick.
+   */
+  | {
+      type: "restoreState";
+      snapshot: ArrayBuffer | null;
+      fastForwardTurns?: RecordedTurn[];
+      expected?: { tick: number; hash: number };
+      catchUpTick?: number;
+    }
+  /** Capture a snapshot after exactly `tick` ticks (now, or when the sim gets there). Answered by `checkpointSnapshot`. */
+  | { type: "captureCheckpoint"; tick: number }
+  /** Collect the diagnostics for a desync reported at checkpoint `tick` (ADR-0021). Answered by `desyncDump`. */
+  | { type: "desyncDump"; tick: number }
   /** Seek an active local replay to `targetTick` via indexed `FLS1` snapshots (ADR-0014 §4). */
   | { type: "seekReplay"; targetTick: number };
 
@@ -249,4 +264,24 @@ export type FromWorker =
   | { type: "stateSnapshot"; tick: number; hash: number; snapshot: ArrayBuffer; automatic: boolean }
   /** Emitted after `restoreState` completes deserialization and fast-forward. */
   | { type: "restored"; tick: number; hash: number; fastForwardTicks: number }
+  /** A `restoreState` snapshot did not decode or did not match `expected`. */
+  | { type: "restoreRejected"; tick: number; hash: number }
+  /** The sim reached `catchUpTick`; `tick`/`hash` are the newest checkpoint at or before it. */
+  | { type: "caughtUp"; tick: number; hash: number }
+  | { type: "checkpointSnapshot"; tick: number; hash: number; snapshot: ArrayBuffer }
+  | {
+      type: "desyncDump";
+      desyncTick: number;
+      /** Current tick and state hash. */
+      tick: number;
+      hash: number;
+      /** FNV-1a of every section of the state dump, by section name. */
+      sectionHashes: Record<string, number>;
+      /** `FLS1` of the current state. */
+      state: ArrayBuffer;
+      /** Newest automatic snapshot before the desync tick. */
+      lastSnapshot: ArrayBuffer | null;
+    }
+  /** Posted once, when the outcome is first reached by stepping. `hash` is the state hash after `tick` ticks. */
+  | { type: "matchResult"; tick: number; winnerTeam: number; reason: MatchEndReason; hash: number }
   | { type: "error"; message: string };
