@@ -1,0 +1,117 @@
+{
+  "format": "faultline-golden@1",
+  "name": "fog-of-war",
+  "description": "Fog on: hidden Attack and unitless-terraform rejections, targets gained and lost, takeover AI under fog.",
+  "versions": {
+    "sim": 7,
+    "protocol": 2,
+    "content": 2229505867
+  },
+  "seed": 7007,
+  "mode": "1v1",
+  "config": {
+    "width": 128,
+    "height": 128,
+    "players": 2,
+    "startingSupply": 1500,
+    "fog": true
+  },
+  "ticks": 2400,
+  "hashInterval": 50,
+  "commands": [
+    {
+      "tick": 1,
+      "commands": [
+        { "kind": 8, "player": 255, "slot": 1, "mode": 1 },
+        { "kind": 3, "player": 0, "hub": 0, "socket": 0, "buildingType": 3 }
+      ]
+    },
+    { "tick": 2, "commands": [{ "kind": 2, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "target": 7 }] },
+    {
+      "tick": 3,
+      "commands": [
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 99, "cy": 73, "radius": 1, "delta": 1 },
+        { "kind": 5, "player": 0, "unit": 65535, "cx": 26, "cy": 56, "radius": 1, "delta": 1 }
+      ]
+    },
+    {
+      "tick": 5,
+      "commands": [{ "kind": 1, "player": 0, "flags": 2, "units": [1, 2, 3, 4, 5, 6], "x": 12648448, "y": 8323072 }]
+    },
+    { "tick": 200, "commands": [{ "kind": 5, "player": 0, "unit": 6, "cx": 30, "cy": 72, "radius": 1, "delta": 1 }] },
+    {
+      "tick": 420,
+      "commands": [{ "kind": 1, "player": 0, "flags": 2, "units": [1, 2, 3, 4, 5, 6], "x": 14614528, "y": 8323072 }]
+    },
+    { "tick": 520, "commands": [{ "kind": 2, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "target": 7 }] },
+    { "tick": 640, "commands": [{ "kind": 2, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "target": 7 }] },
+    {
+      "tick": 700,
+      "commands": [{ "kind": 5, "player": 0, "unit": 65535, "cx": 99, "cy": 73, "radius": 1, "delta": -1 }]
+    },
+    {
+      "tick": 760,
+      "commands": [{ "kind": 1, "player": 0, "flags": 2, "units": [1, 2, 3, 4, 5, 6], "x": 3473408, "y": 8454144 }]
+    },
+    {
+      "tick": 1100,
+      "commands": [{ "kind": 1, "player": 0, "flags": 2, "units": [1, 2, 3, 4, 5, 6], "x": 14614528, "y": 8323072 }]
+    },
+    { "tick": 1400, "commands": [{ "kind": 2, "player": 0, "flags": 0, "units": [1, 2, 3, 4, 5, 6], "target": 7 }] },
+    {
+      "tick": 1700,
+      "commands": [{ "kind": 1, "player": 0, "flags": 2, "units": [1, 2, 3, 4, 5, 6], "x": 3473408, "y": 8454144 }]
+    }
+  ],
+  "checkpoints": [
+    { "tick": 0, "hash": 186534350 },
+    { "tick": 50, "hash": 3419691889 },
+    { "tick": 100, "hash": 2124704491 },
+    { "tick": 150, "hash": 2051314706 },
+    { "tick": 200, "hash": 616167177 },
+    { "tick": 250, "hash": 3397396860 },
+    { "tick": 300, "hash": 588650373 },
+    { "tick": 350, "hash": 2369300871 },
+    { "tick": 400, "hash": 2418829987 },
+    { "tick": 450, "hash": 1629722406 },
+    { "tick": 500, "hash": 1611983151 },
+    { "tick": 550, "hash": 3541371109 },
+    { "tick": 600, "hash": 2889733987 },
+    { "tick": 650, "hash": 4036687028 },
+    { "tick": 700, "hash": 419500084 },
+    { "tick": 750, "hash": 978561341 },
+    { "tick": 800, "hash": 4212856639 },
+    { "tick": 850, "hash": 3251351894 },
+    { "tick": 900, "hash": 95856429 },
+    { "tick": 950, "hash": 3967609212 },
+    { "tick": 1000, "hash": 2029540454 },
+    { "tick": 1050, "hash": 3801644175 },
+    { "tick": 1100, "hash": 1947239098 },
+    { "tick": 1150, "hash": 356056822 },
+    { "tick": 1200, "hash": 211093834 },
+    { "tick": 1250, "hash": 906616177 },
+    { "tick": 1300, "hash": 2329310771 },
+    { "tick": 1350, "hash": 2798127265 },
+    { "tick": 1400, "hash": 2376165711 },
+    { "tick": 1450, "hash": 1249824854 },
+    { "tick": 1500, "hash": 1078956319 },
+    { "tick": 1550, "hash": 1994111544 },
+    { "tick": 1600, "hash": 1689597207 },
+    { "tick": 1650, "hash": 2196325678 },
+    { "tick": 1700, "hash": 1504016721 },
+    { "tick": 1750, "hash": 805585481 },
+    { "tick": 1800, "hash": 4248313563 },
+    { "tick": 1850, "hash": 2192467931 },
+    { "tick": 1900, "hash": 3231306061 },
+    { "tick": 1950, "hash": 3877248825 },
+    { "tick": 2000, "hash": 264866275 },
+    { "tick": 2050, "hash": 1739203359 },
+    { "tick": 2100, "hash": 3195200382 },
+    { "tick": 2150, "hash": 2652408025 },
+    { "tick": 2200, "hash": 2557664955 },
+    { "tick": 2250, "hash": 4007183435 },
+    { "tick": 2300, "hash": 3881650273 },
+    { "tick": 2350, "hash": 2326716059 },
+    { "tick": 2400, "hash": 2227808862 }
+  ]
+}

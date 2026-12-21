@@ -17,7 +17,7 @@ import type { PathingSnapshotData } from "./pathing/pathing.ts";
 import { Sim } from "./sim.ts";
 
 export const STATE_SNAPSHOT_MAGIC = "FLS1";
-export const STATE_SNAPSHOT_FORMAT_VERSION = 1;
+export const STATE_SNAPSHOT_FORMAT_VERSION = 2;
 
 const MAGIC_BYTES = [0x46, 0x4c, 0x53, 0x31] as const;
 
@@ -213,6 +213,9 @@ export function serializeSimState(sim: Sim): Uint8Array {
   w.i32(cfg.startingSupply);
   w.u8(cfg.chargeTerraform ? 1 : 0);
   w.u8(cfg.allowUnitlessTerraform ? 1 : 0);
+  // The fog bitsets are sized by team count, so teams must be known before the Sim is rebuilt.
+  w.u8(cfg.fog ? 1 : 0);
+  for (let p = 0; p < cfg.players; p++) w.u8(sim.players.team[p]);
   w.u32(cfg.maxTicks);
   w.u8(cfg.disasters);
   w.ascii(cfg.mode);
@@ -327,6 +330,16 @@ export function serializeSimState(sim: Sim): Uint8Array {
   w.typedArray(pd.fieldReqKeys);
   w.typedArray(pd.fieldReqCounts);
 
+  // Fog of war (empty when off)
+  w.typedArray(sim.vis.visible);
+  w.typedArray(sim.vis.explored);
+  w.u32(sim.vis.reveals.length);
+  for (const r of sim.vis.reveals) {
+    w.i32(r.until);
+    w.u8(r.team);
+    w.typedArray(r.cells);
+  }
+
   // 4 RNG streams (4 x i32 each)
   const rngs = sim.getRngStates();
   for (let i = 0; i < 4; i++) {
@@ -360,12 +373,14 @@ export function deserializeSimState(bytes: Uint8Array, content?: GameContent): S
   const startingSupply = r.i32();
   const chargeTerraform = r.u8() !== 0;
   const allowUnitlessTerraform = r.u8() !== 0;
+  const fog = r.u8() !== 0;
+  if (players < 1 || players > MAX_PLAYERS) throw new Error(`invalid snapshot player count ${players}`);
+  const teams: number[] = [];
+  for (let p = 0; p < players; p++) teams.push(r.u8());
   const maxTicks = r.u32();
   const disastersMode = r.u8();
   const mode = r.ascii();
   const biome = r.ascii();
-
-  if (players < 1 || players > MAX_PLAYERS) throw new Error(`invalid snapshot player count ${players}`);
 
   // World arrays
   const heights = r.readU8();
@@ -477,6 +492,13 @@ export function deserializeSimState(bytes: Uint8Array, content?: GameContent): S
   const fieldReqKeys = r.readI32();
   const fieldReqCounts = r.readU16();
 
+  // Fog of war
+  const fogVisible = r.readU32();
+  const fogExplored = r.readU32();
+  const revealCount = r.u32();
+  const reveals: { until: number; team: number; cells: Int32Array }[] = [];
+  for (let i = 0; i < revealCount; i++) reveals.push({ until: r.i32(), team: r.u8(), cells: r.readI32() });
+
   // RNG states
   const rngStates: [number, number, number, number][] = [];
   for (let i = 0; i < 4; i++) {
@@ -498,7 +520,8 @@ export function deserializeSimState(bytes: Uint8Array, content?: GameContent): S
   const sim = new Sim({
     seed,
     map: dummyMap,
-    players,
+    players: teams.map((team) => ({ team })),
+    fog,
     startingSupply,
     chargeTerraform,
     mode,
@@ -630,6 +653,15 @@ export function deserializeSimState(bytes: Uint8Array, content?: GameContent): S
     fieldReqCounts,
   };
   sim.pathing.restoreSnapshotData(pd, tick);
+
+  // Restore fog of war
+  if (fogVisible.length !== sim.vis.visible.length || fogExplored.length !== sim.vis.explored.length) {
+    throw new Error("state snapshot fog bitset length mismatch");
+  }
+  sim.vis.visible.set(fogVisible);
+  sim.vis.explored.set(fogExplored);
+  sim.vis.reveals.length = 0;
+  sim.vis.reveals.push(...reveals);
 
   // Restore PRNG streams
   sim.restoreRngStates(rngStates);

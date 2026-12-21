@@ -14,6 +14,8 @@ export interface ReplayConfig {
   players: number;
   startingSupply?: number;
   chargeTerraform?: boolean;
+  /** Team fog of war (ADR-0033). */
+  fog?: boolean;
 }
 
 export interface Turn {

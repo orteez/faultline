@@ -11,6 +11,7 @@
  *   7. combat      — spatial hash rebuild, target acquisition, firing, deaths
  *   8. movement    — pathing update (graph patch, queued re-routes, field builds within quota), then
  *                    flow-field steering + obstacle sliding, Dozer jobs, ascending id order
+ *      then visibility (fog only): team bitsets rebuilt every FOG_UPDATE_TICKS
  *   9. objectives  — CE / LP, tier upgrades, control points, elimination, win / tick cap
  *  10. tick++
  *
@@ -57,6 +58,7 @@ import {
 } from "./systems.ts";
 import { takeoverAiSystem } from "./takeover-ai.ts";
 import { applyTerraform, type TerraformReason } from "./terraform.ts";
+import { Visibility, visibilitySystem } from "./visibility.ts";
 import { World } from "./world.ts";
 
 export interface PlayerSetup {
@@ -93,6 +95,8 @@ export interface SimConfig {
   allowUnitlessTerraform?: boolean;
   /** Dynamic disaster mode ("off" default keeps existing replays/goldens unchanged). */
   disasters?: "off" | "light" | "chaos";
+  /** Team fog of war as a game rule (ADR-0033). Default off. */
+  fog?: boolean;
   /** Biome name used to filter dynamic disasters (e.g. "canyon", "marsh", "ridge", "city"). */
   biome?: string;
 }
@@ -109,6 +113,7 @@ export interface ResolvedSimConfig {
   readonly allowUnitlessTerraform: boolean;
   readonly disasters: DisasterMode;
   readonly biome: string;
+  readonly fog: boolean;
 }
 
 export type SimEvent =
@@ -223,6 +228,8 @@ export class Sim {
   stamp = 0;
 
   readonly disasters: DisasterState;
+  /** Team fog of war; `vis.enabled` is false unless `config.fog`. */
+  readonly vis: Visibility;
   outcome: MatchOutcome | null = null;
 
   constructor(config: SimConfig) {
@@ -246,6 +253,7 @@ export class Sim {
       allowUnitlessTerraform: config.allowUnitlessTerraform ?? true,
       disasters: disastersMode,
       biome,
+      fog: config.fog ?? false,
     };
     this.disasters = new DisasterState(disastersMode, biome);
     this.modeCap = content.popCaps[this.config.mode] ?? 80;
@@ -325,6 +333,12 @@ export class Sim {
     }
 
     initDisasters(this);
+
+    let teams = 0;
+    for (let q = 0; q < n; q++) teams = Math.max(teams, P.team[q] + 1);
+    this.vis = new Visibility(this.config.fog, teams, this.world.cellCount);
+    // Tick-0 commands and bots already need something to see.
+    this.vis.update(this);
   }
 
   // ------------------------------------------------------------------ public API
@@ -358,6 +372,7 @@ export class Sim {
     economySystem(this);
     combatSystem(this);
     movementSystem(this);
+    visibilitySystem(this);
     objectivesSystem(this);
     this.tick++;
   }
@@ -375,6 +390,13 @@ export class Sim {
     if (this.outcome) return;
     this.outcome = { winnerTeam, reason, tick: this.tick };
     this.events.push({ type: "matchEnd", winnerTeam, reason });
+  }
+
+  /** True when `team` sees entity `id` (own entities always; everything with fog off). */
+  canSeeEntity(team: number, id: number): boolean {
+    const e = this.world.entities;
+    if (!this.vis.enabled || e.team[id] === team) return true;
+    return this.vis.has(team, (e.posY[id] >> CELL_POS_SHIFT) * this.world.width + (e.posX[id] >> CELL_POS_SHIFT));
   }
 
   /** Hub occupant of socket `slot` (0..8), or NO_ENTITY. */
@@ -434,6 +456,7 @@ export class Sim {
     h = this.pathing.hashInto(h, e.highWater);
     h = fnv1aInt(this.outcome ? this.outcome.winnerTeam + 1 : 0, h);
     h = hashDisasterState(this.disasters, h);
+    h = this.vis.hashInto(h);
     for (const r of [this.rng, this.rngs.map, this.rngs.disasters, this.rngs.combat])
       for (const s of r.getState()) h = fnv1aInt(s, h);
     return h >>> 0;
@@ -591,6 +614,10 @@ export class Sim {
       case CommandKind.Attack: {
         const t = cmd.target;
         if (!e.isAlive(t) || e.team[t] === this.players.team[p]) return;
+        if (!this.canSeeEntity(this.players.team[p], t)) {
+          this.stats.hiddenTargetRejects[p]++;
+          return;
+        }
         for (const id of cmd.units) {
           if (!this.ownsUnit(p, id) || this.content.uDamage[e.def[id]] <= 0) continue;
           e.order[id] = Order.Attack;
@@ -598,6 +625,10 @@ export class Sim {
           e.targetGen[id] = e.gen[t];
           e.targetX[id] = e.posX[t];
           e.targetY[id] = e.posY[t];
+          if (this.vis.enabled) {
+            e.seenX[id] = e.posX[t] >> CELL_POS_SHIFT;
+            e.seenY[id] = e.posY[t] >> CELL_POS_SHIFT;
+          }
           e.moving[id] = 1;
           e.stuck[id] = 0;
         }
@@ -743,7 +774,13 @@ export class Sim {
       };
       if (!this.config.allowUnitlessTerraform) ev.reason = "empty";
       else if (inBounds(this.world, cx, cy)) {
-        const res = applyTerraform(this.world, cellsInSquare(this.world, cx, cy, r), d, {
+        const cells = cellsInSquare(this.world, cx, cy, r);
+        if (this.vis.enabled && !cells.every((cell) => this.vis.has(this.players.team[p], cell))) {
+          ev.reason = "not_visible";
+          this.events.push(ev);
+          return;
+        }
+        const res = applyTerraform(this.world, cells, d, {
           player: p,
           charge: this.config.chargeTerraform,
           baseCost: this.content.dozerCost,
@@ -828,6 +865,7 @@ export class Sim {
       ty = e.posY[best] >> CELL_POS_SHIFT;
     } else if (pw.targeting !== "global") {
       if (!inBounds(this.world, cx, cy)) return false;
+      if (pw.targeting === "pointWithVision" && !this.vis.has(P.team[p], cy * this.world.width + cx)) return false;
       if (pw.range > 0) {
         const px = cx * 2 * 65536 + 65536;
         const py = cy * 2 * 65536 + 65536;

@@ -29,6 +29,7 @@ export const REASON_LABELS: Readonly<Record<TerraformReason, string>> = {
   ok: "Valid",
   empty: "Empty selection",
   out_of_bounds: "Out of bounds",
+  not_visible: "Out of sight",
   too_many_cells: "Area too large",
   bedrock: "Protected bedrock",
   footprint: "Blocked by structure",

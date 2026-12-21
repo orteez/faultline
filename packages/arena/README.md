@@ -32,7 +32,7 @@ sim compare <a.jsonl> <b.jsonl>
 sim compare --base <git-ref> [batch flags]
 sim bench   [--matches N] [--workers N]
 
-common: --json  --out <file>  --override path=value (repeatable)  --max-ticks N
+common: --json  --out <file>  --override path=value (repeatable)  --max-ticks N  --fog
         --map procedural|<file.fmap|file.json>  --seed-start N  --bot-interval N
 ```
 
