@@ -24,8 +24,7 @@ go vet ./...
 go test -race ./...
 FAULTLINE_DEV_INSECURE=1 go run ./cmd/relay           # LOG_FORMAT=text for human-readable logs
 curl localhost:8080/healthz
-FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, nothing is kept
-API_DATA_DIR=/tmp/faultline go run ./cmd/api    # persisted
+FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, throwaway keys
 ```
 
 `github.com/coder/websocket` is pinned to v1.8.14: v1.8.16 requires Go 1.26.
@@ -64,7 +63,7 @@ API_DATA_DIR=/tmp/faultline go run ./cmd/api    # persisted
   sent, sockets close after 60 s.
 - **Delivery:** the command log keeps every non-empty turn. At the end the result and replay are written to
   `RELAY_SPOOL_DIR`, then `POST /v1/matches/{id}/result` and `PUT /v1/replays/{id}` are retried with backoff until
-  2xx or 409. The replay is `faultline-golden@1` JSON until the FLR2 codec replaces `replay.GoldenJSON`.
+  2xx or 409. The replay is gzipped FLR2 (`application/x-faultline-replay`, ADR-0027).
 - **Tickets (ADR-0028):** a ticket seats one account in one slot, once, and carries the match descriptor. Spectators
   need a `spectate` ticket and are 30 s delayed. Without keys (`FAULTLINE_DEV_INSECURE=1`) anyone may join and the
   first joiner's `hello.descriptor` is used, or `/ws?match=ID&players=2|4|6` sizes a stand-in.
@@ -89,6 +88,40 @@ API_DATA_DIR=/tmp/faultline go run ./cmd/api    # persisted
 
 `resumeState`, `snapshotRejected`, `caughtUp`, `matchResult` and `matchEnd` are specified in WIRE.md section 2.3.
 
+## HTTP API
+
+Errors are `{"error":"<code>"}`. "Guest" means `Authorization: Bearer <token from /v1/guests>`.
+
+| Request | Auth | Body | Success |
+|---|---|---|---|
+| `POST /v1/guests` | – | `{displayName?}` | 201 `{accountId, displayName, token, expiresAt}` |
+| `POST /v1/matches` | guest | `{versions, mode?, mapId?, maxPlayers?, disasters?, leader?}` | 201 Lobby |
+| `GET /v1/matches/{code}` | guest, optional | | 200 Lobby |
+| `POST /v1/matches/{code}/join` | guest | `{versions, leader?}` | 200 Lobby |
+| `POST /v1/matches/{code}/slot` | guest | `{leader?, slot?}` | 200 Lobby (clears ready) |
+| `POST /v1/matches/{code}/ready` | guest | `{ready?}` (default true) | 200 Lobby |
+| `POST /v1/matches/{code}/leave` | guest | | 200 Lobby |
+| `POST /v1/matches/{code}/launch` | guest (host) | | 200 Lobby with grant |
+| `POST /v1/matches/{matchId}/spectate` | guest | | 200 `{matchId, relayUrl, descriptor, ticket, expiresAt}` |
+| `POST /v1/queue` | guest, optional | `{versions, mode?, mapId?, leader?, displayName?}` | 202 `{status:"queued", queueId}` or 200 Matched |
+| `GET /v1/queue/{queueId}` | queue id | | 200 queued or Matched |
+| `DELETE /v1/queue/{queueId}` | queue id | | 204 |
+| `POST /v1/matches/{matchId}/result` | service | `delivery.Result` | 200 `{matchId}`; 409 on a second write |
+| `PUT /v1/replays/{matchId}` | service | gzipped FLR2, ≤ 16 MiB | 201; 409 on a second write |
+| `POST /v1/replays` | guest | any bytes, ≤ 2 MiB | 201 `{id:"u_…", url, bytes, official:false}` |
+| `GET /v1/replays/{id}` | – | | the stored bytes |
+| `POST /v1/desync` | – | report | 202 `{id, received}` |
+
+`versions` is `{sim, protocol, content}`. A **Lobby** is `{matchId, joinCode, mapId, mode, disasters, maxPlayers,
+playerCount, versions, status: "open"|"launched", slots: [{slot, team, occupied, displayName?, leader?, ready, host}],
+yourSlot}`. Once launched, a member also gets the **grant** `{relayUrl, descriptor, ticket, expiresAt}`. **Matched** is
+`{status:"matched", queueId?, matchId, slot, opponentName, mapId, mode, maxPlayers}` plus the grant.
+
+- Modes are `1v1`, `2v2`, `3v3` and `coop` (`maxPlayers` sizes coop only). Teams are `slot % 2`, all 0 in coop. Maps
+  and leaders must ship with the game (`internal/api/shipped.go`). Every slot is human.
+- Launch needs every slot filled and ready. It freezes the `MatchDescriptor` (new seed, 600 starting supply) and
+  records the match; only then are tickets signed. Each poll signs a fresh 60 s ticket.
+
 ## API persistence and limits (ADR-0031)
 
 The api is **one instance**. It locks `API_DATA_DIR` at start, so a second process on the same directory exits
@@ -97,7 +130,7 @@ the client queues again.
 
 | State | Limit |
 |---|---|
-| Lobby | expires 10 min after the last create, read or join; 60 s after it fills |
+| Lobby | expires 10 min after the last create, read or action; 60 s after launch |
 | Queued entry | expires 10 s after its last poll |
 | Matched entry | kept 60 s |
 | Lobbies, queue entries | 5,000 each, then `503` + `Retry-After` |
@@ -105,6 +138,8 @@ the client queues again.
 | `POST /v1/guests` per client address | 1 per 5 s, burst 10 |
 | `mapId`, `mode` | 64 bytes |
 | Stored blobs | `API_DISK_QUOTA_BYTES` (256 MiB without a data dir), each charged its size + 4 KiB |
+
+The relay's authenticated uploads are not rate limited.
 
 When the quota is full the oldest replays go first. Desync reports are limited to a tenth of the quota and are
 otherwise removed only when no replay is left. A blob that cannot fit gets `507`.
@@ -118,7 +153,7 @@ Data directory:
 ```
 <id>.bin, <id>.ct    replays and their content types
 desync/              desync reports
-matches.ndjson       one line per launched match (and later per result); not counted against the quota
+matches.ndjson       one line per launched match (with its descriptor) and per result; not counted against the quota
 .lock                single-instance lock (flock; Linux and macOS)
 ```
 
@@ -132,7 +167,7 @@ including the Postgres and object storage ones planned for v0.5.
 | `RELAY_ADDR` | `:8080` | listen address |
 | `RELAY_TICKET_PUBLIC_KEYS` | _(unset)_ | comma-separated base64 Ed25519 public keys (two while rotating); **required** unless `FAULTLINE_DEV_INSECURE=1` |
 | `RELAY_API_URL` | _(unset)_ | HTTP API base URL for result and replay upload |
-| `FAULTLINE_SERVICE_TOKEN` | _(unset)_ | bearer token for those uploads; required with `RELAY_API_URL` |
+| `FAULTLINE_SERVICE_TOKEN` | _(unset)_ | bearer token for those uploads, shared by relay and api; required by the api, and by the relay with `RELAY_API_URL` |
 | `RELAY_SPOOL_DIR` | _(unset)_ | where finished matches wait for the api; required with `RELAY_API_URL` (`/data/spool` in the image) |
 | `RELAY_DRAIN_TIMEOUT` | `25m` | how long SIGTERM lets matches finish; the platform kill timeout must exceed it by 1 min |
 | `RELAY_PLAYERS` | `2` | players per unverified match whose first joiner sends no descriptor |
@@ -143,10 +178,11 @@ including the Postgres and object storage ones planned for v0.5.
 | `API_DATA_DIR` | _(unset)_ | api data directory; **required** unless `FAULTLINE_DEV_INSECURE=1` |
 | `API_DISK_QUOTA_BYTES` | `10737418240` | quota for replays and desync reports |
 | `API_TRUSTED_PROXIES` | _(unset)_ | comma-separated proxy addresses or CIDRs whose `X-Forwarded-For` is believed |
-| `API_TOKEN_SECRET` | _(dev fallback, warns)_ | HMAC secret for guest tokens and match tickets |
+| `API_TOKEN_SECRET` | _(unset)_ | HMAC secret for guest tokens; **required** |
+| `API_TICKET_PRIVATE_KEY` | _(unset)_ | base64 Ed25519 key that signs match tickets; **required** |
 | `API_CORS_ORIGIN` | `*` | `Access-Control-Allow-Origin` |
 | `RELAY_PUBLIC_URL` | `ws://localhost:8080/ws` | relay URL returned with tickets |
-| `FAULTLINE_DEV_INSECURE` | _(unset)_ | `1` for local development: the api may run in memory, the relay without ticket keys or upload settings |
+| `FAULTLINE_DEV_INSECURE` | _(unset)_ | `1` for local development: the api may run without its required values (built-in guest secret, throwaway ticket key whose public half is logged, relay uploads refused, data in memory), the relay without ticket keys or upload settings |
 | `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `LOG_FORMAT` | `json` | `json`/`text` (stdout) |
 
@@ -158,7 +194,7 @@ For local play run `FAULTLINE_DEV_INSECURE=1 go run ./cmd/relay`. For tickets, m
 
 ```sh
 openssl genpkey -algorithm ed25519 -outform DER -out ticket.der
-tail -c 32 ticket.der | base64                                                  # private seed, api only
+tail -c 32 ticket.der | base64                                                  # API_TICKET_PRIVATE_KEY, api only
 openssl pkey -inform DER -in ticket.der -pubout -outform DER | tail -c 32 | base64   # RELAY_TICKET_PUBLIC_KEYS
 ```
 
@@ -177,7 +213,8 @@ go test ./internal/protocol -run TestGoldenVectors -update
 ```sh
 docker build -t faultline-relay server/
 docker build -t faultline-api --build-arg CMD=api server/
-docker run -p 8081:8081 -e API_DATA_DIR=/data -e API_TOKEN_SECRET=... -v faultline-api:/data faultline-api
+docker run -p 8081:8081 -e API_DATA_DIR=/data -e API_TOKEN_SECRET=... -e API_TICKET_PRIVATE_KEY=... \
+  -e FAULTLINE_SERVICE_TOKEN=... -v faultline-api:/data faultline-api
 ```
 
 The image is multi-stage, builds a static binary (CGO off), and runs on `distroless/static-debian12:nonroot`.
