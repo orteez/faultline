@@ -21,5 +21,7 @@ COPY --from=build /out/server /server
 # Mount point for the api's API_DATA_DIR; a new named volume inherits the owner.
 COPY --from=build --chown=nonroot:nonroot /out/data /data
 USER nonroot:nonroot
+# The relay keeps undelivered matches here; mount a volume so they survive the container.
+ENV RELAY_SPOOL_DIR=/data/spool
 EXPOSE 8080 8081
 ENTRYPOINT ["/server"]

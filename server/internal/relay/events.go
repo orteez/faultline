@@ -1,0 +1,65 @@
+package relay
+
+import "github.com/orteez/faultline/server/internal/protocol"
+
+// Event is something the transport must deliver, in order.
+type Event interface{ isEvent() }
+
+// StartEvent: the tick-0 gate opened; turns begin at StartTick.
+type StartEvent struct {
+	StartTick uint32
+	Players   []PlayerID
+}
+
+// TurnEvent: broadcast this TURN (always emitted, possibly empty).
+type TurnEvent struct{ Turn protocol.Turn }
+
+// InputDelayEvent: adaptive input-delay hint changed.
+type InputDelayEvent struct{ Ticks int }
+
+// TakeoverEvent: Player is AI-controlled from Tick on. The switch itself
+// travels in TURN Tick.
+type TakeoverEvent struct {
+	Player PlayerID
+	Tick   uint32
+	Reason string
+}
+
+// DesyncEvent: state hashes disagree at Tick.
+type DesyncEvent struct {
+	Tick   uint32
+	Hashes []protocol.PlayerHash // ordered by player id
+}
+
+// ResyncEvent: send Player a resumeState and its turns on the live connection.
+type ResyncEvent struct {
+	Player  PlayerID
+	CatchUp CatchUp
+}
+
+// SnapshotRequestEvent asks one connected human player to upload a snapshot for Tick.
+type SnapshotRequestEvent struct {
+	Player PlayerID
+	Tick   uint32
+}
+
+// EndEvent is the last event of a room. SetupMismatch means the tick-0 hashes
+// differed: clients get a reject instead of matchEnd.
+type EndEvent struct {
+	Reason        string // protocol.End*, or ReasonSetupMismatch
+	WinnerTeam    int8   // -1 = none
+	Tick          uint32
+	SetupMismatch bool
+}
+
+// ReasonSetupMismatch is the end reason of a room that failed the tick-0 gate.
+const ReasonSetupMismatch = string(protocol.RejectSetupMismatch)
+
+func (StartEvent) isEvent()           {}
+func (TurnEvent) isEvent()            {}
+func (InputDelayEvent) isEvent()      {}
+func (TakeoverEvent) isEvent()        {}
+func (DesyncEvent) isEvent()          {}
+func (ResyncEvent) isEvent()          {}
+func (SnapshotRequestEvent) isEvent() {}
+func (EndEvent) isEvent()             {}
