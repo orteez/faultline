@@ -39,7 +39,8 @@ Client → server, first frame after the socket opens:
 - `protocolVersion`, `simVersion`: integers. `contentVersion`: u32 integer (FNV-1a of canonical content JSON).
 - Optional fields: `resume` (boolean, reconnect to an active match), `resumeToken` (32 lowercase hex chars from the
   last `welcome`; required by the relay when `resume` is true, ADR-0028), `playerId` (ignored on resume: the token names
-  the slot), `role` (`"player"` | `"spectator"`).
+  the slot), `role` (`"player"` | `"spectator"`), `descriptor` (MatchDescriptor v1; only an unverified development relay reads
+  it, taking the first joiner's. A verified relay takes it from the ticket and ignores this field).
 - The relay rejects the connection if `protocolVersion` differs from its own. `simVersion`
   and `contentVersion` must match **every other player in the match** (the relay compares,
   it does not need to know the values itself).

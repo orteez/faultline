@@ -1,5 +1,7 @@
 package protocol
 
+import "encoding/json"
+
 // JSON control messages (WIRE.md section 2). These travel in WebSocket text
 // frames and are not part of the deterministic stream.
 
@@ -17,6 +19,9 @@ type Hello struct {
 	ResumeToken string `json:"resumeToken,omitempty"`
 	PlayerID    uint8  `json:"playerId,omitempty"`
 	Role        string `json:"role,omitempty"`
+	// Descriptor is read only by an unverified development relay (ADR-0026).
+	// Validate it with ParseDescriptor before use.
+	Descriptor json.RawMessage `json:"descriptor,omitempty"`
 }
 
 // Versions extracts the version triple that must agree across a match.

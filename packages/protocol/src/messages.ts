@@ -148,6 +148,8 @@ export interface HelloMessage {
   /** Ignored by the relay on resume; the token names the slot. */
   playerId?: number;
   role?: "player" | "spectator";
+  /** Read only by an unverified development relay, which takes the first joiner's (ADR-0026). */
+  descriptor?: MatchDescriptor;
 }
 
 export interface WelcomeMessage {
@@ -249,6 +251,7 @@ export function makeHello(opts: {
   resumeToken?: string;
   playerId?: number;
   role?: "player" | "spectator";
+  descriptor?: MatchDescriptor;
 }): HelloMessage {
   const msg: HelloMessage = {
     type: "hello",
@@ -263,6 +266,7 @@ export function makeHello(opts: {
   if (opts.resumeToken) msg.resumeToken = opts.resumeToken;
   if (opts.playerId !== undefined) msg.playerId = opts.playerId;
   if (opts.role !== undefined) msg.role = opts.role;
+  if (opts.descriptor !== undefined) msg.descriptor = opts.descriptor;
   return msg;
 }
 
@@ -288,6 +292,8 @@ export function parseHandshake(text: string): HandshakeMessage {
         !(typeof m.resumeToken === "string" && RESUME_TOKEN_PATTERN.test(m.resumeToken))
       )
         throw new ProtocolError("handshake.resumeToken is malformed");
+      if (m.descriptor !== undefined)
+        return { ...m, descriptor: validateDescriptor(m.descriptor) } as unknown as HelloMessage;
       return m as unknown as HelloMessage;
     case "welcome":
       for (const k of ["playerId", "tickHz", "inputDelayTicks", "hashIntervalTicks", "startTick"]) int(k);
