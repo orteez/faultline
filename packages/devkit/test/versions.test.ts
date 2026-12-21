@@ -35,6 +35,7 @@ describe("file classification", () => {
     expect(isWireSource("packages/protocol/src/commands.ts")).toBe(true);
     expect(isWireSource("server/internal/protocol/codec.go")).toBe(true);
     expect(isWireSource("server/internal/protocol/codec_test.go")).toBe(false);
+    expect(isWireSource("server/internal/protocol/replay.go")).toBe(false);
     expect(isWireSource("packages/protocol/src/version.ts")).toBe(false);
   });
 

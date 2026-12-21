@@ -5,7 +5,7 @@ import { CommandKind, NO_UNIT, PlayerControlMode, SYSTEM_PLAYER } from "@faultli
 import { hubCell } from "@faultline/sim";
 import { afterAll, describe, expect, it } from "vitest";
 import { main } from "../src/cli.ts";
-import { decodeFlr, encodeFlr } from "../src/replay/flr.ts";
+import { docToReplay, readFlr, replayToDoc, writeFlr } from "../src/replay/flr.ts";
 import { parseReplayDoc, ReplayFormatError, stringifyReplayDoc } from "../src/replay/format.ts";
 import { checkGolden, DETERMINISM_CHANGED, updateGolden } from "../src/replay/golden.ts";
 import { loadReplayFile } from "../src/replay/load.ts";
@@ -14,6 +14,8 @@ import { compareCheckpoints, createSim, runDoc } from "../src/replay/run.ts";
 import { SCENARIOS } from "../src/replay/scenarios.ts";
 import { parseScript, resolveTurns } from "../src/replay/script.ts";
 import { captureIo } from "./helpers.ts";
+
+const fromFlr = (d: ReturnType<typeof record>) => replayToDoc(readFlr(writeFlr(docToReplay(d))), d.name);
 
 const tmp = mkdtempSync(join(tmpdir(), "fl-test-replay-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -65,7 +67,7 @@ describe("replay record/run", () => {
   });
 
   it(".flr round-trips (gzip + crc32) and detects corruption", () => {
-    const back = decodeFlr(encodeFlr(doc), doc.name);
+    const back = fromFlr(doc);
     expect(back.commands).toEqual(doc.commands);
     expect(back.checkpoints).toEqual(doc.checkpoints);
     expect(back.versions).toEqual(doc.versions);
@@ -98,9 +100,7 @@ describe("replay record/run", () => {
     });
     expect(aiDoc.checkpoints.at(-1)?.hash).not.toBe(baseline.checkpoints.at(-1)?.hash);
 
-    const decoded = decodeFlr(encodeFlr(aiDoc), aiDoc.name);
-    // Note: .flr does not persist startingSupply, so carry config when verifying exact match.
-    decoded.config = { ...decoded.config, startingSupply: aiDoc.config.startingSupply };
+    const decoded = fromFlr(aiDoc);
     const run = runDoc(decoded);
     expect(compareCheckpoints(aiDoc.checkpoints, run.checkpoints)).toEqual([]);
     expect(run.finalHash).toBe(aiDoc.checkpoints.at(-1)?.hash);
@@ -114,7 +114,7 @@ describe("replay record/run", () => {
       ],
     });
     const numDoc = record(numericScript);
-    const numDecoded = decodeFlr(encodeFlr(numDoc), numDoc.name);
+    const numDecoded = fromFlr(numDoc);
     expect(compareCheckpoints(numDoc.checkpoints, runDoc(numDecoded).checkpoints)).toEqual([]);
     expect(runDoc(numDecoded).finalHash).toBe(numDoc.checkpoints.at(-1)?.hash);
   });
