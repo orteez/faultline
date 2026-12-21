@@ -24,6 +24,9 @@ func newTestServer(t *testing.T, mutate func(*Config)) *Server {
 	cfg := Config{
 		Secret: []byte("test-api-secret"),
 		Now:    func() time.Time { return now },
+		// The fixed clock never refills; rate limits have their own tests.
+		PostLimit:  RateLimit{PerSecond: 1, Burst: 1e9},
+		GuestLimit: RateLimit{PerSecond: 1, Burst: 1e9},
 	}
 	if mutate != nil {
 		mutate(&cfg)
@@ -32,6 +35,7 @@ func newTestServer(t *testing.T, mutate func(*Config)) *Server {
 	if err != nil {
 		t.Fatalf("api.New: %v", err)
 	}
+	t.Cleanup(func() { _ = srv.Close() })
 	return srv
 }
 
@@ -576,6 +580,11 @@ func TestReplaysMemoryDiskLimitsAndValidation(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "match_01-AZ.bin")); err != nil {
 		t.Fatalf("expected persisted .bin file: %v", err)
+	}
+
+	// Release the data dir before the next instance takes it.
+	if err := diskSrv1.Close(); err != nil {
+		t.Fatalf("close: %v", err)
 	}
 
 	// New server instance reading from the same DataDir serves the replay and counts it.

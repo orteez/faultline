@@ -6,7 +6,8 @@ Go 1.24 module `github.com/orteez/faultline/server`. See ADR-0010 (netcode) and 
 cmd/relay            WebSocket lockstep relay (:8080, /ws?match=ID, /healthz, /readyz, /metrics)
 cmd/api              HTTP API (:8081, /healthz, /readyz, /metrics, guests/lobbies/matchmaking/replays/desync)
 internal/auth        HMAC-SHA256 guest tokens and match tickets (with optional maxPlayers)
-internal/api         HTTP API handlers and in-memory/disk replay store
+internal/api         HTTP API handlers, expiry, caps and rate limits
+internal/store       MatchStore/BlobStore (memory and data dir), lock and conformance suite
 internal/protocol    Go mirror of packages/protocol/WIRE.md (binary frames + JSON handshake)
 internal/relay       Pure match-room logic (no sockets/goroutines, injectable Clock)
 internal/wsserver    WebSocket transport around relay.Room (coder/websocket)
@@ -21,6 +22,8 @@ go vet ./...
 go test -race ./...
 go run ./cmd/relay           # LOG_FORMAT=text for human-readable logs
 curl localhost:8080/healthz
+FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, nothing is kept
+API_DATA_DIR=/tmp/faultline go run ./cmd/api    # persisted
 ```
 
 `github.com/coder/websocket` is pinned to v1.8.14: v1.8.16 requires Go 1.26.
@@ -79,6 +82,42 @@ curl localhost:8080/healthz
 | `resumeSnapshot` | S→1C | `tick`, `hash`, `dataBase64`, `currentTurn` | sent after `welcome` on `resume` when a snapshot is cached |
 | `caughtUp` | C→S | `tick`, `hash` | reconnecting client caught up; hands AI slot back in-TURN |
 
+## API persistence and limits (ADR-0031)
+
+The api is **one instance**. It locks `API_DATA_DIR` at start, so a second process on the same directory exits
+non-zero. Lobbies and queues are in memory: a restart drops them and `GET /v1/queue/{id}` returns 404, after which
+the client queues again.
+
+| State | Limit |
+|---|---|
+| Lobby | expires 10 min after the last create, read or join; 60 s after it fills |
+| Queued entry | expires 10 s after its last poll |
+| Matched entry | kept 60 s |
+| Lobbies, queue entries | 5,000 each, then `503` + `Retry-After` |
+| `POST` per client address | 2/s, burst 20, then `429` + `Retry-After` |
+| `POST /v1/guests` per client address | 1 per 5 s, burst 10 |
+| `mapId`, `mode` | 64 bytes |
+| Stored blobs | `API_DISK_QUOTA_BYTES` (256 MiB without a data dir), each charged its size + 4 KiB |
+
+When the quota is full the oldest replays go first. Desync reports are limited to a tenth of the quota and are
+otherwise removed only when no replay is left. A blob that cannot fit gets `507`.
+
+Addresses are held in memory for rate limiting and are never logged (ADR-0018). IPv6 clients are grouped by /64.
+`X-Forwarded-For` is read only from peers in `API_TRUSTED_PROXIES`; behind a load balancer, set it, or every player
+shares one bucket.
+
+Data directory:
+
+```
+<id>.bin, <id>.ct    replays and their content types
+desync/              desync reports
+matches.ndjson       one line per launched match (and later per result); not counted against the quota
+.lock                single-instance lock (flock; Linux and macOS)
+```
+
+`internal/store/storetest` is the conformance suite for `MatchStore` and `BlobStore`. Every implementation runs it,
+including the Postgres and object storage ones planned for v0.5.
+
 ## Configuration
 
 | Env | Default | |
@@ -91,6 +130,13 @@ curl localhost:8080/healthz
 | `RELAY_TOKEN_SECRET` | _(unset)_ | HMAC secret enabling signed match ticket verification and `maxPlayers` sizing |
 | `RELAY_API_URL` | _(unset)_ | HTTP API base URL for `PUT /v1/replays/{matchId}` authoritative replay upload on match end |
 | `API_ADDR` | `:8081` | api listen address |
+| `API_DATA_DIR` | _(unset)_ | api data directory; **required** unless `FAULTLINE_DEV_INSECURE=1` |
+| `API_DISK_QUOTA_BYTES` | `10737418240` | quota for replays and desync reports |
+| `API_TRUSTED_PROXIES` | _(unset)_ | comma-separated proxy addresses or CIDRs whose `X-Forwarded-For` is believed |
+| `API_TOKEN_SECRET` | _(dev fallback, warns)_ | HMAC secret for guest tokens and match tickets |
+| `API_CORS_ORIGIN` | `*` | `Access-Control-Allow-Origin` |
+| `RELAY_PUBLIC_URL` | `ws://localhost:8080/ws` | relay URL returned with tickets |
+| `FAULTLINE_DEV_INSECURE` | _(unset)_ | `1` lets the api run in memory for local development |
 | `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `LOG_FORMAT` | `json` | `json`/`text` (stdout) |
 
@@ -111,6 +157,7 @@ go test ./internal/protocol -run TestGoldenVectors -update
 ```sh
 docker build -t faultline-relay server/
 docker build -t faultline-api --build-arg CMD=api server/
+docker run -p 8081:8081 -e API_DATA_DIR=/data -e API_TOKEN_SECRET=... -v faultline-api:/data faultline-api
 ```
 
 The image is multi-stage, builds a static binary (CGO off), and runs on `distroless/static-debian12:nonroot`.
