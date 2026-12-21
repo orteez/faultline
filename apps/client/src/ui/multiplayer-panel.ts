@@ -4,7 +4,9 @@
  * Pure view-model formatting is exported separately so unit tests stay DOM-free.
  */
 import { UI } from "@faultline/art-tokens";
+import { LEADERS } from "@faultline/content";
 import type { QuickPingKind } from "@faultline/protocol";
+import type { Lobby } from "../net/api-client.ts";
 import type { RelayConnectionState } from "../net/relay-client.ts";
 import { formatTickTime } from "../replay/client-replay.ts";
 import type { StoredReplayMeta } from "../replay/replay-store.ts";
@@ -38,10 +40,58 @@ export interface NetworkStatusView {
   takeoverBadges: string[];
 }
 
+export interface LobbySlotRow {
+  slot: number;
+  text: string;
+  /** An empty slot a seated player may move to. */
+  canMove: boolean;
+}
+
+export interface LobbyView {
+  rows: LobbySlotRow[];
+  isHost: boolean;
+  ready: boolean;
+  canLaunch: boolean;
+  leader: string | null;
+  statusText: string;
+}
+
+const leaderName = (id: string | undefined): string => LEADERS.find((l) => l.id === id)?.name ?? id ?? "";
+
+export function formatLobby(lobby: Lobby): LobbyView {
+  const mine = lobby.slots.find((s) => s.slot === lobby.yourSlot);
+  const open = lobby.status === "open";
+  const full = lobby.slots.every((s) => s.occupied);
+  const allReady = full && lobby.slots.every((s) => s.ready);
+  const isHost = mine?.host === true;
+  const rows = lobby.slots.map((s) => {
+    const prefix = `${s.slot + 1} · Team ${s.team + 1} · `;
+    if (!s.occupied) return { slot: s.slot, text: `${prefix}open`, canMove: open && mine !== undefined };
+    const tags = [s.slot === lobby.yourSlot ? "you" : "", s.host ? "host" : ""].filter(Boolean).join(", ");
+    const name = `${s.displayName || "Player"}${tags ? ` (${tags})` : ""}`;
+    const state = s.ready ? "ready" : "not ready";
+    return { slot: s.slot, text: `${prefix}${name} · ${leaderName(s.leader)} · ${state}`, canMove: false };
+  });
+  let statusText = "Launching…";
+  if (open) {
+    if (!full) statusText = `Waiting for players (${lobby.playerCount}/${lobby.maxPlayers})`;
+    else if (!allReady) statusText = "Waiting for everyone to be ready";
+    else statusText = isHost ? "Ready to launch" : "Waiting for the host to launch";
+  }
+  return {
+    rows,
+    isHost,
+    ready: mine?.ready === true,
+    canLaunch: open && isHost && allReady,
+    leader: mine?.leader ?? null,
+    statusText,
+  };
+}
+
 export interface LobbyState {
   joinCode?: string | null;
   shareUrl?: string | null;
-  canLaunch?: boolean;
+  lobby?: Lobby | null;
   queuing?: boolean;
   queueText?: string;
   message?: string;
@@ -57,6 +107,12 @@ export interface QuickPingToastInput {
 
 export interface MultiplayerPanelOptions {
   defaultRelayUrl?: string;
+  defaultLeader?: string;
+  /** The leader picker changed. */
+  onPickLeader?: (leader: string) => void;
+  onPickSlot?: (slot: number) => void;
+  onReady?: (ready: boolean) => void;
+  onLeaveLobby?: () => void;
   onCreateMatch?: (mode: LobbyMode) => void;
   onJoinMatch?: (code: string) => void;
   onQuickPlay?: (mode: LobbyMode) => void;
@@ -279,6 +335,11 @@ export class MultiplayerPanel {
   private readonly codeReadout: HTMLElement | null = null;
   private readonly shareUrlReadout: HTMLElement | null = null;
   private readonly launchBtn: HTMLButtonElement | null = null;
+  private readonly readyBtn: HTMLButtonElement | null = null;
+  private readonly slotList: HTMLElement | null = null;
+  private readonly lobbyStatusEl: HTMLElement | null = null;
+  private readonly leaderSelect: HTMLSelectElement | null = null;
+  private renderedSlots = "";
   private readonly quickPlayBtn: HTMLButtonElement | null = null;
   private readonly cancelQueueBtn: HTMLButtonElement | null = null;
   private readonly queueStatusText: HTMLElement | null = null;
@@ -386,6 +447,25 @@ export class MultiplayerPanel {
       modeRow.appendChild(btn);
       this.modeButtons.set(mode, btn);
     }
+    const leaderSelect = document.createElement("select");
+    leaderSelect.setAttribute("aria-label", "Leader");
+    Object.assign(leaderSelect.style, {
+      marginLeft: "auto",
+      padding: "5px 8px",
+      borderRadius: "7px",
+      border: `1px solid ${UI.panelBorder}`,
+      background: UI.panel,
+      color: UI.text,
+    });
+    for (const leader of LEADERS) {
+      const option = document.createElement("option");
+      option.value = leader.id;
+      option.textContent = leader.name;
+      leaderSelect.appendChild(option);
+    }
+    leaderSelect.value = opts.defaultLeader ?? "terra";
+    leaderSelect.addEventListener("change", () => this.opts.onPickLeader?.(leaderSelect.value));
+    modeRow.appendChild(leaderSelect);
     modeSection.appendChild(modeRow);
 
     // Quick Play
@@ -464,7 +544,23 @@ export class MultiplayerPanel {
       this.opts.onUiClick?.();
       this.opts.onLaunchMatch?.();
     });
-    createdBox.append(codeRow, shareRow, launchBtn);
+    const slotList = document.createElement("div");
+    Object.assign(slotList.style, { display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px" });
+    const lobbyStatusEl = document.createElement("span");
+    Object.assign(lobbyStatusEl.style, { color: UI.textDim, fontSize: "12px" });
+    const readyBtn = this.makeButton("Ready", () => {
+      this.opts.onUiClick?.();
+      const lobby = this._lobbyState.lobby;
+      if (lobby) this.opts.onReady?.(!formatLobby(lobby).ready);
+    });
+    const leaveBtn = this.makeButton("Leave", () => {
+      this.opts.onUiClick?.();
+      this.opts.onLeaveLobby?.();
+    });
+    const actionRow = document.createElement("div");
+    Object.assign(actionRow.style, { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" });
+    actionRow.append(readyBtn, launchBtn, leaveBtn, lobbyStatusEl);
+    createdBox.append(codeRow, shareRow, slotList, actionRow);
     createSection.append(createBtn, createdBox);
 
     // Join by Code
@@ -672,6 +768,10 @@ export class MultiplayerPanel {
     this.codeReadout = codeReadout;
     this.shareUrlReadout = shareUrlReadout;
     this.launchBtn = launchBtn;
+    this.readyBtn = readyBtn;
+    this.slotList = slotList;
+    this.lobbyStatusEl = lobbyStatusEl;
+    this.leaderSelect = leaderSelect;
     this.quickPlayBtn = quickPlayBtn;
     this.cancelQueueBtn = cancelQueueBtn;
     this.queueStatusText = queueStatusText;
@@ -698,6 +798,10 @@ export class MultiplayerPanel {
     return this._isOpen;
   }
 
+  get selectedLeader(): string {
+    return this.leaderSelect?.value || this.opts.defaultLeader || "terra";
+  }
+
   get networkStatus(): NetworkStatusView {
     return this._lastStatus;
   }
@@ -721,13 +825,12 @@ export class MultiplayerPanel {
   setLobbyState(state: LobbyState): void {
     this._lobbyState = { ...this._lobbyState, ...state };
     const s = this._lobbyState;
-    if (this.createdBox && this.codeReadout && this.shareUrlReadout && this.launchBtn) {
+    if (this.createdBox && this.codeReadout && this.shareUrlReadout) {
       const hasCode = Boolean(s.joinCode);
       this.createdBox.style.display = hasCode ? "flex" : "none";
       this.codeReadout.textContent = s.joinCode ?? "";
       this.shareUrlReadout.textContent = s.shareUrl ?? "";
-      this.launchBtn.disabled = s.canLaunch === false;
-      this.launchBtn.style.opacity = s.canLaunch === false ? "0.55" : "1";
+      this.renderLobby(s.lobby ?? null);
     }
     if (this.quickPlayBtn && this.cancelQueueBtn && this.queueStatusText) {
       const queuing = Boolean(s.queuing);
@@ -833,6 +936,37 @@ export class MultiplayerPanel {
     }
     this.modal?.remove();
     this.hudStrip?.remove();
+  }
+
+  private renderLobby(lobby: Lobby | null): void {
+    if (!lobby || !this.slotList || !this.readyBtn || !this.launchBtn || !this.lobbyStatusEl) return;
+    const view = formatLobby(lobby);
+    this.lobbyStatusEl.textContent = view.statusText;
+    this.readyBtn.textContent = view.ready ? "Not ready" : "Ready";
+    this.launchBtn.style.display = view.isHost ? "inline-flex" : "none";
+    this.launchBtn.disabled = !view.canLaunch;
+    this.launchBtn.style.opacity = view.canLaunch ? "1" : "0.55";
+    if (view.leader && this.leaderSelect) this.leaderSelect.value = view.leader;
+    // Rebuild only on change: a poll every 1.5 s must not replace a button under the pointer.
+    const key = JSON.stringify(view.rows);
+    if (key === this.renderedSlots) return;
+    this.renderedSlots = key;
+    this.slotList.replaceChildren();
+    for (const row of view.rows) {
+      const line = document.createElement("div");
+      Object.assign(line.style, { display: "flex", alignItems: "center", gap: "8px" });
+      const text = document.createElement("span");
+      text.textContent = row.text;
+      line.appendChild(text);
+      if (row.canMove) {
+        const move = this.makeButton("Move here", () => {
+          this.opts.onUiClick?.();
+          this.opts.onPickSlot?.(row.slot);
+        });
+        line.appendChild(move);
+      }
+      this.slotList.appendChild(line);
+    }
   }
 
   private renderModeSelector(): void {

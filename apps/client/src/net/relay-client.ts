@@ -28,6 +28,7 @@ import {
   type SnapshotUploadControlMessage,
   type StartControlMessage,
   type TurnPacket,
+  validateDescriptor,
   type WelcomeMessage,
 } from "@faultline/protocol";
 
@@ -161,6 +162,8 @@ export interface ActiveMatchRecord {
   contentVersion: number;
   /** From the last `welcome`; "" when the relay gave none. */
   resumeToken: string;
+  /** From an API grant, until the relay seats us. A development relay takes it as `hello.descriptor`. */
+  descriptor?: MatchDescriptor;
 }
 
 export interface DesyncReportTurn {
@@ -364,6 +367,7 @@ export function loadActiveMatch(storage?: StorageLike | null): ActiveMatchRecord
       simVersion: rec.simVersion,
       contentVersion: rec.contentVersion >>> 0,
       resumeToken: rec.resumeToken,
+      ...(rec.descriptor === undefined ? {} : { descriptor: validateDescriptor(rec.descriptor) }),
     };
   } catch {
     return null;

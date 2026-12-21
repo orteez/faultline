@@ -7,6 +7,8 @@ import {
   ApiError,
   apiErrorMessage,
   type EnterQueueOptions,
+  type Grant,
+  grantOf,
   isServerBusy,
   type QueueTicket,
 } from "./api-client.ts";
@@ -51,7 +53,7 @@ export interface QueueControllerOptions {
   timer?: QueueTimer;
   /** `busy` is set while waiting out a 429/503. */
   onStatus: (status: { busy: string | null }) => void;
-  onMatched: (ticket: QueueTicket & { matchId: string; relayUrl: string; ticket: string }) => void;
+  onMatched: (ticket: QueueTicket & Grant & { matchId: string }) => void;
   onError: (message: string) => void;
 }
 
@@ -119,10 +121,11 @@ export class QueueController {
 
   private accept(request: EnterQueueOptions, ticket: QueueTicket, generation: number): void {
     this.failures = 0;
-    if (ticket.status === "matched" && ticket.matchId && ticket.relayUrl && ticket.ticket) {
+    const grant = grantOf(ticket);
+    if (ticket.status === "matched" && ticket.matchId && grant) {
       this.generation++;
       this.queueId = null;
-      this.opts.onMatched(ticket as QueueTicket & { matchId: string; relayUrl: string; ticket: string });
+      this.opts.onMatched({ ...ticket, ...grant, matchId: ticket.matchId });
       return;
     }
     this.queueId = ticket.queueId ?? this.queueId;

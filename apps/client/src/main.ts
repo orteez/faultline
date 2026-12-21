@@ -197,12 +197,21 @@ async function resolveOnline(matchParamOrJoined: {
   let proposal: MatchDescriptor | undefined;
   let proposedMap: RequestedMap | null = null;
   if (!resume && !isSpectatorParam) {
-    const wanted = fitMapToMode(matchParamOrJoined.mapId, matchParamOrJoined.matchMode);
+    // A match the API formed comes with its frozen descriptor; otherwise propose one (development relay).
+    const wanted = saved?.descriptor?.map.id ?? fitMapToMode(matchParamOrJoined.mapId, matchParamOrJoined.matchMode);
     if (wanted !== PROCEDURAL_MAP_ID) {
       proposedMap = await loadRequestedMap(wanted);
       if (!proposedMap) throw new Error(`Could not load map "${wanted}".`);
     }
-    proposal = propose(matchId, matchParamOrJoined.matchMode, proposedMap, true);
+    proposal = saved?.descriptor ?? propose(matchId, matchParamOrJoined.matchMode, proposedMap, true);
+  }
+
+  // A stored spectate ticket may have expired (60 s): ask for a fresh one, and keep the old if the API says no.
+  let ticket = saved?.token ?? "";
+  if (isSpectatorParam && ticket) {
+    const { ApiClient } = await import("./net/api-client.ts");
+    const api = new ApiClient({ baseUrl: apiUrlParam });
+    ticket = (await api.spectateMatch(matchId).catch(() => null))?.ticket ?? ticket;
   }
 
   const session = new Session();
@@ -216,7 +225,7 @@ async function resolveOnline(matchParamOrJoined: {
   const relay = new RelayClientCtor({
     relayUrl,
     matchId,
-    token: saved?.token ?? "",
+    token: ticket,
     role: isSpectatorParam ? "spectator" : "player",
     simVersion: SIM_VERSION,
     contentVersion: CONTENT_VERSION,
@@ -265,42 +274,6 @@ async function resolveOnline(matchParamOrJoined: {
   }
 }
 
-async function joinLobby(code: string): Promise<{ matchId: string; relayUrl: string; mapId: string; mode: MatchMode }> {
-  boot.textContent = `FAULTLINE · joining lobby ${code}…`;
-  const [{ ApiClient, apiErrorMessage }, { saveActiveMatch }] = await Promise.all([
-    import("./net/api-client.ts"),
-    import("./net/relay-client.ts"),
-  ]);
-  const api = new ApiClient({ baseUrl: apiUrlParam });
-  let joined: Awaited<ReturnType<typeof api.joinMatch>>;
-  try {
-    await api.ensureGuest();
-    joined = await api.joinMatch(code, { simVersion: SIM_VERSION, contentVersion: CONTENT_VERSION });
-  } catch (err) {
-    throw new Error(apiErrorMessage(err, "join"));
-  }
-  const mode: MatchMode = joined.maxPlayers === 4 || joined.mode === "2v2" ? "2v2" : initialMode;
-  const mapId = params.get("map") ?? joined.mapId ?? initialRequestedMap;
-  saveActiveMatch({
-    matchId: joined.matchId,
-    relayUrl: joined.relayUrl,
-    token: joined.ticket,
-    playerId: -1,
-    simVersion: SIM_VERSION,
-    contentVersion: CONTENT_VERSION,
-    resumeToken: "",
-  });
-  // Point the URL at the match, so that F5 resumes it instead of joining the lobby again.
-  const url = new URL(location.href);
-  url.searchParams.delete("join");
-  url.searchParams.set("match", joined.matchId);
-  url.searchParams.set("relay", joined.relayUrl);
-  url.searchParams.set("map", mapId);
-  url.searchParams.set("mode", mode);
-  history.replaceState(history.state, "", url);
-  return { matchId: joined.matchId, relayUrl: joined.relayUrl, mapId, mode };
-}
-
 async function resolveBoot(): Promise<ResolvedBoot> {
   if (replayIdParam) {
     const [{ ApiClient }, { parseClientReplay }] = await Promise.all([
@@ -342,11 +315,6 @@ async function resolveBoot(): Promise<ResolvedBoot> {
       matchMode: initialMode,
     });
   }
-  if (joinParam) {
-    const joined = await joinLobby(joinParam);
-    return resolveOnline({ ...joined, matchMode: joined.mode });
-  }
-
   // Local play: the same descriptor path as online, but a map that fails to load becomes a procedural one.
   const wanted = fitMapToMode(initialRequestedMap, initialMode);
   const map = wanted === PROCEDURAL_MAP_ID ? null : await loadRequestedMap(wanted);
@@ -442,6 +410,7 @@ async function run(): Promise<void> {
     relay: online?.relay,
     session: online?.session,
     apiUrl: apiUrlParam,
+    joinCode: online || resolved.replayTurns ? undefined : (joinParam ?? undefined),
   });
   boot.hidden = true;
   canvas.focus();

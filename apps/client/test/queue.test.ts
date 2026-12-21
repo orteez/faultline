@@ -60,7 +60,13 @@ function setup(enter: Reply[], poll: Reply[]) {
 }
 
 const queued = (queueId: string): QueueTicket => ({ status: "queued", queueId });
-const found: QueueTicket = { status: "matched", matchId: "m9", relayUrl: "ws://r", ticket: "t" };
+const found: QueueTicket = {
+  status: "matched",
+  matchId: "m9",
+  relayUrl: "ws://r",
+  ticket: "t",
+  descriptor: {} as NonNullable<QueueTicket["descriptor"]>,
+};
 
 describe("QueueController", () => {
   it("re-queues when the entry is gone", async () => {
