@@ -1,6 +1,8 @@
 package wsserver
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -455,42 +457,36 @@ func TestPerMatchPlayersQueryParamAndMetricsAndReplayUpload(t *testing.T) {
 	if rec.MatchID != "m-2v2" || rec.Reason != protocol.EndRelayShutdown || !rec.Started {
 		t.Fatalf("record = %+v", rec)
 	}
-	data, contentType, err := replay.GoldenJSON{}.Encode(rec)
-	if err != nil || contentType != "application/json" {
+	data, contentType, err := replay.FLR2{}.Encode(rec)
+	if err != nil || contentType != replay.ContentType {
 		t.Fatalf("encode: %v %s", err, contentType)
 	}
-
-	var doc map[string]any
-	if err := json.Unmarshal(data, &doc); err != nil {
-		t.Fatalf("unmarshal replay json: %v (%s)", err, data)
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if doc["format"] != "faultline-golden@1" || doc["name"] != "m-2v2" || doc["mode"] != "2v2" {
-		t.Fatalf("unexpected replay header: %+v", doc)
+	raw, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
 	}
-	vers := doc["versions"].(map[string]any)
-	if int(vers["sim"].(float64)) != 6 || int(vers["protocol"].(float64)) != protocol.ProtocolVersion || uint32(vers["content"].(float64)) != 99 {
-		t.Fatalf("unexpected replay versions: %+v", vers)
+	doc, err := protocol.DecodeReplay(raw)
+	if err != nil {
+		t.Fatalf("decode replay: %v", err)
 	}
-	cfg := doc["config"].(map[string]any)
-	if int(cfg["players"].(float64)) != 4 || int(doc["hashInterval"].(float64)) != 20 {
-		t.Fatalf("unexpected replay config/hashInterval: %+v", doc)
+	if doc.Descriptor.MatchID != "m-2v2" || doc.Descriptor.Mode != "2v2" || len(doc.Descriptor.Slots) != 4 {
+		t.Fatalf("unexpected descriptor: %+v", doc.Descriptor)
 	}
-	cps, ok := doc["checkpoints"].([]any)
-	if !ok || len(cps) != 1 {
-		t.Fatalf("expected the tick-0 checkpoint, got %#v", doc["checkpoints"])
+	if doc.Result != protocol.ResultRelayShutdown || doc.FinalHash != 0 {
+		t.Fatalf("unexpected footer: result %d hash %d", doc.Result, doc.FinalHash)
 	}
-	cmds := doc["commands"].([]any)
-	if len(cmds) != 1 {
-		t.Fatalf("expected 1 non-empty turn, got %+v", cmds)
+	if len(doc.Checkpoints) != 1 || doc.Checkpoints[0].Tick != 0 {
+		t.Fatalf("expected the tick-0 checkpoint, got %+v", doc.Checkpoints)
 	}
-	turn0 := cmds[0].(map[string]any)
-	c0 := turn0["commands"].([]any)[0].(map[string]any)
-	if int(c0["kind"].(float64)) != int(protocol.KindStop) || int(c0["player"].(float64)) != 0 {
-		t.Fatalf("unexpected replay command: %+v", c0)
+	if len(doc.Turns) != 1 || len(doc.Turns[0].Commands) != 1 {
+		t.Fatalf("expected 1 non-empty turn, got %+v", doc.Turns)
 	}
-	units := c0["units"].([]any)
-	if len(units) != 2 || int(units[0].(float64)) != 1 || int(units[1].(float64)) != 2 {
-		t.Fatalf("unexpected stop units: %+v", units)
+	if c := doc.Turns[0].Commands[0]; c.Kind != protocol.KindStop || c.Player != 0 {
+		t.Fatalf("unexpected replay command: %+v", c)
 	}
 	select {
 	case extra := <-replayCh:

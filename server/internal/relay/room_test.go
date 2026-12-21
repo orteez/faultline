@@ -64,6 +64,18 @@ func cmd(kind uint8, body ...byte) protocol.Command {
 	return protocol.Command{Kind: kind, Player: 0xEE, Body: body}
 }
 
+// stop is a valid stop command whose single unit id marks it in assertions.
+func stop(unit byte) protocol.Command { return cmd(protocol.KindStop, 1, unit, 0) }
+
+// A command the replay codec cannot write is refused before it reaches a TURN.
+func TestMalformedCommandRejected(t *testing.T) {
+	r, _ := newStartedRoom(t, 2, Config{})
+	_, err := r.Submit(0, protocol.Submit{Commands: []protocol.Command{cmd(protocol.KindBuild, 1)}})
+	if !errors.Is(err, ErrMalformedCommand) {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func turns(evs []Event) []protocol.Turn {
 	var out []protocol.Turn
 	for _, e := range evs {
@@ -93,26 +105,26 @@ func TestTurnsEmittedEveryTickIncludingEmpty(t *testing.T) {
 func TestTurnOrderingAndPlayerOverwrite(t *testing.T) {
 	r, clk := newStartedRoom(t, 3, Config{})
 	// Arrival order: p2, p0, p1(late, target 0 but scheduled into 3), p0.
-	mustSubmit(t, r, 2, 3, cmd(1, 0xA))
-	mustSubmit(t, r, 0, 3, cmd(2, 0xB))
+	mustSubmit(t, r, 2, 3, stop(0xA))
+	mustSubmit(t, r, 0, 3, stop(0xB))
 	step(r, clk) // turn 0
 	step(r, clk) // turn 1
 	step(r, clk) // turn 2
-	if got, _ := r.Submit(1, protocol.Submit{TargetTick: 0, Commands: []protocol.Command{cmd(3, 0xC)}}); got != 3 {
+	if got, _ := r.Submit(1, protocol.Submit{TargetTick: 0, Commands: []protocol.Command{stop(0xC)}}); got != 3 {
 		t.Fatalf("late command scheduled into %d, want 3", got)
 	}
-	mustSubmit(t, r, 0, 3, cmd(4, 0xD))
+	mustSubmit(t, r, 0, 3, stop(0xD))
 	ts := turns(step(r, clk))
 	if len(ts) != 1 || ts[0].Tick != 3 {
 		t.Fatalf("got %+v", ts)
 	}
-	want := []struct{ kind, player, body uint8 }{{1, 2, 0xA}, {2, 0, 0xB}, {3, 1, 0xC}, {4, 0, 0xD}}
+	want := []struct{ player, unit uint8 }{{2, 0xA}, {0, 0xB}, {1, 0xC}, {0, 0xD}}
 	if len(ts[0].Commands) != len(want) {
 		t.Fatalf("commands %+v", ts[0].Commands)
 	}
 	for i, w := range want {
 		c := ts[0].Commands[i]
-		if c.Kind != w.kind || c.Player != w.player || c.Body[0] != w.body {
+		if c.Player != w.player || c.Body[1] != w.unit {
 			t.Fatalf("cmd %d = %+v, want %+v", i, c, w)
 		}
 	}
@@ -136,10 +148,10 @@ func TestDeterministicTurnBytes(t *testing.T) {
 		var out []byte
 		for tick := uint32(0); tick < 200; tick++ {
 			if tick%3 == 0 {
-				mustSubmit(t, r, PlayerID(tick%2), tick+3, cmd(5, byte(tick), byte(tick>>8)))
+				mustSubmit(t, r, PlayerID(tick%2), tick+3, stop(byte(tick)))
 			}
 			if tick%7 == 0 {
-				mustSubmit(t, r, 1, tick, cmd(7, 1, 2, 0)) // late on purpose
+				mustSubmit(t, r, 1, tick, stop(1)) // late on purpose
 			}
 			for _, tr := range turns(step(r, clk)) {
 				b, err := tr.Encode()
@@ -161,11 +173,11 @@ func TestDeterministicTurnBytes(t *testing.T) {
 
 func TestBodiesAreCopied(t *testing.T) {
 	r, clk := newStartedRoom(t, 2, Config{})
-	body := []byte{1, 2, 3}
-	mustSubmit(t, r, 0, 0, protocol.Command{Kind: 3, Body: body})
-	body[0] = 99
+	body := []byte{1, 2, 0} // stop: one unit
+	mustSubmit(t, r, 0, 0, protocol.Command{Kind: protocol.KindStop, Body: body})
+	body[1] = 99
 	ts := turns(step(r, clk))
-	if ts[0].Commands[0].Body[0] != 1 {
+	if ts[0].Commands[0].Body[1] != 2 {
 		t.Fatal("relay aliased the caller's frame buffer")
 	}
 }
@@ -281,7 +293,7 @@ func TestRateLimit(t *testing.T) {
 
 func TestPerTurnCapAndFutureLimit(t *testing.T) {
 	r, _ := newStartedRoom(t, 2, Config{MaxCommandsPerTurn: 2, MaxFutureTicks: 10})
-	two := []protocol.Command{cmd(7, 1, 1, 0), cmd(7, 1, 2, 0)}
+	two := []protocol.Command{cmd(7, 1, 1, 0), stop(1)}
 	if _, err := r.Submit(0, protocol.Submit{TargetTick: 4, Commands: two}); err != nil {
 		t.Fatal(err)
 	}

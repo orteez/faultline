@@ -28,7 +28,7 @@ type Config struct {
 	Dir          string // empty keeps entries in memory only
 	APIURL       string // empty disables uploads; files then stay in Dir
 	ServiceToken string
-	Encoder      replay.Encoder // default replay.GoldenJSON
+	Encoder      replay.Encoder // default replay.FLR2
 	Client       *http.Client
 	Logger       *slog.Logger
 	MinBackoff   time.Duration // default 1 s
@@ -75,7 +75,7 @@ type Spool struct {
 // New creates the directory and reloads entries left by an earlier process.
 func New(cfg Config) (*Spool, error) {
 	if cfg.Encoder == nil {
-		cfg.Encoder = replay.GoldenJSON{}
+		cfg.Encoder = replay.FLR2{}
 	}
 	if cfg.Client == nil {
 		cfg.Client = &http.Client{Timeout: 30 * time.Second}

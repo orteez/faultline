@@ -143,6 +143,7 @@ var (
 	ErrTurnFull         = errors.New("relay: too many commands for one turn")
 	ErrLogFull          = errors.New("relay: player command log budget exhausted")
 	ErrCommandTooLarge  = errors.New("relay: command body too large")
+	ErrMalformedCommand = errors.New("relay: malformed command")
 	ErrForbiddenCommand = errors.New("relay: forbidden command kind")
 	ErrSnapshotInvalid  = errors.New("relay: invalid snapshot")
 	ErrSnapshotConflict = errors.New("relay: snapshot hash conflicts with checkpoint")
@@ -636,6 +637,10 @@ func (r *Room) Submit(id PlayerID, sub protocol.Submit) (uint32, error) {
 		}
 		if len(c.Body) > protocol.MaxBodyLen {
 			return 0, ErrCommandTooLarge
+		}
+		// A command the replay codec cannot write would lose the whole replay.
+		if protocol.ValidReplayCommand(c) != nil {
+			return 0, ErrMalformedCommand
 		}
 		size += c.Size()
 	}

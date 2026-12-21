@@ -29,6 +29,9 @@ const (
 // FlagQueue is bit 0 of move/attack flags (shift-click append).
 const FlagQueue uint8 = 1
 
+// FlagAttackMove is bit 1 of move flags: engage enemies on the way.
+const FlagAttackMove uint8 = 2
+
 // NoUnit marks a direct (debug/prototype) terraform edit.
 const NoUnit uint16 = 0xFFFF
 
@@ -112,7 +115,7 @@ func checkUnits(u []uint16) error {
 }
 
 func checkFlags(f uint8) error {
-	if f&^FlagQueue != 0 {
+	if f&^(FlagQueue|FlagAttackMove) != 0 {
 		return fmt.Errorf("%w: reserved flag bits set (%#x)", ErrInvalidBody, f)
 	}
 	return nil

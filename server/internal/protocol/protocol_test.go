@@ -59,7 +59,7 @@ func TestBodyRoundTrip(t *testing.T) {
 func TestBodyValidation(t *testing.T) {
 	bad := []Body{
 		Move{Units: nil},
-		Move{Flags: 2, Units: []uint16{1}},
+		Move{Flags: 4, Units: []uint16{1}},
 		Attack{Units: make([]uint16, 256)},
 		CastPower{Slot: 4},
 		Stop{},

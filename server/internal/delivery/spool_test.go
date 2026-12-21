@@ -24,7 +24,8 @@ func record(id string) replay.Record {
 		Slots: []protocol.MatchSlot{{Leader: "terra", Controller: protocol.ControllerHuman}},
 	}
 	return replay.Record{
-		MatchID: id, Descriptor: d, Started: true, Reason: protocol.EndResult,
+		MatchID: id, Descriptor: d, Started: true, Reason: protocol.EndResult, WinReason: "elimination",
+		Hashes:  []replay.Checkpoint{{Tick: 0, Hash: 1}},
 		Desyncs: []replay.Desync{{Tick: 50, Slots: []int{1}}}, LockedSlots: []uint8{1},
 	}
 }

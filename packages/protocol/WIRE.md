@@ -64,9 +64,6 @@ Server → client on success:
 `""` when the connection cannot resume (spectators). The relay stores only its SHA-256, issues a new one on each
 resume, and keeps the previous one valid until the client's first message on the new connection (ADR-0028).
 
-> Staged rollout: until the relay reads tickets, it sends a stand-in descriptor (only `seed`, the slot count and
-> `versions` are meaningful) and an empty `resumeToken`.
-
 Server → client on failure (socket is then closed with code 4000 + reason index). `setup_mismatch` can also follow
 `welcome`, when a tick-0 hash disagrees; no TURN has been sent at that point.
 
@@ -220,7 +217,7 @@ World positions are `i32` Q16.16 metres.
 
 Field notes:
 
-- `flags` bit 0 = queue (shift-click append). Other bits must be 0.
+- `flags` bit 0 = queue (shift-click append), bit 1 = attack-move (`move` only). Other bits must be 0.
 - `n` is 1..255.
 - `terraform.unit` = the Dozer/Beetle performing the edit, or `0xFFFF` for a direct
   (debug / prototype) edit. `radius` 1 means a 3x3 square (Chebyshev radius). `delta`
