@@ -5,8 +5,10 @@ package storetest
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -209,8 +211,12 @@ func RunMatchStore(t *testing.T, factory MatchFactory) {
 	match := store.Match{
 		ID: "m_1", MapID: "sunlit-canyon", Mode: "1v1", MaxPlayers: 2,
 		Versions: store.Versions{Sim: 1, Protocol: 2, Content: 4_000_000_000}, CreatedAt: 1_800_000_000,
+		Descriptor: json.RawMessage(`{"matchId":"m_1","v":1}`),
 	}
-	result := store.Result{WinnerTeam: 1, Reason: "elimination", Tick: 900, Hash: 4_000_000_001, EndedAt: 1_800_000_045}
+	result := store.Result{WinnerTeam: 1, Reason: "elimination", Tick: 900, Hash: 4_000_000_001, EndedAt: 1_800_000_045,
+		WinReason: "control", Started: true, StartedAt: 1_800_000_000,
+		Desyncs: json.RawMessage(`[{"tick":50,"slots":[1]}]`), LockedSlots: []int{1},
+	}
 
 	t.Run("create and get", func(t *testing.T) {
 		s := factory(t)
@@ -223,7 +229,7 @@ func RunMatchStore(t *testing.T, factory MatchFactory) {
 			t.Fatal(err)
 		}
 		got, err := s.Get(ctx, match.ID)
-		if err != nil || got != match {
+		if err != nil || !reflect.DeepEqual(got, match) {
 			t.Fatalf("Get = %+v, %v", got, err)
 		}
 		if err := s.Create(ctx, match); !errors.Is(err, store.ErrExists) {
@@ -249,7 +255,7 @@ func RunMatchStore(t *testing.T, factory MatchFactory) {
 			t.Fatalf("second result err = %v", err)
 		}
 		got, err := s.Get(ctx, match.ID)
-		if err != nil || got.Result == nil || *got.Result != result {
+		if err != nil || got.Result == nil || !reflect.DeepEqual(*got.Result, result) {
 			t.Fatalf("Get = %+v, %v", got, err)
 		}
 	})

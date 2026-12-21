@@ -7,8 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,8 +21,10 @@ func newTestServer(t *testing.T, mutate func(*Config)) *Server {
 	t.Helper()
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	cfg := Config{
-		Secret: []byte("test-api-secret"),
-		Now:    func() time.Time { return now },
+		Secret:       []byte("test-api-secret"),
+		TicketKey:    testTicketKey,
+		ServiceToken: testServiceToken,
+		Now:          func() time.Time { return now },
 		// The fixed clock never refills; rate limits have their own tests.
 		PostLimit:  RateLimit{PerSecond: 1, Burst: 1e9},
 		GuestLimit: RateLimit{PerSecond: 1, Burst: 1e9},
@@ -185,126 +186,19 @@ func TestCreateGuestSanitizationAndDefault(t *testing.T) {
 	}
 }
 
-func TestPrivateLobbyLifecycle(t *testing.T) {
-	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	srv := newTestServer(t, func(cfg *Config) {
-		cfg.RelayURL = "wss://relay.example/ws"
-		cfg.Now = func() time.Time { return now }
-	})
-	signer := auth.NewSigner([]byte("test-api-secret"), auth.WithClock(func() time.Time { return now }))
-
-	guestRec := doJSON(t, srv, http.MethodPost, "/v1/guests", map[string]string{"displayName": "Host"}, nil)
-	host := decodeMap(t, guestRec)
-	hostToken := host["token"].(string)
-
-	// Invalid bearer token is rejected.
-	badAuth := doJSON(t, srv, http.MethodPost, "/v1/matches", map[string]any{}, map[string]string{
-		"Authorization": "Bearer invalid.token",
-	})
-	if badAuth.Code != http.StatusUnauthorized {
-		t.Fatalf("invalid bearer status = %d, want 401", badAuth.Code)
-	}
-
-	versions := map[string]any{"sim": 3, "protocol": 2, "content": 999}
-	createRec := doJSON(t, srv, http.MethodPost, "/v1/matches", map[string]any{
-		"versions": versions,
-	}, map[string]string{
-		"Authorization": "Bearer " + hostToken,
-	})
-	if createRec.Code != http.StatusCreated {
-		t.Fatalf("create match status = %d, body = %s", createRec.Code, createRec.Body.String())
-	}
-	created := decodeMap(t, createRec)
-	joinCode := created["joinCode"].(string)
-	matchID := created["matchId"].(string)
-	if len(joinCode) != 6 {
-		t.Fatalf("joinCode length = %d (%q), want 6", len(joinCode), joinCode)
-	}
-	for _, c := range joinCode {
-		if !strings.ContainsRune(joinCodeAlphabet, c) {
-			t.Fatalf("unexpected joinCode char %q in %q", c, joinCode)
-		}
-	}
-	if created["mapId"] != "sunlit-canyon" || created["mode"] != "1v1" || created["relayUrl"] != "wss://relay.example/ws" {
-		t.Fatalf("unexpected match defaults: %+v", created)
-	}
-	ticketClaims, err := signer.VerifyMatchTicket(created["ticket"].(string), matchID)
-	if err != nil {
-		t.Fatalf("host ticket verify: %v", err)
-	}
-	if ticketClaims.AccountID != host["accountId"] || ticketClaims.Slot != auth.OpenSlot {
-		t.Fatalf("unexpected ticket claims: %+v", ticketClaims)
-	}
-
-	// GET lobby metadata (case-insensitive, NO tokens).
-	getRec := doJSON(t, srv, http.MethodGet, "/v1/matches/"+strings.ToLower(joinCode), nil, nil)
-	if getRec.Code != http.StatusOK {
-		t.Fatalf("get match status = %d, body = %s", getRec.Code, getRec.Body.String())
-	}
-	meta := decodeMap(t, getRec)
-	if _, hasTicket := meta["ticket"]; hasTicket {
-		t.Fatalf("GET /v1/matches/{code} leaked ticket: %+v", meta)
-	}
-	if _, hasToken := meta["token"]; hasToken {
-		t.Fatalf("GET /v1/matches/{code} leaked token: %+v", meta)
-	}
-	if meta["playerCount"].(float64) != 1 || meta["maxPlayers"].(float64) != 2 {
-		t.Fatalf("unexpected player counts: %+v", meta)
-	}
-
-	// Unknown code -> 404.
-	if rec := doJSON(t, srv, http.MethodGet, "/v1/matches/ZZZZZZ", nil, nil); rec.Code != http.StatusNotFound {
-		t.Fatalf("unknown code GET status = %d, want 404", rec.Code)
-	}
-	if rec := doJSON(t, srv, http.MethodPost, "/v1/matches/ZZZZZZ/join", map[string]any{"versions": versions}, nil); rec.Code != http.StatusNotFound {
-		t.Fatalf("unknown code JOIN status = %d, want 404", rec.Code)
-	}
-
-	// Version mismatch -> 409.
-	mismatchRec := doJSON(t, srv, http.MethodPost, "/v1/matches/"+joinCode+"/join", map[string]any{
-		"versions": map[string]any{"sim": 3, "protocol": 2, "content": 1000},
-	}, nil)
-	if mismatchRec.Code != http.StatusConflict {
-		t.Fatalf("version mismatch status = %d, want 409", mismatchRec.Code)
-	}
-
-	// Matching versions -> 200 (ephemeral guest).
-	joinRec := doJSON(t, srv, http.MethodPost, "/v1/matches/"+strings.ToLower(joinCode)+"/join", map[string]any{
-		"versions": versions,
-	}, nil)
-	if joinRec.Code != http.StatusOK {
-		t.Fatalf("join status = %d, body = %s", joinRec.Code, joinRec.Body.String())
-	}
-	joined := decodeMap(t, joinRec)
-	if joined["matchId"] != matchID {
-		t.Fatalf("joined matchId = %v, want %q", joined["matchId"], matchID)
-	}
-	if _, err := signer.VerifyMatchTicket(joined["ticket"].(string), matchID); err != nil {
-		t.Fatalf("joiner ticket verify: %v", err)
-	}
-
-	// Third player -> 409 lobby full.
-	fullRec := doJSON(t, srv, http.MethodPost, "/v1/matches/"+joinCode+"/join", map[string]any{
-		"versions": versions,
-	}, nil)
-	if fullRec.Code != http.StatusConflict {
-		t.Fatalf("full lobby status = %d, want 409", fullRec.Code)
-	}
-}
-
 func TestQueuePartitioningPairingAndCancel(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	srv := newTestServer(t, func(cfg *Config) {
 		cfg.Now = func() time.Time { return now }
 	})
-	signer := auth.NewSigner([]byte("test-api-secret"), auth.WithClock(func() time.Time { return now }))
+	verifier := testVerifier(t, now)
 
 	g1 := decodeMap(t, doJSON(t, srv, http.MethodPost, "/v1/guests", map[string]string{"displayName": "Alice"}, nil))
 	g2 := decodeMap(t, doJSON(t, srv, http.MethodPost, "/v1/guests", map[string]string{"displayName": "Bob"}, nil))
 	g3 := decodeMap(t, doJSON(t, srv, http.MethodPost, "/v1/guests", map[string]string{"displayName": "Carol"}, nil))
 
-	vA := map[string]any{"sim": 1, "protocol": 2, "content": 10}
-	vB := map[string]any{"sim": 1, "protocol": 2, "content": 11}
+	vA := map[string]any{"sim": 1, "protocol": 3, "content": 10}
+	vB := map[string]any{"sim": 1, "protocol": 3, "content": 11}
 
 	// Alice queues on vA -> 202 queued.
 	q1Rec := doJSON(t, srv, http.MethodPost, "/v1/queue", map[string]any{
@@ -377,9 +271,7 @@ func TestQueuePartitioningPairingAndCancel(t *testing.T) {
 		t.Fatalf("unexpected Carol match: %+v", carolMatch)
 	}
 	matchID := carolMatch["matchId"].(string)
-	if _, err := signer.VerifyMatchTicket(carolMatch["ticket"].(string), matchID); err != nil {
-		t.Fatalf("Carol ticket verify: %v", err)
-	}
+	carol := verifyTicket(t, verifier, carolMatch, auth.KindPlay)
 
 	// Alice polls and sees the matching pair.
 	alicePoll := doJSON(t, srv, http.MethodGet, "/v1/queue/"+q1ID, nil, nil)
@@ -390,8 +282,9 @@ func TestQueuePartitioningPairingAndCancel(t *testing.T) {
 	if aliceMatch["status"] != "matched" || aliceMatch["matchId"] != matchID || aliceMatch["opponentName"] != "Carol" {
 		t.Fatalf("unexpected Alice match: %+v", aliceMatch)
 	}
-	if _, err := signer.VerifyMatchTicket(aliceMatch["ticket"].(string), matchID); err != nil {
-		t.Fatalf("Alice ticket verify: %v", err)
+	alice := verifyTicket(t, verifier, aliceMatch, auth.KindPlay)
+	if alice.MatchID != matchID || alice.Slot != 0 || carol.Slot != 1 || !reflect.DeepEqual(alice.Descriptor, carol.Descriptor) {
+		t.Fatalf("tickets = %+v / %+v", alice, carol)
 	}
 
 	// Bob is still queued (depth = 1).
@@ -402,205 +295,6 @@ func TestQueuePartitioningPairingAndCancel(t *testing.T) {
 	metrics = parseMetrics(t, doJSON(t, srv, http.MethodGet, "/metrics", nil, nil).Body.String())
 	if metrics["faultline_api_queue_depth"] != 1 {
 		t.Fatalf("queue depth after match = %v, want 1", metrics["faultline_api_queue_depth"])
-	}
-}
-
-func TestMultiModeLobbyDefaultsAndQueuePairing(t *testing.T) {
-	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	srv := newTestServer(t, func(cfg *Config) {
-		cfg.Now = func() time.Time { return now }
-	})
-	signer := auth.NewSigner([]byte("test-api-secret"), auth.WithClock(func() time.Time { return now }))
-	versions := map[string]any{"sim": 1, "protocol": 2, "content": 42}
-
-	// Lobby maxPlayers defaults from mode when omitted.
-	for _, tc := range []struct {
-		mode string
-		want int
-	}{
-		{"1v1", 2},
-		{"2v2", 4},
-		{"3v3", 6},
-		{"custom", 2},
-	} {
-		rec := doJSON(t, srv, http.MethodPost, "/v1/matches", map[string]any{
-			"mode":     tc.mode,
-			"versions": versions,
-		}, nil)
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("create %s status = %d, body = %s", tc.mode, rec.Code, rec.Body.String())
-		}
-		created := decodeMap(t, rec)
-		joinCode := created["joinCode"].(string)
-		meta := decodeMap(t, doJSON(t, srv, http.MethodGet, "/v1/matches/"+joinCode, nil, nil))
-		if int(meta["maxPlayers"].(float64)) != tc.want {
-			t.Fatalf("mode %s maxPlayers = %v, want %d", tc.mode, meta["maxPlayers"], tc.want)
-		}
-		claims, err := signer.VerifyMatchTicket(created["ticket"].(string), created["matchId"].(string))
-		if err != nil {
-			t.Fatalf("verify ticket for %s: %v", tc.mode, err)
-		}
-		if claims.MaxPlayers != tc.want {
-			t.Fatalf("ticket MaxPlayers for %s = %d, want %d", tc.mode, claims.MaxPlayers, tc.want)
-		}
-	}
-
-	// 2v2 queue holds 3 waiters and pairs all 4 atomically on the 4th join.
-	var queueIDs []string
-	var guestTokens []string
-	for i := range 3 {
-		g := decodeMap(t, doJSON(t, srv, http.MethodPost, "/v1/guests", map[string]string{
-			"displayName": fmt.Sprintf("P%d", i),
-		}, nil))
-		tok := g["token"].(string)
-		guestTokens = append(guestTokens, tok)
-		rec := doJSON(t, srv, http.MethodPost, "/v1/queue", map[string]any{
-			"mode":     "2v2",
-			"versions": versions,
-		}, map[string]string{"Authorization": "Bearer " + tok})
-		if rec.Code != http.StatusAccepted {
-			t.Fatalf("2v2 waiter %d status = %d, want 202 (%s)", i, rec.Code, rec.Body.String())
-		}
-		queueIDs = append(queueIDs, decodeMap(t, rec)["queueId"].(string))
-	}
-	metrics := parseMetrics(t, doJSON(t, srv, http.MethodGet, "/metrics", nil, nil).Body.String())
-	if metrics["faultline_api_queue_depth"] != 3 {
-		t.Fatalf("2v2 queue depth = %v, want 3", metrics["faultline_api_queue_depth"])
-	}
-
-	// 4th player triggers match creation for all 4.
-	g4 := decodeMap(t, doJSON(t, srv, http.MethodPost, "/v1/guests", map[string]string{"displayName": "P3"}, nil))
-	rec4 := doJSON(t, srv, http.MethodPost, "/v1/queue", map[string]any{
-		"mode":     "2v2",
-		"versions": versions,
-	}, map[string]string{"Authorization": "Bearer " + g4["token"].(string)})
-	if rec4.Code != http.StatusOK {
-		t.Fatalf("2v2 4th join status = %d, want 200 (%s)", rec4.Code, rec4.Body.String())
-	}
-	m4 := decodeMap(t, rec4)
-	matchID := m4["matchId"].(string)
-	if m4["status"] != "matched" || int(m4["maxPlayers"].(float64)) != 4 || m4["mode"] != "2v2" {
-		t.Fatalf("unexpected 4th player match response: %+v", m4)
-	}
-	c4, err := signer.VerifyMatchTicket(m4["ticket"].(string), matchID)
-	if err != nil || c4.MaxPlayers != 4 {
-		t.Fatalf("4th player ticket: claims=%+v err=%v", c4, err)
-	}
-
-	for i, qid := range queueIDs {
-		poll := doJSON(t, srv, http.MethodGet, "/v1/queue/"+qid, nil, nil)
-		if poll.Code != http.StatusOK {
-			t.Fatalf("poll waiter %d status = %d", i, poll.Code)
-		}
-		pm := decodeMap(t, poll)
-		if pm["status"] != "matched" || pm["matchId"] != matchID || int(pm["maxPlayers"].(float64)) != 4 {
-			t.Fatalf("waiter %d match = %+v, want matchId=%s maxPlayers=4", i, pm, matchID)
-		}
-		claims, err := signer.VerifyMatchTicket(pm["ticket"].(string), matchID)
-		if err != nil || claims.MaxPlayers != 4 {
-			t.Fatalf("waiter %d ticket: claims=%+v err=%v", i, claims, err)
-		}
-		_ = guestTokens[i]
-	}
-
-	metrics = parseMetrics(t, doJSON(t, srv, http.MethodGet, "/metrics", nil, nil).Body.String())
-	if metrics["faultline_api_queue_depth"] != 0 {
-		t.Fatalf("2v2 queue depth after match = %v, want 0", metrics["faultline_api_queue_depth"])
-	}
-}
-
-func TestReplaysMemoryDiskLimitsAndValidation(t *testing.T) {
-	// Memory-backed server with small limit.
-	memSrv := newTestServer(t, func(cfg *Config) {
-		cfg.MaxReplayBytes = 16
-	})
-
-	payload := []byte("0123456789abcdef")
-	postReq := httptest.NewRequest(http.MethodPost, "/v1/replays", bytes.NewReader(payload))
-	postReq.Header.Set("Content-Type", "application/vnd.faultline.replay")
-	postRec := httptest.NewRecorder()
-	memSrv.ServeHTTP(postRec, postReq)
-	if postRec.Code != http.StatusCreated {
-		t.Fatalf("POST replay status = %d, body = %s", postRec.Code, postRec.Body.String())
-	}
-	created := decodeMap(t, postRec)
-	id := created["id"].(string)
-	if len(id) != 8 || created["url"] != "/v1/replays/"+id || created["bytes"].(float64) != 16 {
-		t.Fatalf("unexpected POST replay response: %+v", created)
-	}
-
-	getRec := doJSON(t, memSrv, http.MethodGet, "/v1/replays/"+id, nil, nil)
-	if getRec.Code != http.StatusOK {
-		t.Fatalf("GET replay status = %d", getRec.Code)
-	}
-	if !bytes.Equal(getRec.Body.Bytes(), payload) {
-		t.Fatalf("GET replay body mismatch")
-	}
-	if got := getRec.Header().Get("Content-Type"); got != "application/vnd.faultline.replay" {
-		t.Fatalf("Content-Type = %q", got)
-	}
-	if got := getRec.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
-		t.Fatalf("Cache-Control = %q", got)
-	}
-
-	// Oversized replay rejected (17 > 16).
-	bigReq := httptest.NewRequest(http.MethodPost, "/v1/replays", bytes.NewReader(make([]byte, 17)))
-	bigRec := httptest.NewRecorder()
-	memSrv.ServeHTTP(bigRec, bigReq)
-	if bigRec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversized POST replay status = %d, want 413", bigRec.Code)
-	}
-
-	// Path traversal / invalid IDs rejected.
-	for _, badID := range []string{"%2e%2e", "a.b", strings.Repeat("x", 65), "bad!id"} {
-		req := httptest.NewRequest(http.MethodPut, "/v1/replays/"+badID, strings.NewReader("ok"))
-		rec := httptest.NewRecorder()
-		memSrv.ServeHTTP(rec, req)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("PUT invalid id %q status = %d, want 400", badID, rec.Code)
-		}
-	}
-
-	// Missing replay -> 404.
-	if rec := doJSON(t, memSrv, http.MethodGet, "/v1/replays/missing_id", nil, nil); rec.Code != http.StatusNotFound {
-		t.Fatalf("missing GET replay status = %d, want 404", rec.Code)
-	}
-
-	// Disk-backed server persists across restart.
-	dir := t.TempDir()
-	diskSrv1 := newTestServer(t, func(cfg *Config) {
-		cfg.DataDir = dir
-	})
-	putReq := httptest.NewRequest(http.MethodPut, "/v1/replays/match_01-AZ", strings.NewReader(`{"seed":42}`))
-	putReq.Header.Set("Content-Type", "application/json")
-	putRec := httptest.NewRecorder()
-	diskSrv1.ServeHTTP(putRec, putReq)
-	if putRec.Code != http.StatusOK {
-		t.Fatalf("PUT replay status = %d, body = %s", putRec.Code, putRec.Body.String())
-	}
-	if _, err := os.Stat(filepath.Join(dir, "match_01-AZ.bin")); err != nil {
-		t.Fatalf("expected persisted .bin file: %v", err)
-	}
-
-	// Release the data dir before the next instance takes it.
-	if err := diskSrv1.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
-
-	// New server instance reading from the same DataDir serves the replay and counts it.
-	diskSrv2 := newTestServer(t, func(cfg *Config) {
-		cfg.DataDir = dir
-	})
-	getDisk := doJSON(t, diskSrv2, http.MethodGet, "/v1/replays/match_01-AZ", nil, nil)
-	if getDisk.Code != http.StatusOK {
-		t.Fatalf("GET persisted replay status = %d", getDisk.Code)
-	}
-	if getDisk.Body.String() != `{"seed":42}` || getDisk.Header().Get("Content-Type") != "application/json" {
-		t.Fatalf("unexpected persisted replay: %q ct=%q", getDisk.Body.String(), getDisk.Header().Get("Content-Type"))
-	}
-	metrics := parseMetrics(t, doJSON(t, diskSrv2, http.MethodGet, "/metrics", nil, nil).Body.String())
-	if metrics["faultline_api_replays_stored"] != 1 {
-		t.Fatalf("replays_stored after restart = %v, want 1", metrics["faultline_api_replays_stored"])
 	}
 }
 
@@ -664,9 +358,10 @@ func TestDesyncValidationRingBufferAndMetrics(t *testing.T) {
 
 	// Trigger other metrics and check all Prometheus series exist.
 	doJSON(t, srv, http.MethodPost, "/v1/guests", nil, nil)
-	doJSON(t, srv, http.MethodPost, "/v1/matches", map[string]any{}, nil)
-	doJSON(t, srv, http.MethodPost, "/v1/queue", map[string]any{"versions": map[string]any{"sim": 1}}, nil)
-	doJSON(t, srv, http.MethodPost, "/v1/replays", map[string]any{"r": 1}, nil)
+	player := guestAuth(t, "g_metrics", "M", time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC))
+	doJSON(t, srv, http.MethodPost, "/v1/matches", map[string]any{"versions": testVersions}, player)
+	doJSON(t, srv, http.MethodPost, "/v1/queue", map[string]any{"versions": testVersions}, nil)
+	doJSON(t, srv, http.MethodPost, "/v1/replays", map[string]any{"r": 1}, player)
 
 	metricsRec := doJSON(t, srv, http.MethodGet, "/metrics", nil, nil)
 	if metricsRec.Code != http.StatusOK {

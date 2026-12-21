@@ -7,7 +7,9 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 )
 
 var (
@@ -87,6 +89,18 @@ type Result struct {
 	Tick       int64  `json:"tick"`
 	Hash       uint32 `json:"hash"`
 	EndedAt    int64  `json:"endedAt"`
+	// WinReason is the win condition when Reason is "result".
+	WinReason   string          `json:"winReason,omitempty"`
+	Started     bool            `json:"started"`
+	StartedAt   int64           `json:"startedAt,omitempty"`
+	Desyncs     json.RawMessage `json:"desyncs,omitempty"`
+	LockedSlots []int           `json:"lockedSlots,omitempty"`
+}
+
+func (r Result) clone() Result {
+	r.Desyncs = slices.Clone(r.Desyncs)
+	r.LockedSlots = slices.Clone(r.LockedSlots)
+	return r
 }
 
 // Match is the durable record of a launched match.
@@ -97,7 +111,9 @@ type Match struct {
 	MaxPlayers int      `json:"maxPlayers"`
 	Versions   Versions `json:"versions"`
 	CreatedAt  int64    `json:"createdAt"`
-	Result     *Result  `json:"result,omitempty"`
+	// Descriptor is the canonical MatchDescriptor frozen at launch (ADR-0026).
+	Descriptor json.RawMessage `json:"descriptor,omitempty"`
+	Result     *Result         `json:"result,omitempty"`
 }
 
 // MatchStore is the append-only record of matches and their results.

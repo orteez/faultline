@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 )
@@ -137,6 +138,7 @@ func (s *MemoryMatchStore) Create(_ context.Context, m Match) error {
 		return ErrExists
 	}
 	m.Result = nil
+	m.Descriptor = slices.Clone(m.Descriptor)
 	s.matches[m.ID] = m
 	s.order = append(s.order, m.ID)
 	if len(s.order) > s.retention {
@@ -154,8 +156,9 @@ func (s *MemoryMatchStore) Get(_ context.Context, id string) (Match, error) {
 	if !ok {
 		return Match{}, ErrNotFound
 	}
+	m.Descriptor = slices.Clone(m.Descriptor)
 	if m.Result != nil {
-		r := *m.Result
+		r := m.Result.clone()
 		m.Result = &r
 	}
 	return m, nil
@@ -172,6 +175,7 @@ func (s *MemoryMatchStore) RecordResult(_ context.Context, id string, r Result) 
 	if m.Result != nil {
 		return ErrExists
 	}
+	r = r.clone()
 	m.Result = &r
 	s.matches[id] = m
 	return nil
