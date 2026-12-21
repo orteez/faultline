@@ -7,7 +7,7 @@ import {
   MsgType,
   PROTOCOL_VERSION,
   type QuickPingControlMessage,
-  type ResumeSnapshotControlMessage,
+  type ResumeStateControlMessage,
   type TurnPacket,
   type WelcomeMessage,
 } from "@faultline/protocol";
@@ -117,8 +117,20 @@ function createFakeTimers() {
 const WELCOME_MSG: WelcomeMessage = {
   type: "welcome",
   playerId: 1,
-  playerCount: 2,
-  seed: 42,
+  descriptor: {
+    v: 1,
+    matchId: "m1",
+    versions: { sim: 5, protocol: PROTOCOL_VERSION, content: 1 },
+    seed: 42,
+    mode: "1v1",
+    map: { id: "procedural", hash: 0 },
+    slots: [
+      { slot: 0, team: 0, leader: "terra", controller: "human" },
+      { slot: 1, team: 1, leader: "mara", controller: "human" },
+    ],
+    rules: { disasters: "off", startingSupply: 600, allowUnitlessTerraform: true },
+  },
+  resumeToken: "",
   tickHz: 20,
   inputDelayTicks: 4,
   hashIntervalTicks: 50,
@@ -398,11 +410,11 @@ describe("RelayClient", () => {
     expect(client.checkStall(clock + 100)).toBe(false);
   });
 
-  it("reconnects with backoff, resumes, buffers turns until resumeSnapshot, flushes and sends caughtUp", () => {
+  it("reconnects with backoff, resumes, buffers turns until resumeState, flushes and sends caughtUp", () => {
     const sockets: FakeSocket[] = [];
     const timers = createFakeTimers();
     const directTurns: TurnPacket[] = [];
-    const resumed: { bytes: Uint8Array; turns: TurnPacket[]; meta: ResumeSnapshotControlMessage }[] = [];
+    const resumed: { bytes: Uint8Array; turns: TurnPacket[]; meta: ResumeStateControlMessage }[] = [];
 
     const client = new RelayClient({
       relayUrl: "ws://localhost:8080/ws",
@@ -436,7 +448,7 @@ describe("RelayClient", () => {
     expect(delay1).toBe(RECONNECT_BACKOFF_MS[0]);
     expect(sockets).toHaveLength(2);
 
-    // Drop again before resumeSnapshot -> backoff advances to RECONNECT_BACKOFF_MS[1]
+    // Drop again before resumeState -> backoff advances to RECONNECT_BACKOFF_MS[1]
     sockets[1].emitOpen();
     const resumeHello1 = JSON.parse(sockets[1].sent[0] as string) as HelloMessage;
     expect(resumeHello1.resume).toBe(true);
@@ -450,7 +462,7 @@ describe("RelayClient", () => {
     sockets[2].emitOpen();
     sockets[2].emitJson(WELCOME_MSG);
 
-    // Turns arriving before resumeSnapshot must be buffered (out-of-order ticks sorted on flush)
+    // Turns arriving before resumeState must be buffered (out-of-order ticks sorted on flush)
     sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 12, commands: [] }));
     sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 11, commands: [MOVE_CMD] }));
     expect(directTurns).toHaveLength(1);
@@ -458,10 +470,10 @@ describe("RelayClient", () => {
 
     const snapBytes = new Uint8Array([0x46, 0x4c, 0x53, 0x31, 1, 2, 3, 4]);
     sockets[2].emitJson({
-      type: "resumeSnapshot",
+      type: "resumeState",
       tick: 10,
       hash: 0x11223344,
-      dataBase64: bytesToBase64(snapBytes),
+      data: bytesToBase64(snapBytes),
       currentTurn: 12,
     });
 

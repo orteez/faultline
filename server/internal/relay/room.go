@@ -42,7 +42,7 @@ type Config struct {
 }
 
 // maxSnapshotBytes is the maximum accepted snapshot payload size (2 MiB).
-const maxSnapshotBytes = 2 << 20
+const maxSnapshotBytes = protocol.MaxSnapshotBytes
 
 // Snapshot is a cached simulation snapshot used to resume reconnecting players.
 type Snapshot struct {
@@ -264,8 +264,7 @@ func (r *Room) Join(h protocol.Hello) (protocol.Welcome, []Event, error) {
 	w := protocol.Welcome{
 		Type:              "welcome",
 		PlayerID:          uint8(p.id),
-		PlayerCount:       r.cfg.Players,
-		Seed:              r.cfg.Seed,
+		Descriptor:        r.placeholderDescriptorLocked(),
 		TickHz:            int(time.Second / r.cfg.TickInterval),
 		InputDelayTicks:   r.delay,
 		HashIntervalTicks: int(r.cfg.HashInterval),
@@ -413,14 +412,52 @@ func (r *Room) SpectatorCatchUp(delayTicks uint32) (protocol.Welcome, *Snapshot,
 	w := protocol.Welcome{
 		Type:              "welcome",
 		PlayerID:          SpectatorPlayerID,
-		PlayerCount:       r.cfg.Players,
-		Seed:              r.cfg.Seed,
+		Descriptor:        r.placeholderDescriptorLocked(),
 		TickHz:            int(time.Second / r.cfg.TickInterval),
 		InputDelayTicks:   r.delay,
 		HashIntervalTicks: int(r.cfg.HashInterval),
 		StartTick:         fromTick,
 	}
 	return w, snapCopy, buffered, cutoff, nil
+}
+
+// placeholderDescriptorLocked describes what the relay knows today: seed, player
+// count and versions. Leaders, map and rules are stand-ins that clients ignore
+// until ticket descriptors replace this (ADR-0026).
+func (r *Room) placeholderDescriptorLocked() protocol.MatchDescriptor {
+	n := min(max(r.cfg.Players, 1), protocol.MaxSlots)
+	mode := map[int]string{2: protocol.Mode1v1, 4: protocol.Mode2v2, 6: protocol.Mode3v3}[n]
+	if mode == "" {
+		mode = protocol.ModeCoop
+	}
+	id := []byte(r.id[:min(len(r.id), 64)])
+	for i := range id {
+		if !protocol.DescriptorIDPattern.Match(id[i : i+1]) {
+			id[i] = '-'
+		}
+	}
+	if len(id) == 0 {
+		id = []byte("dev")
+	}
+	d := protocol.MatchDescriptor{
+		V:       1,
+		MatchID: string(id),
+		Seed:    r.cfg.Seed,
+		Mode:    mode,
+		Map:     protocol.MatchMap{ID: "procedural"},
+		Rules:   protocol.MatchRules{Disasters: "off", StartingSupply: 600, AllowUnitlessTerraform: true},
+	}
+	if v := r.versions; v != nil {
+		d.Versions = protocol.MatchVersions{Sim: uint32(v.Sim), Protocol: uint32(v.Protocol), Content: v.Content}
+	}
+	for i := range n {
+		team, leader := uint8(0), "terra"
+		if i >= (n+1)/2 {
+			team, leader = 1, "mara"
+		}
+		d.Slots = append(d.Slots, protocol.MatchSlot{Slot: uint8(i), Team: team, Leader: leader, Controller: protocol.ControllerHuman})
+	}
+	return d
 }
 
 func cloneTurn(t protocol.Turn) protocol.Turn {
@@ -559,8 +596,7 @@ func (r *Room) Rejoin(h protocol.Hello) (protocol.Welcome, *Snapshot, []protocol
 	w := protocol.Welcome{
 		Type:              "welcome",
 		PlayerID:          uint8(p.id),
-		PlayerCount:       r.cfg.Players,
-		Seed:              r.cfg.Seed,
+		Descriptor:        r.placeholderDescriptorLocked(),
 		TickHz:            int(time.Second / r.cfg.TickInterval),
 		InputDelayTicks:   r.delay,
 		HashIntervalTicks: int(r.cfg.HashInterval),

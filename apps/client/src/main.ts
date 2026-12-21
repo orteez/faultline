@@ -8,7 +8,7 @@ import type {
   DesyncControlMessage,
   InputDelayControlMessage,
   QuickPingControlMessage,
-  ResumeSnapshotControlMessage,
+  ResumeStateControlMessage,
   SnapshotRequestControlMessage,
   TurnPacket,
   WelcomeMessage,
@@ -104,7 +104,7 @@ export interface EarlyRelayEvents {
   desync: DesyncControlMessage | null;
   quickPings: QuickPingControlMessage[];
   snapshotRequests: SnapshotRequestControlMessage[];
-  resume: { snapshotBytes: Uint8Array; bufferedTurns: TurnPacket[]; meta: ResumeSnapshotControlMessage } | null;
+  resume: { snapshotBytes: Uint8Array; bufferedTurns: TurnPacket[]; meta: ResumeStateControlMessage } | null;
 }
 
 interface ResolvedBoot {
@@ -274,8 +274,8 @@ async function resolveBoot(): Promise<ResolvedBoot> {
     });
     relay.connect();
     welcome = await welcomePromise;
-    matchSeed = welcome.seed >>> 0;
-    onlinePlayerCount = welcome.playerCount;
+    matchSeed = welcome.descriptor.seed >>> 0;
+    onlinePlayerCount = welcome.descriptor.slots.length;
     isSpectator = isSpectatorParam || welcome.playerId === SPECTATOR_PLAYER_ID;
     localPlayer = isSpectator ? DEFAULT_LOCAL_PLAYER : welcome.playerId;
     if (onlinePlayerCount === 4 && matchMode === "1v1") {

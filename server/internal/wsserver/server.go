@@ -501,6 +501,15 @@ func (s *Server) handle(ctx context.Context, cancel context.CancelFunc, ws *webs
 	s.handleDisconnect(matchID, m, c)
 }
 
+// marshalResumeState frames resumeState, sent even without a snapshot (ADR-0029).
+func marshalResumeState(snap *relay.Snapshot, currentTurn uint32) ([]byte, error) {
+	msg := protocol.ResumeState{Type: "resumeState", CurrentTurn: currentTurn}
+	if snap != nil {
+		msg.Tick, msg.Hash, msg.Data = snap.Tick, snap.Hash, snap.Data
+	}
+	return json.Marshal(msg)
+}
+
 func (m *match) attachResume(cancel context.CancelFunc, ws *websocket.Conn, hello protocol.Hello) (*conn, error) {
 	m.dispatchMu.Lock()
 	defer m.dispatchMu.Unlock()
@@ -517,19 +526,11 @@ func (m *match) attachResume(cancel context.CancelFunc, ws *websocket.Conn, hell
 		return nil, err
 	}
 	frames = append(frames, outFrame{websocket.MessageText, wb})
-	if snap != nil {
-		sb, err := json.Marshal(protocol.ResumeSnapshot{
-			Type:        "resumeSnapshot",
-			Tick:        snap.Tick,
-			Hash:        snap.Hash,
-			DataBase64:  base64.StdEncoding.EncodeToString(snap.Data),
-			CurrentTurn: currentTurn,
-		})
-		if err != nil {
-			return nil, err
-		}
-		frames = append(frames, outFrame{websocket.MessageText, sb})
+	sb, err := marshalResumeState(snap, currentTurn)
+	if err != nil {
+		return nil, err
 	}
+	frames = append(frames, outFrame{websocket.MessageText, sb})
 	for _, tr := range turns {
 		tb, err := tr.Encode()
 		if err != nil {
@@ -600,19 +601,11 @@ func (m *match) attachSpectator(cancel context.CancelFunc, ws *websocket.Conn, h
 		return nil, err
 	}
 	frames = append(frames, outFrame{websocket.MessageText, wb})
-	if snap != nil {
-		sb, err := json.Marshal(protocol.ResumeSnapshot{
-			Type:        "resumeSnapshot",
-			Tick:        snap.Tick,
-			Hash:        snap.Hash,
-			DataBase64:  base64.StdEncoding.EncodeToString(snap.Data),
-			CurrentTurn: cutoff,
-		})
-		if err != nil {
-			return nil, err
-		}
-		frames = append(frames, outFrame{websocket.MessageText, sb})
+	sb, err := marshalResumeState(snap, cutoff)
+	if err != nil {
+		return nil, err
 	}
+	frames = append(frames, outFrame{websocket.MessageText, sb})
 	for _, tr := range turns {
 		tb, err := tr.Encode()
 		if err != nil {
