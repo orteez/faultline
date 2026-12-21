@@ -36,6 +36,13 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - name: Performance budgets, serial (ADR-0015)
+        run: |
+          pnpm test:perf
+          pnpm fl bench sim --scene units300
+          pnpm fl bench sim --scene default
+      - name: ADR lint (ADR-0001)
+        run: pnpm adr:lint
       - run: pnpm build
       - name: Version bumps match changes (ADR-0013)
         if: github.event_name == 'pull_request'

@@ -95,6 +95,7 @@ describe("remesh cost", () => {
       runs.push(performance.now() - t0);
     }
     runs.sort((a, b) => a - b);
-    expect(runs[runs.length >> 1]).toBeLessThan(2);
+    // Wall-clock budget: asserted by `pnpm test:perf` (serial), not under the parallel unit run.
+    if (process.env.FAULTLINE_PERF === "1") expect(runs[runs.length >> 1]).toBeLessThan(2);
   });
 });

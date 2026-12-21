@@ -11,6 +11,8 @@
   "scripts": {
     "typecheck": "tsc -b",
     "test": "vitest run",
+    "test:perf": "FAULTLINE_PERF=1 vitest run --no-file-parallelism locomotion terrain-mesh",
+    "adr:lint": "node scripts/check-adrs.ts",
     "lint": "biome check .",
     "format": "biome format --write .",
     "build": "pnpm -r build",
