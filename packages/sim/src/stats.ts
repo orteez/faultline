@@ -32,6 +32,8 @@ export class MatchStats {
   readonly tierTick: Int32Array;
   readonly firstPowerTick: Int32Array;
   readonly controlCaptures: Uint32Array;
+  /** Attack commands rejected because the target was hidden by fog (ADR-0017 / ADR-0033). */
+  readonly hiddenTargetRejects: Uint32Array;
   /** First tick any damage was dealt between players (-1 never). */
   firstFightTick = -1;
 
@@ -56,5 +58,6 @@ export class MatchStats {
     this.tierTick = new Int32Array(players * 3).fill(-1);
     this.firstPowerTick = new Int32Array(players).fill(-1);
     this.controlCaptures = new Uint32Array(players);
+    this.hiddenTargetRejects = new Uint32Array(players);
   }
 }

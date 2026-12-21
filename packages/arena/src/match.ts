@@ -39,6 +39,8 @@ export interface MatchSpec {
   /** "procedural" (default) or a path to a .fmap / .json map (load with loadMap first). */
   map?: string;
   players: PlayerSpec[];
+  /** Team fog of war (ADR-0033). Default off. */
+  fog?: boolean;
   /** Hard cap; the match is a draw at this tick. Default 18 000 (15 min). */
   maxTicks?: number;
   /** Deep-partial content patch, e.g. { units: { vg_hammer_tank: { hp: 300 } } }. */
@@ -104,6 +106,7 @@ export interface Replay {
   maxTicks: number;
   width?: number;
   height?: number;
+  fog?: boolean;
   endTick: number;
   turns: { tick: number; commands: Command[] }[];
 }
@@ -174,6 +177,7 @@ export function createMatchSim(spec: MatchSpec): { sim: Sim; contentVersion: num
     players: spec.players.map((p) => ({ leader: p.leader, team: p.team })),
     maxTicks: spec.maxTicks ?? DEFAULT_MAX_TICKS,
     allowUnitlessTerraform: false,
+    fog: spec.fog,
   });
   return { sim, contentVersion: version };
 }
@@ -329,6 +333,7 @@ export function runMatch(spec: MatchSpec): MatchResult {
       maxTicks: spec.maxTicks ?? DEFAULT_MAX_TICKS,
       width: spec.width,
       height: spec.height,
+      fog: spec.fog,
       endTick: sim.tick,
       turns,
     };
@@ -348,6 +353,7 @@ export function replayMatch(replay: Replay): { finalHash: number; endTick: numbe
     contentOverrides: replay.contentOverrides,
     width: replay.width,
     height: replay.height,
+    fog: replay.fog,
   });
   if (contentVersion !== replay.contentVersion) throw new Error("replay content version mismatch");
   for (const t of replay.turns) sim.enqueue(t.tick, t.commands);

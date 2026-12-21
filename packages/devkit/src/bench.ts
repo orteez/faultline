@@ -10,6 +10,7 @@ import {
   CHUNK,
   CHUNK_SHIFT,
   EntityType,
+  FOG_UPDATE_TICKS,
   NO_DEST,
   NO_ENTITY,
   SIM_VERSION,
@@ -20,7 +21,7 @@ import { newSim } from "./sim-adapter.ts";
 export const TICK_BUDGET_P95_MS = 8;
 export const EDIT_FIELD_BUDGET_TICKS = 2;
 
-export const BENCH_SCENES = ["default", "units300", "terraform_path_2tick"] as const;
+export const BENCH_SCENES = ["default", "units300", "terraform_path_2tick", "fog"] as const;
 export type BenchScene = (typeof BENCH_SCENES)[number];
 
 export interface BenchOptions {
@@ -72,6 +73,32 @@ export interface TerraformPathBenchResult {
   stepMsP50: number;
   stepMsP95: number;
   budgetTicks: number;
+  pass: boolean;
+}
+
+/** ADR-0033 visibility budget at 400 entities on 256×256. */
+export const FOG_BUDGET_AVG_MS = 0.5;
+export const FOG_BUDGET_UPDATE_MS = 2;
+
+export interface FogBenchResult {
+  scene: "fog";
+  simVersion: number;
+  entities: number;
+  entitiesEnd: number;
+  ticks: number;
+  /** Cost of one visibility rebuild. */
+  updateMeanMs: number;
+  updateP95Ms: number;
+  updateMaxMs: number;
+  /** Rebuild cost spread over every tick. */
+  amortizedMs: number;
+  /** Whole tick with fog on. */
+  tickP50: number;
+  tickP95: number;
+  tickMax: number;
+  budgetAvgMs: number;
+  budgetUpdateMs: number;
+  budgetMs: number;
   pass: boolean;
 }
 
@@ -309,5 +336,60 @@ export function benchTerraformPath(o: TerraformPathBenchOptions = {}): Terraform
     stepMsP95: percentile(sortedMs, 95),
     budgetTicks: EDIT_FIELD_BUDGET_TICKS,
     pass: latencies.length > 0 && p95Ticks <= EDIT_FIELD_BUDGET_TICKS,
+  };
+}
+
+/**
+ * Fog of war (ADR-0033): a fog-on skirmish, timing whole ticks and, on every update tick, one
+ * extra rebuild of the visibility bitsets (idempotent, so it does not change the run).
+ */
+export function benchFog(o: BenchOptions = {}): FogBenchResult {
+  const ticks = o.ticks ?? 1000;
+  const warmup = o.warmup ?? Math.min(100, ticks);
+  const every = o.reorderEvery ?? 100;
+  const seed = o.seed ?? 1;
+  const sim = newSim(seed, { width: o.width ?? 256, height: o.height ?? 256, players: o.players ?? 2, fog: true });
+  const rng = new Rng(seed ^ 0x5eed);
+  populate(sim, o.entities ?? 400, rng);
+  const entities = countAlive(sim);
+  const tickMs: number[] = [];
+  const updateMs: number[] = [];
+  for (let i = 0; i < warmup + ticks; i++) {
+    const cmds = i % every === 0 ? moveOrders(sim, rng) : [];
+    const updates = sim.tick % FOG_UPDATE_TICKS === 0;
+    const t0 = performance.now();
+    sim.step(cmds);
+    const t1 = performance.now();
+    if (i < warmup) continue;
+    tickMs.push(t1 - t0);
+    if (!updates) continue;
+    // The tick counter has moved on by one; statuses and reveals are effectively unchanged.
+    const u0 = performance.now();
+    sim.vis.update(sim);
+    updateMs.push(performance.now() - u0);
+  }
+  const ticksSorted = [...tickMs].sort((a, b) => a - b);
+  const updates = [...updateMs].sort((a, b) => a - b);
+  const total = updateMs.reduce((a, b) => a + b, 0);
+  const amortizedMs = tickMs.length ? total / tickMs.length : 0;
+  const updateP95Ms = percentile(updates, 95);
+  const tickP95 = percentile(ticksSorted, 95);
+  return {
+    scene: "fog",
+    simVersion: SIM_VERSION,
+    entities,
+    entitiesEnd: countAlive(sim),
+    ticks,
+    updateMeanMs: updateMs.length ? total / updateMs.length : 0,
+    updateP95Ms,
+    updateMaxMs: updates[updates.length - 1] ?? 0,
+    amortizedMs,
+    tickP50: percentile(ticksSorted, 50),
+    tickP95,
+    tickMax: ticksSorted[ticksSorted.length - 1] ?? 0,
+    budgetAvgMs: FOG_BUDGET_AVG_MS,
+    budgetUpdateMs: FOG_BUDGET_UPDATE_MS,
+    budgetMs: TICK_BUDGET_P95_MS,
+    pass: amortizedMs <= FOG_BUDGET_AVG_MS && updateP95Ms <= FOG_BUDGET_UPDATE_MS && tickP95 < TICK_BUDGET_P95_MS,
   };
 }

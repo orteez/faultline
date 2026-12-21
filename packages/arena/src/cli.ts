@@ -9,7 +9,7 @@
  *   sim bench   [--matches N] [--workers N]
  *
  * Common: --json (machine-readable stdout), --out file, --override path=value (repeatable),
- * --max-ticks N, --map procedural|path, --seed-start N.
+ * --max-ticks N, --map procedural|path, --seed-start N, --fog (team fog of war, ADR-0033).
  */
 import { execFileSync } from "node:child_process";
 import {
@@ -51,7 +51,7 @@ interface Args {
   flags: Map<string, string[]>;
 }
 
-const BOOLEAN = new Set(["json", "replay", "help", "mirrors", "full"]);
+const BOOLEAN = new Set(["json", "replay", "help", "mirrors", "full", "fog"]);
 
 export function parseArgs(argv: readonly string[]): Args {
   const out: Args = { _: [], flags: new Map() };
@@ -130,6 +130,7 @@ function common(a: Args): Omit<MatchSpec, "seed" | "players"> {
     map: flag(a, "map") ?? "procedural",
     maxTicks: intFlag(a, "max-ticks", DEFAULT_MAX_TICKS),
     contentOverrides: overrides(a),
+    fog: flag(a, "fog") === "true" ? true : undefined,
     botInterval: flag(a, "bot-interval") ? intFlag(a, "bot-interval", 10) : undefined,
   };
 }
@@ -279,7 +280,7 @@ const HELP = `fl-sim — Faultline headless arena (SIM_VERSION ${SIM_VERSION})
   sim bench   [--matches N] [--workers N]
 
 --games N is an alias of --seeds N (seeds per matchup).
-common flags: --json  --out <file>  --override path=value (repeatable)  --max-ticks N
+common flags: --json  --out <file>  --override path=value (repeatable)  --max-ticks N  --fog
               --map procedural|<file.fmap|file.json>  --seed-start N  --bot-interval N
 leaders: ${LEADER_IDS.join(", ")}
 bots:    ${BOT_NAMES.join(", ")}   (scripted:<build-order.json>)

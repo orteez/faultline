@@ -4,7 +4,7 @@
  */
 
 /** Bump on any determinism-affecting change (logic, constants, LUTs, iteration order). */
-export const SIM_VERSION = 6;
+export const SIM_VERSION = 7;
 
 /** Fixed simulation rate. */
 export const TICK_HZ = 20;
@@ -82,7 +82,14 @@ export const MAX_PENDING_EFFECTS = 256;
 export const PROD_QUEUE_MAX = 5;
 
 /** Status effect slots per entity (see StatusSlot in entities.ts). */
-export const STATUS_SLOTS = 8;
+export const STATUS_SLOTS = 9;
+
+// ------------------------------------------------------------------ fog of war (ADR-0033, SIM_VERSION 7)
+
+/** `visible` is rebuilt for every team each time the tick is a multiple of this (200 ms). */
+export const FOG_UPDATE_TICKS = 4;
+/** Ground viewers see forest cells only this close (Euclidean, in cells). */
+export const FOG_FOREST_SIGHT_CELLS = 2;
 
 /** Supply is clamped here (Q16.16) so it never overflows int32. */
 export const SUPPLY_CAP = 30000 * 65536;

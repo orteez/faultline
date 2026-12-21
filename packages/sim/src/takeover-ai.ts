@@ -82,7 +82,7 @@ export function takeoverAiSystem(sim: Sim): void {
     let threat = NO_ENTITY;
     let bestD2 = THREAT_RADIUS_SQ + 1;
     for (let id = 0; id < hw; id++) {
-      if (!e.alive[id] || e.team[id] === myTeam) continue;
+      if (!e.alive[id] || e.team[id] === myTeam || !sim.canSeeEntity(myTeam, id)) continue;
       const dx = e.posX[id] - hx;
       const dy = e.posY[id] - hy;
       const d2 = dx * dx + dy * dy;
