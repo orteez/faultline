@@ -1,5 +1,6 @@
-// Package auth signs and verifies compact HMAC-SHA256 guest tokens and match
-// tickets shared between the Faultline HTTP API and lockstep relay (ADR-0011).
+// Package auth holds Faultline's credentials (ADR-0028): HMAC-SHA256 guest
+// tokens known only to the HTTP API (this file) and Ed25519 match tickets the
+// relay verifies (ticket.go).
 //
 // Token wire format: <base64url(jsonPayload)>.<base64url(hmacSHA256(payloadB64))>
 // using unpadded RFC 4648 URL-safe base64 (base64.RawURLEncoding).
@@ -144,11 +145,16 @@ func (s *Signer) VerifyGuest(token string) (GuestClaims, error) {
 }
 
 // SignMatchTicket issues a signed match ticket valid for MatchTicketTTL.
+//
+// Deprecated: the relay no longer accepts HMAC tickets. Use TicketSigner; this
+// remains only until the api moves to it.
 // Pass OpenSlot (-1) to let the relay assign an open slot.
 func (s *Signer) SignMatchTicket(accountID, matchID, relayURL string, slot int) (string, int64, error) {
 	return s.SignMatchTicketWithPlayers(accountID, matchID, relayURL, slot, 0)
 }
 
+// Deprecated: use TicketSigner.
+//
 // SignMatchTicketWithPlayers issues a signed match ticket valid for
 // MatchTicketTTL carrying an optional maxPlayers hint (0 = unspecified).
 // Pass OpenSlot (-1) to let the relay assign an open slot.
