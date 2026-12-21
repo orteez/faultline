@@ -480,7 +480,7 @@ func TestStoreSnapshotAndRejoin(t *testing.T) {
 	if err := r.StoreSnapshot(9, 5, 1, []byte("x")); !errors.Is(err, ErrUnknownPlayer) {
 		t.Fatalf("unknown player: %v", err)
 	}
-	if err := r.StoreSnapshot(0, r.NextTurn(), 1, []byte("x")); !errors.Is(err, ErrSnapshotInvalid) {
+	if err := r.StoreSnapshot(0, r.NextTurn()+1, 1, []byte("x")); !errors.Is(err, ErrSnapshotInvalid) {
 		t.Fatalf("future tick: %v", err)
 	}
 	if err := r.StoreSnapshot(0, 5, 1, make([]byte, maxSnapshotBytes+1)); !errors.Is(err, ErrSnapshotInvalid) {
@@ -695,5 +695,31 @@ func TestTurnAtAndSpectatorCatchUp(t *testing.T) {
 	}
 	if _, ok := r.TurnAt(4); !ok {
 		t.Fatal("TurnAt(4) should still be retained after 16 ticks with cap 12")
+	}
+}
+
+// A client with zero latency reports checkpoint T right after TURN(T-1), while
+// the relay's next turn is exactly T (ADR-0029).
+func TestHashAndSnapshotAtCheckpointBoundary(t *testing.T) {
+	r, clk := newStartedRoom(t, 2, Config{})
+	for range 50 {
+		step(r, clk)
+	}
+	if _, err := r.ReportHash(0, protocol.Hash{Tick: 100, StateHash: 1}); !errors.Is(err, ErrBadHashTick) {
+		t.Fatalf("future checkpoint: %v", err)
+	}
+	if err := r.StoreSnapshot(0, 50, 1, []byte{1}); err != nil {
+		t.Fatalf("snapshot at boundary: %v", err)
+	}
+	var evs []Event
+	for i, p := range []PlayerID{0, 1} {
+		got, err := r.ReportHash(p, protocol.Hash{Tick: 50, StateHash: uint32(i + 1)})
+		if err != nil {
+			t.Fatalf("player %d: %v", p, err)
+		}
+		evs = append(evs, got...)
+	}
+	if len(evs) == 0 || !r.Desynced() {
+		t.Fatal("expected desync at first checkpoint")
 	}
 }

@@ -98,7 +98,9 @@ schedules the commands into the earliest turn `>= max(targetTick, nextUnsentTurn
 
 ### HASH
 
-Sent every `hashIntervalTicks` ticks (default 50), after simulating `tick`.
+Sent every `hashIntervalTicks` ticks (default 50). `tick` is a checkpoint `T`: the state after exactly `T` ticks
+(ticks `0..T-1`) and before `TURN(T)` is applied (ADR-0029). `HASH{tick: 50}` is sent once `TURN(49)` has been
+simulated, so the relay accepts `tick <= nextUnsentTurn`.
 `stateHash` is the FNV-1a 32-bit hash produced by `Sim.stateHash()`.
 
 ## 4. Command encoding

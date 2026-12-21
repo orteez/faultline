@@ -492,7 +492,8 @@ func (r *Room) StoreSnapshot(id PlayerID, tick, hash uint32, data []byte) error 
 	if !r.started {
 		return ErrNotStarted
 	}
-	if tick >= r.nextTurn {
+	// Checkpoint tick T is the state after T ticks, computable once TURN(T-1) is out (ADR-0029).
+	if tick > r.nextTurn {
 		return ErrSnapshotInvalid
 	}
 	if len(data) > maxSnapshotBytes {
@@ -723,7 +724,7 @@ func (r *Room) ReportHash(id PlayerID, h protocol.Hash) ([]Event, error) {
 		return nil, err
 	}
 	p.lastSeen = r.clock.Now()
-	if h.Tick%r.cfg.HashInterval != 0 || h.Tick >= r.nextTurn {
+	if h.Tick%r.cfg.HashInterval != 0 || h.Tick > r.nextTurn {
 		return nil, ErrBadHashTick
 	}
 	if p.ai {
