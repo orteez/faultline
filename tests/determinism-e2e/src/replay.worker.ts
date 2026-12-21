@@ -19,6 +19,7 @@ export interface ReplayDocInput {
     players: number;
     startingSupply?: number;
     chargeTerraform?: boolean;
+    fog?: boolean;
   };
   ticks: number;
   hashInterval: number;
@@ -57,6 +58,7 @@ self.onmessage = (ev: MessageEvent<ToReplayWorker>) => {
       players: doc.config.players,
       startingSupply: doc.config.startingSupply,
       chargeTerraform: doc.config.chargeTerraform,
+      fog: doc.config.fog,
     });
     for (const turn of doc.commands) {
       if (turn.tick < doc.ticks) {

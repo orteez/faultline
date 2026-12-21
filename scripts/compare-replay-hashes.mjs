@@ -5,6 +5,8 @@
  *
  * Usage:
  *   node scripts/compare-replay-hashes.mjs artifacts/replay-hashes/*.json
+ *
+ * FAULTLINE_CORPUS_DIR overrides the replay corpus (default packages/devkit/golden).
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -27,7 +29,7 @@ async function main(args) {
   const { listGoldens } = await import(join(repoRoot, "packages/devkit/src/replay/golden.ts"));
   const { runDoc } = await import(join(repoRoot, "packages/devkit/src/replay/run.ts"));
 
-  const goldenDir = join(repoRoot, "packages/devkit/golden");
+  const goldenDir = resolve(repoRoot, process.env.FAULTLINE_CORPUS_DIR || "packages/devkit/golden");
   const goldens = listGoldens(goldenDir);
   if (goldens.length === 0) {
     console.error(`No golden replays found in ${goldenDir}`);

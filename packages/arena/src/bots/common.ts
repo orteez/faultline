@@ -176,14 +176,30 @@ export function stagingPoint(view: BotView, frac: number): CellPoint {
   return { x: Math.round(home.x + (mx - home.x) * frac), y: Math.round(home.y + (my - home.y) * frac) };
 }
 
-/** Nearest enemy hub to my home (or the nearest enemy unit), as a cell. */
+/**
+ * Nearest enemy hub to my home (or the nearest enemy unit), as a cell. Under fog: a visible
+ * hub, else a remembered one, else a visible unit, else somewhere worth scouting.
+ */
 export function attackTarget(view: BotView): CellPoint | null {
   const home = homeCell(view) ?? { x: view.width >> 1, y: view.height >> 1 };
   const hubs = view.enemyHubs();
   const h = view.nearest(hubs, home.x, home.y);
   if (h >= 0) return view.cellOf(h);
+  if (view.fog) {
+    let best: CellPoint | null = null;
+    let bd = Number.POSITIVE_INFINITY;
+    for (const c of view.rememberedEnemyHubs()) {
+      const d = (c.x - home.x) ** 2 + (c.y - home.y) ** 2;
+      if (d < bd) {
+        bd = d;
+        best = c;
+      }
+    }
+    if (best) return best;
+  }
   const u = view.nearest(view.enemyUnits(), home.x, home.y);
-  return u >= 0 ? view.cellOf(u) : null;
+  if (u >= 0) return view.cellOf(u);
+  return view.fog ? view.scoutTarget(home) : null;
 }
 
 /** Enemy units within `r` cells of any of my hubs → their centroid, else null. */
@@ -247,6 +263,7 @@ export function castPowers(view: BotView, plan: Plan): void {
     if (pw.targeting === "global" || pw.targeting === "self") target = front;
     if (pw.targeting === "enemyBase") target = attackTarget(view);
     if (!target) continue;
+    if (pw.targeting === "pointWithVision" && !view.isCellVisible(target.x, target.y)) continue;
     if (harmful && foe < 0 && pw.targeting !== "enemyBase" && pw.targeting !== "global") continue;
     if (pw.targeting !== "global" && pw.targeting !== "enemyBase" && pw.targeting !== "self") {
       if (!withinRange(view, target, pw.def.rangeM, own)) continue;

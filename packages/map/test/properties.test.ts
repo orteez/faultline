@@ -26,7 +26,14 @@ import {
   TerrainType,
 } from "../src/index.ts";
 
-const FC_OPTS = { numRuns: 300, seed: 20261216 } as const;
+// The nightly workflow raises FC_NUM_RUNS and varies FC_SEED (ADR-0022); PR runs stay fixed and reproducible.
+const FC_OPTS = {
+  numRuns: Number(process.env.FC_NUM_RUNS || 300),
+  seed: Number(process.env.FC_SEED || 20261216),
+};
+// The generated-map property costs ~8 ms per run unloaded (generation plus two codecs), so the default
+// 5 s timeout is too tight when other test files compete for the CPU. Scales with numRuns.
+const PROPERTY_TIMEOUT_MS = Math.ceil(FC_OPTS.numRuns / 300) * 30_000;
 
 const BIOMES: readonly Biome[] = ["canyon", "crystal-marsh", "snow-ridge", "overgrown-city"];
 const DISASTERS: readonly DisasterId[] = ["flash_flood", "earthquake", "volcano", "meteor_shower", "storm"];
@@ -186,122 +193,152 @@ const generateOptsArb = fc
     water,
   }));
 
+/** Byte equality. `toEqual` walks typed arrays element by element, which dominates these properties. */
+function assertBytes(actual: Uint8Array, expected: Uint8Array): void {
+  // On mismatch, fall through to toEqual for a readable diff.
+  if (Buffer.compare(actual, expected) !== 0) expect(actual).toEqual(expected);
+}
+
 function assertMapEquals(actual: FaultlineMap, expected: FaultlineMap): void {
   const expectedFlags = expected.flags.map((f) => f & SAVED_FLAG_MASK);
   expect(actual.format).toBe(expected.format);
   expect(actual.width).toBe(expected.width);
   expect(actual.height).toBe(expected.height);
-  expect(actual.heights).toEqual(expected.heights);
-  expect(actual.terrain).toEqual(expected.terrain);
-  expect(actual.flags).toEqual(expectedFlags);
+  assertBytes(actual.heights, expected.heights);
+  assertBytes(actual.terrain, expected.terrain);
+  assertBytes(actual.flags, expectedFlags);
   expect(actual.meta).toEqual(expected.meta);
   expect(actual.objects).toEqual(expected.objects);
 }
 
 describe("map codec properties (ADR-0022)", () => {
-  it("round-trips binary .fmap and JSON codecs on created maps (preserving grids, flags, and objects)", () => {
-    fc.assert(
-      fc.property(createdMapArb, (m) => {
-        const bytes = encodeMap(m);
-        const fromBin = decodeMap(bytes);
-        assertMapEquals(fromBin, m);
-        expect(encodeMap(fromBin)).toEqual(bytes);
+  it(
+    "round-trips binary .fmap and JSON codecs on created maps (preserving grids, flags, and objects)",
+    () => {
+      fc.assert(
+        fc.property(createdMapArb, (m) => {
+          const bytes = encodeMap(m);
+          const fromBin = decodeMap(bytes);
+          assertMapEquals(fromBin, m);
+          assertBytes(encodeMap(fromBin), bytes);
 
-        const json = mapToJSON(m);
-        const fromJson = mapFromJSON(json);
-        assertMapEquals(fromJson, m);
-        expect(mapToJSON(fromJson)).toBe(json);
-        expect(encodeMap(fromJson)).toEqual(bytes);
-      }),
-      FC_OPTS,
-    );
-  });
+          const json = mapToJSON(m);
+          const fromJson = mapFromJSON(json);
+          assertMapEquals(fromJson, m);
+          expect(mapToJSON(fromJson)).toBe(json);
+          assertBytes(encodeMap(fromJson), bytes);
+        }),
+        FC_OPTS,
+      );
+    },
+    PROPERTY_TIMEOUT_MS,
+  );
 
-  it("round-trips binary .fmap and JSON codecs on generated maps across biomes and symmetries", () => {
-    fc.assert(
-      fc.property(generateOptsArb, (opts) => {
-        const m = generateMap(opts);
-        const bytes = encodeMap(m);
-        const fromBin = decodeMap(bytes);
-        assertMapEquals(fromBin, m);
-        expect(encodeMap(fromBin)).toEqual(bytes);
+  it(
+    "round-trips binary .fmap and JSON codecs on generated maps across biomes and symmetries",
+    () => {
+      fc.assert(
+        fc.property(generateOptsArb, (opts) => {
+          const m = generateMap(opts);
+          const bytes = encodeMap(m);
+          const fromBin = decodeMap(bytes);
+          assertMapEquals(fromBin, m);
+          assertBytes(encodeMap(fromBin), bytes);
 
-        const json = mapToJSON(m);
-        const fromJson = mapFromJSON(json);
-        assertMapEquals(fromJson, m);
-        expect(encodeMap(fromJson)).toEqual(bytes);
-      }),
-      FC_OPTS,
-    );
-  });
+          const json = mapToJSON(m);
+          const fromJson = mapFromJSON(json);
+          assertMapEquals(fromJson, m);
+          assertBytes(encodeMap(fromJson), bytes);
+        }),
+        FC_OPTS,
+      );
+    },
+    PROPERTY_TIMEOUT_MS,
+  );
 
-  it("round-trips RLE binary and row encodings", () => {
-    fc.assert(
-      fc.property(fc.uint8Array({ minLength: 0, maxLength: 512 }), (data) => {
-        expect(rleDecode(rleEncode(data), data.length)).toEqual(data);
-      }),
-      FC_OPTS,
-    );
+  it(
+    "round-trips RLE binary and row encodings",
+    () => {
+      fc.assert(
+        fc.property(fc.uint8Array({ minLength: 0, maxLength: 512 }), (data) => {
+          expect(rleDecode(rleEncode(data), data.length)).toEqual(data);
+        }),
+        FC_OPTS,
+      );
 
-    fc.assert(
-      fc.property(
-        fc.integer({ min: 1, max: 32 }),
-        fc.integer({ min: 1, max: 32 }),
-        fc.uint8Array({ minLength: 1024, maxLength: 1024 }),
-        (w, h, pool) => {
-          const data = pool.subarray(0, w * h);
-          expect(rleDecodeRows(rleEncodeRows(data, w, h), w, h)).toEqual(data);
-        },
-      ),
-      FC_OPTS,
-    );
-  });
+      fc.assert(
+        fc.property(
+          fc.integer({ min: 1, max: 32 }),
+          fc.integer({ min: 1, max: 32 }),
+          fc.uint8Array({ minLength: 1024, maxLength: 1024 }),
+          (w, h, pool) => {
+            const data = pool.subarray(0, w * h);
+            expect(rleDecodeRows(rleEncodeRows(data, w, h), w, h)).toEqual(data);
+          },
+        ),
+        FC_OPTS,
+      );
+    },
+    PROPERTY_TIMEOUT_MS,
+  );
 
-  it("decodeMap is total on arbitrary bytes (0..2048)", () => {
-    fc.assert(
-      fc.property(fc.uint8Array({ minLength: 0, maxLength: 2048 }), (bytes) => {
-        try {
-          const m = decodeMap(bytes);
-          expect(m.heights.length).toBe(m.width * m.height);
-          expect(m.terrain.length).toBe(m.width * m.height);
-          expect(m.flags.length).toBe(m.width * m.height);
-        } catch (err) {
-          expect(err).toBeInstanceOf(MapFormatError);
-        }
-      }),
-      FC_OPTS,
-    );
-  });
-
-  it("rleDecode is total on arbitrary bytes (0..2048) with bounded expectedLength", () => {
-    fc.assert(
-      fc.property(
-        fc.uint8Array({ minLength: 0, maxLength: 2048 }),
-        fc.integer({ min: 0, max: 2048 }),
-        (bytes, expectedLength) => {
+  it(
+    "decodeMap is total on arbitrary bytes (0..2048)",
+    () => {
+      fc.assert(
+        fc.property(fc.uint8Array({ minLength: 0, maxLength: 2048 }), (bytes) => {
           try {
-            const out = rleDecode(bytes, expectedLength);
-            expect(out.length).toBe(expectedLength);
+            const m = decodeMap(bytes);
+            expect(m.heights.length).toBe(m.width * m.height);
+            expect(m.terrain.length).toBe(m.width * m.height);
+            expect(m.flags.length).toBe(m.width * m.height);
           } catch (err) {
-            expect(err).toBeInstanceOf(RangeError);
+            expect(err).toBeInstanceOf(MapFormatError);
           }
-        },
-      ),
-      FC_OPTS,
-    );
-  });
+        }),
+        FC_OPTS,
+      );
+    },
+    PROPERTY_TIMEOUT_MS,
+  );
 
-  it("mapFromJSON is total on arbitrary strings without hangs or OOM", () => {
-    fc.assert(
-      fc.property(fc.oneof(fc.string({ maxLength: 2048 }), fc.json({ maxDepth: 4 })), (input) => {
-        try {
-          const m = mapFromJSON(input);
-          expect(m.heights.length).toBe(m.width * m.height);
-        } catch (err) {
-          expect(err).toBeInstanceOf(MapFormatError);
-        }
-      }),
-      FC_OPTS,
-    );
-  });
+  it(
+    "rleDecode is total on arbitrary bytes (0..2048) with bounded expectedLength",
+    () => {
+      fc.assert(
+        fc.property(
+          fc.uint8Array({ minLength: 0, maxLength: 2048 }),
+          fc.integer({ min: 0, max: 2048 }),
+          (bytes, expectedLength) => {
+            try {
+              const out = rleDecode(bytes, expectedLength);
+              expect(out.length).toBe(expectedLength);
+            } catch (err) {
+              expect(err).toBeInstanceOf(RangeError);
+            }
+          },
+        ),
+        FC_OPTS,
+      );
+    },
+    PROPERTY_TIMEOUT_MS,
+  );
+
+  it(
+    "mapFromJSON is total on arbitrary strings without hangs or OOM",
+    () => {
+      fc.assert(
+        fc.property(fc.oneof(fc.string({ maxLength: 2048 }), fc.json({ maxDepth: 4 })), (input) => {
+          try {
+            const m = mapFromJSON(input);
+            expect(m.heights.length).toBe(m.width * m.height);
+          } catch (err) {
+            expect(err).toBeInstanceOf(MapFormatError);
+          }
+        }),
+        FC_OPTS,
+      );
+    },
+    PROPERTY_TIMEOUT_MS,
+  );
 });

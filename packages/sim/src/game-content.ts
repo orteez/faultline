@@ -86,6 +86,10 @@ export interface SimTuning {
   dozerReachM: number;
   /** Units on cells at or above this level count as "high ground" (status conditions). */
   highGroundLevel: number;
+  /** Fog of war: sight of structures (content has none; a longer weapon range wins). */
+  structureSightM: number;
+  /** Fog of war: sight a captured control point gives its team. */
+  controlPointSightM: number;
   /** Weapons for structures (BuildingDef has no weapon fields yet). */
   structureWeapons: Record<string, StructureWeapon>;
 }
@@ -109,6 +113,8 @@ export const DEFAULT_TUNING: SimTuning = {
   lpPerControlPointTicks: 1200,
   dozerReachM: 8,
   highGroundLevel: 4,
+  structureSightM: 24,
+  controlPointSightM: 24,
   structureWeapons: {
     turret_ground: { damage: 30, damageType: "ballistic", attackTicks: 10, rangeM: 28, targets: "ground" },
     turret_air: { damage: 40, damageType: "ballistic", attackTicks: 10, rangeM: 30, targets: "air" },
@@ -135,6 +141,7 @@ export interface ContentRules {
     readonly anchorRadiusM: number;
     readonly highGroundRangeBonusPct: number;
     readonly highGroundDamageReductionPct: number;
+    readonly highGroundVisionBonusPct: number;
     readonly waterSlowPct: number;
     readonly mudSlowPct: number;
   };
@@ -219,6 +226,8 @@ export class CompiledContent {
   /** Q16.16 metres. */
   readonly uRange: Int32Array;
   readonly uSight: Int32Array;
+  /** Vision radius in whole metres (fog of war); uSight is the targeting radius. */
+  readonly uSightM: Int32Array;
   /** Q16.16 metres per tick. */
   readonly uSpeed: Int32Array;
   readonly uTier: Uint8Array;
@@ -276,6 +285,7 @@ export class CompiledContent {
   readonly dozerCost: number;
   readonly dozerTicks: number;
   readonly hgRangePct: number;
+  readonly hgVisionPct: number;
   readonly hgDamageReductionPct: number;
   readonly waterSlowPct: number;
   readonly mudSlowPct: number;
@@ -313,6 +323,7 @@ export class CompiledContent {
     this.uAttackTicks = new Int32Array(nu);
     this.uRange = new Int32Array(nu);
     this.uSight = new Int32Array(nu);
+    this.uSightM = new Int32Array(nu);
     this.uSpeed = new Int32Array(nu);
     this.uTier = new Uint8Array(nu);
     this.uFaction = new Uint8Array(nu);
@@ -333,6 +344,7 @@ export class CompiledContent {
       this.uAttackTicks[i] = Math.max(1, u.attackTicks);
       this.uRange[i] = q16(u.rangeM);
       this.uSight[i] = q16(Math.max(u.sightM, u.rangeM));
+      this.uSightM[i] = Math.trunc(u.sightM);
       this.uSpeed[i] = Math.trunc((u.speedCmps * 65536) / 2000);
       this.uTier[i] = u.tier;
       this.uFaction[i] = indexOf(FACTIONS, u.faction, "faction");
@@ -491,6 +503,7 @@ export class CompiledContent {
     this.dozerCost = r.terrain.dozerActionCostSupply;
     this.dozerTicks = Math.max(1, r.terrain.dozerActionTicks);
     this.hgRangePct = r.terrain.highGroundRangeBonusPct;
+    this.hgVisionPct = r.terrain.highGroundVisionBonusPct;
     this.hgDamageReductionPct = r.terrain.highGroundDamageReductionPct;
     this.waterSlowPct = r.terrain.waterSlowPct;
     this.mudSlowPct = r.terrain.mudSlowPct;

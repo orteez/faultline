@@ -10,7 +10,7 @@ import { PROTOCOL_VERSION } from "@faultline/protocol";
 import { SIM_VERSION } from "@faultline/sim";
 import { runArena } from "./arena.ts";
 import { flagBool, flagInt, flagStr, type ParsedArgs, parseArgs, UsageError } from "./args.ts";
-import { BENCH_SCENES, benchSim, benchTerraformPath, benchUnits300 } from "./bench.ts";
+import { BENCH_SCENES, benchFog, benchSim, benchTerraformPath, benchUnits300 } from "./bench.ts";
 import { diffContent, hex, renderDiff } from "./content/diff.ts";
 import { loadContentAt, loadContentFrom } from "./content/load.ts";
 import { SCAFFOLD_KINDS, ScaffoldError, type ScaffoldKind, scaffold } from "./content/scaffold.ts";
@@ -18,7 +18,7 @@ import { contentTable, TABLE_NAMES, type TableName } from "./content/tables.ts";
 import { resolveRef } from "./git.ts";
 import { paths } from "./paths.ts";
 import { diffReplays, formatReplayDiff } from "./replay/diff.ts";
-import { encodeFlr } from "./replay/flr.ts";
+import { docToReplay, readFlr, verifyReplay, writeFlr } from "./replay/flr.ts";
 import { stringifyReplayDoc } from "./replay/format.ts";
 import {
   checkGolden,
@@ -61,6 +61,9 @@ export const USAGE = `fl — Faultline developer CLI
   fl replay run <file.json|file.flr> [--ticks N] [--every N] [--json]
   fl replay record --script <commands.json> [--seed N] [--ticks N] [--out file.json|file.flr]
   fl replay diff <a.json|a.flr> <b.json|b.flr|engine-artifact.json> [--json]
+  fl replay verify <file.flr> [--map file.fmap] [--json]
+      Check versions, map hash, tick 0 and every checkpoint; stops at the first mismatch.
+  fl replay dump <file.flr> [--json]    Show what an FLR2 file contains.
 
   fl golden check [--json]              Re-run packages/devkit/golden/*.json and compare hashes.
   fl golden update [--force]            Re-record expected hashes (after a SIM_VERSION bump).
@@ -71,7 +74,7 @@ export const USAGE = `fl — Faultline developer CLI
   fl versions check --base <ref> [--require-changesets]
       Fails if determinism/wire code changed vs <ref> without the matching version bump.
 
-  fl bench sim [--scene default|units300|terraform_path_2tick] [--entities N] [--ticks N] [--edits N] [--seed N] [--json]
+  fl bench sim [--scene default|units300|terraform_path_2tick|fog] [--entities N] [--ticks N] [--edits N] [--seed N] [--json]
       Tick time p50/p95/p99 (budget p95 < 8 ms) or edit→field latency (budget ≤ 2 ticks).
 
   fl sim <match|batch|sweep|compare> ... [--json]   Fast headless games (forwarded to @faultline/arena).
@@ -285,7 +288,7 @@ function cmdReplay(a: ParsedArgs, io: Io): number {
       });
       const out = flagStr(a, "out");
       if (out) {
-        writeFileSync(out, out.endsWith(".flr") ? encodeFlr(doc) : stringifyReplayDoc(doc));
+        writeFileSync(out, out.endsWith(".flr") ? writeFlr(docToReplay(doc)) : stringifyReplayDoc(doc));
         const last = doc.checkpoints[doc.checkpoints.length - 1];
         io.out(`recorded ${doc.ticks} ticks (${doc.commands.length} turns) → ${out}; final hash ${hex(last.hash)}`);
       } else io.out(stringifyReplayDoc(doc));
@@ -298,8 +301,46 @@ function cmdReplay(a: ParsedArgs, io: Io): number {
       io.out(flagBool(a, "json") ? JSON.stringify(res, null, 2) : formatReplayDiff(res));
       return res.identical ? 0 : 1;
     }
+    case "verify": {
+      if (!file) throw new UsageError("usage: fl replay verify <file.flr> [--map file.fmap] [--json]");
+      const mapPath = flagStr(a, "map");
+      const verdict = verifyReplay(readFlr(readFileSync(file), basename(file)), {
+        map: mapPath === undefined ? undefined : readFileSync(mapPath),
+      });
+      if (flagBool(a, "json")) io.out(JSON.stringify(verdict, null, 2));
+      else if (verdict.ok)
+        io.out(
+          `OK  ${verdict.ticks} ticks, ${verdict.checkpoints} checkpoints match; final hash ${hex(verdict.finalHash)}`,
+        );
+      else io.out(`FAIL  ${verdict.message}`);
+      return verdict.ok ? 0 : 1;
+    }
+    case "dump": {
+      if (!file) throw new UsageError("usage: fl replay dump <file.flr> [--json]");
+      const replay = readFlr(readFileSync(file), basename(file));
+      const map = replay.map ? { bytes: replay.map.length } : null;
+      if (flagBool(a, "json")) io.out(JSON.stringify({ ...replay, map }, null, 2));
+      else {
+        const d = replay.descriptor;
+        io.out(`${basename(file)}: FLR2, match ${d.matchId}, ${d.mode} on ${d.map.id} (${hex(d.map.hash)})`);
+        io.out(
+          `  sim ${d.versions.sim} / protocol ${d.versions.protocol} / content ${hex(d.versions.content)}, seed ${d.seed}`,
+        );
+        for (const s of d.slots) {
+          const name = replay.names.find((n) => n.slot === s.slot)?.name;
+          io.out(
+            `  slot ${s.slot}  team ${s.team}  ${s.leader}  ${s.bot ?? s.controller}${name === undefined ? "" : `  ${JSON.stringify(name)}`}`,
+          );
+        }
+        io.out(`  ${replay.endTick} ticks, ${replay.turns.length} turns, ${replay.checkpoints.length} checkpoints`);
+        io.out(
+          `  result ${replay.result}, winner team ${replay.winnerTeam}, final hash ${hex(replay.finalHash)}${map ? `, embedded map ${map.bytes} B` : ""}`,
+        );
+      }
+      return 0;
+    }
     default:
-      throw new UsageError("usage: fl replay <run|record|diff> ...");
+      throw new UsageError("usage: fl replay <run|record|diff|verify|dump> ...");
   }
 }
 
@@ -424,6 +465,29 @@ function cmdBench(a: ParsedArgs, io: Io): number {
       );
       io.out(`  step time: p50 ${ms(r.stepMsP50)}  p95 ${ms(r.stepMsP95)}`);
       io.out(`  budget (v0.1 gate): p95 ≤ ${r.budgetTicks} ticks → ${r.pass ? "PASS" : "FAIL"}`);
+    }
+    return r.pass ? 0 : 1;
+  }
+  if (scene === "fog") {
+    const r = benchFog({
+      entities: flagInt(a, "entities", 400),
+      ticks: flagInt(a, "ticks", 1000),
+      seed: flagInt(a, "seed", 1),
+      players: flagInt(a, "players", 2),
+    });
+    if (flagBool(a, "json")) io.out(JSON.stringify(r, null, 2));
+    else {
+      const ms = (n: number) => `${round(n, 3)} ms`;
+      io.out(
+        `sim bench (fog): 256×256, ${r.entities} entities (${r.entitiesEnd} alive at end), ${r.ticks} ticks (SIM_VERSION ${SIM_VERSION})`,
+      );
+      io.out(
+        `  visibility update: mean ${ms(r.updateMeanMs)}  p95 ${ms(r.updateP95Ms)}  max ${ms(r.updateMaxMs)}  amortised ${ms(r.amortizedMs)}/tick`,
+      );
+      io.out(`  tick: p50 ${ms(r.tickP50)}  p95 ${ms(r.tickP95)}  max ${ms(r.tickMax)}`);
+      io.out(
+        `  budget (ADR-0033): amortised ≤ ${r.budgetAvgMs} ms, update p95 ≤ ${r.budgetUpdateMs} ms, tick p95 < ${r.budgetMs} ms → ${r.pass ? "PASS" : "FAIL"}`,
+      );
     }
     return r.pass ? 0 : 1;
   }

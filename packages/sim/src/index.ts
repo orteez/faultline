@@ -19,5 +19,6 @@ export * from "./systems.ts";
 export * from "./takeover-ai.ts";
 export * from "./terraform.ts";
 export * from "./terrain.ts";
+export * from "./visibility.ts";
 export type * from "./worker-protocol.ts";
 export * from "./world.ts";

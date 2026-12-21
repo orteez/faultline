@@ -9,6 +9,12 @@ import { Sim } from "../src/sim.ts";
 import { damageEntity } from "../src/systems.ts";
 import { CellFlag } from "../src/terrain.ts";
 
+/**
+ * Wall-clock budgets are only meaningful without competing test workers, so they are asserted by
+ * `pnpm test:perf` (serial, its own CI step) and only reported by the normal unit run.
+ */
+const PERF_BUDGETS = process.env.FAULTLINE_PERF === "1";
+
 function pct(xs: number[], p: number): number {
   const s = [...xs].sort((a, b) => a - b);
   return s[Math.min(s.length - 1, Math.floor(s.length * p))] ?? 0;
@@ -83,9 +89,11 @@ describe("FL-015 unit locomotion (separation + arrival)", () => {
       `[FL-015] 300 units: settled, minPair ${(minPair / 65536).toFixed(3)} m (min ${(minAllowed / 65536).toFixed(3)} m), full-tick p50 ${p50.toFixed(3)} ms, p95 ${p95.toFixed(3)} ms`,
     );
     expect(badPairs).toBe(0);
-    // Target: locomotion ≤ 4 ms p95, full tick ≤ 8 ms p95 (allow parallel-worker CI noise).
-    expect(p50).toBeLessThanOrEqual(4);
-    expect(p95).toBeLessThanOrEqual(8);
+    // Target: locomotion ≤ 4 ms p95, full tick ≤ 8 ms p95.
+    if (PERF_BUDGETS) {
+      expect(p50).toBeLessThanOrEqual(4);
+      expect(p95).toBeLessThanOrEqual(8);
+    }
   });
 });
 
