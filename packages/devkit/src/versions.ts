@@ -77,6 +77,8 @@ export function isSimSource(f: string): boolean {
 export function isWireSource(f: string): boolean {
   if (/^packages\/protocol\/src\/(commands|messages)\.ts$/.test(f)) return true;
   if (f === "packages/protocol/test/golden.json") return true;
+  // FLR2 is a file format with its own formatVersion (ADR-0027), not wire bytes.
+  if (f === "server/internal/protocol/replay.go") return false;
   return /^server\/internal\/protocol\/[^/]+\.go$/.test(f) && !f.endsWith("_test.go");
 }
 

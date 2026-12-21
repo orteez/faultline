@@ -4,7 +4,8 @@
  *     commands: Turn[], checkpoints: {tick,hash}[] }
  * A checkpoint `{tick, hash}` is `sim.stateHash()` after `tick` ticks have run (tick 0 = freshly created).
  */
-import type { Command } from "@faultline/protocol";
+import type { Command, MatchDescriptor } from "@faultline/protocol";
+import type { SimConfig } from "@faultline/sim";
 
 export const GOLDEN_FORMAT = "faultline-golden@1";
 
@@ -44,6 +45,8 @@ export interface ReplayDoc {
   hashInterval: number;
   commands: Turn[];
   checkpoints: Checkpoint[];
+  /** Set for FLR2 files: the real setup, which `config` only summarizes. Never written to JSON. */
+  match?: { descriptor: MatchDescriptor; simConfig: SimConfig };
 }
 
 export class ReplayFormatError extends Error {
@@ -100,7 +103,7 @@ export function parseReplayDoc(raw: unknown, source = "replay"): ReplayDoc {
 
 /** Stable, diff-friendly JSON: one turn per line, so golden updates review well. */
 export function stringifyReplayDoc(doc: ReplayDoc): string {
-  const head = { ...doc, commands: undefined, checkpoints: undefined };
+  const head = { ...doc, commands: undefined, checkpoints: undefined, match: undefined };
   const lines = JSON.stringify(head, null, 2).split("\n");
   lines.pop(); // closing brace
   const body = [

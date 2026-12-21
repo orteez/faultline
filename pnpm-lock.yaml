@@ -131,6 +131,9 @@ importers:
       '@faultline/fixed':
         specifier: workspace:*
         version: link:../fixed
+      '@faultline/map':
+        specifier: workspace:*
+        version: link:../map
       '@faultline/protocol':
         specifier: workspace:*
         version: link:../protocol

@@ -18,7 +18,7 @@ import { contentTable, TABLE_NAMES, type TableName } from "./content/tables.ts";
 import { resolveRef } from "./git.ts";
 import { paths } from "./paths.ts";
 import { diffReplays, formatReplayDiff } from "./replay/diff.ts";
-import { encodeFlr } from "./replay/flr.ts";
+import { docToReplay, readFlr, verifyReplay, writeFlr } from "./replay/flr.ts";
 import { stringifyReplayDoc } from "./replay/format.ts";
 import {
   checkGolden,
@@ -61,6 +61,9 @@ export const USAGE = `fl — Faultline developer CLI
   fl replay run <file.json|file.flr> [--ticks N] [--every N] [--json]
   fl replay record --script <commands.json> [--seed N] [--ticks N] [--out file.json|file.flr]
   fl replay diff <a.json|a.flr> <b.json|b.flr|engine-artifact.json> [--json]
+  fl replay verify <file.flr> [--map file.fmap] [--json]
+      Check versions, map hash, tick 0 and every checkpoint; stops at the first mismatch.
+  fl replay dump <file.flr> [--json]    Show what an FLR2 file contains.
 
   fl golden check [--json]              Re-run packages/devkit/golden/*.json and compare hashes.
   fl golden update [--force]            Re-record expected hashes (after a SIM_VERSION bump).
@@ -285,7 +288,7 @@ function cmdReplay(a: ParsedArgs, io: Io): number {
       });
       const out = flagStr(a, "out");
       if (out) {
-        writeFileSync(out, out.endsWith(".flr") ? encodeFlr(doc) : stringifyReplayDoc(doc));
+        writeFileSync(out, out.endsWith(".flr") ? writeFlr(docToReplay(doc)) : stringifyReplayDoc(doc));
         const last = doc.checkpoints[doc.checkpoints.length - 1];
         io.out(`recorded ${doc.ticks} ticks (${doc.commands.length} turns) → ${out}; final hash ${hex(last.hash)}`);
       } else io.out(stringifyReplayDoc(doc));
@@ -298,8 +301,46 @@ function cmdReplay(a: ParsedArgs, io: Io): number {
       io.out(flagBool(a, "json") ? JSON.stringify(res, null, 2) : formatReplayDiff(res));
       return res.identical ? 0 : 1;
     }
+    case "verify": {
+      if (!file) throw new UsageError("usage: fl replay verify <file.flr> [--map file.fmap] [--json]");
+      const mapPath = flagStr(a, "map");
+      const verdict = verifyReplay(readFlr(readFileSync(file), basename(file)), {
+        map: mapPath === undefined ? undefined : readFileSync(mapPath),
+      });
+      if (flagBool(a, "json")) io.out(JSON.stringify(verdict, null, 2));
+      else if (verdict.ok)
+        io.out(
+          `OK  ${verdict.ticks} ticks, ${verdict.checkpoints} checkpoints match; final hash ${hex(verdict.finalHash)}`,
+        );
+      else io.out(`FAIL  ${verdict.message}`);
+      return verdict.ok ? 0 : 1;
+    }
+    case "dump": {
+      if (!file) throw new UsageError("usage: fl replay dump <file.flr> [--json]");
+      const replay = readFlr(readFileSync(file), basename(file));
+      const map = replay.map ? { bytes: replay.map.length } : null;
+      if (flagBool(a, "json")) io.out(JSON.stringify({ ...replay, map }, null, 2));
+      else {
+        const d = replay.descriptor;
+        io.out(`${basename(file)}: FLR2, match ${d.matchId}, ${d.mode} on ${d.map.id} (${hex(d.map.hash)})`);
+        io.out(
+          `  sim ${d.versions.sim} / protocol ${d.versions.protocol} / content ${hex(d.versions.content)}, seed ${d.seed}`,
+        );
+        for (const s of d.slots) {
+          const name = replay.names.find((n) => n.slot === s.slot)?.name;
+          io.out(
+            `  slot ${s.slot}  team ${s.team}  ${s.leader}  ${s.bot ?? s.controller}${name === undefined ? "" : `  ${JSON.stringify(name)}`}`,
+          );
+        }
+        io.out(`  ${replay.endTick} ticks, ${replay.turns.length} turns, ${replay.checkpoints.length} checkpoints`);
+        io.out(
+          `  result ${replay.result}, winner team ${replay.winnerTeam}, final hash ${hex(replay.finalHash)}${map ? `, embedded map ${map.bytes} B` : ""}`,
+        );
+      }
+      return 0;
+    }
     default:
-      throw new UsageError("usage: fl replay <run|record|diff> ...");
+      throw new UsageError("usage: fl replay <run|record|diff|verify|dump> ...");
   }
 }
 

@@ -1,263 +1,273 @@
 /**
- * `.flr` binary replay (ADR-0014 §1) — PROVISIONAL devkit implementation.
- *
- * Owned long-term by WS-NET (the relay writes the authoritative file). Until that lands this
- * codec lets tools exchange compact replays. Choices the ADR leaves open, fixed here:
- *   - mapId 0 = procedural gray-box map; then mapHash = width | height << 16.
- *   - body = u32 turnCount, turns…, u32 hashCount, u32 hash × hashCount (hash k is at tick k·hashInterval).
- *   - turn = varint tickDelta (vs previous turn, first vs startTick) | u8 count | count × (u8 slot, command bytes).
- *   - players: one entry per slot; leader/faction/name are placeholders until lobbies exist.
- *   - crc32 covers every byte before it; the whole file is gzipped.
+ * `.flr` files (FLR2, ADR-0027): gzip around the `@faultline/protocol` codec, the bridge to and from
+ * devkit's ReplayDoc, and the playback verifier.
  */
-import { crc32, gunzipSync, gzipSync } from "node:zlib";
-import { type Command, commandSize, readCommand, writeCommand } from "@faultline/protocol";
-import { GOLDEN_FORMAT, type ReplayDoc, ReplayFormatError, type Turn } from "./format.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { CONTENT } from "@faultline/content";
+import { decodeMap, toSimMap } from "@faultline/map";
+import {
+  type Command,
+  decodeReplay,
+  encodeReplay,
+  MAX_REPLAY_BYTES,
+  type MatchDescriptor,
+  PROCEDURAL_MAP_ID,
+  PROCEDURAL_MAP_SIZE,
+  type Replay,
+  ReplayCodecError,
+  type ReplayName,
+  ReplayResult,
+  simConfigFromDescriptor,
+} from "@faultline/protocol";
+import { HASH_INTERVAL_TICKS, type Sim, type SimConfig, type SimMap } from "@faultline/sim";
+import { paths } from "../paths.ts";
+import { newSimFromConfig } from "../sim-adapter.ts";
+import { GOLDEN_FORMAT, type ReplayDoc, ReplayFormatError, type Turn, type Versions } from "./format.ts";
+import { currentVersions } from "./record.ts";
 
-const MAGIC = [0x46, 0x4c, 0x52, 0x31]; // "FLR1"
-export const FLR_FORMAT_VERSION = 1;
-const MODES = ["1v1", "2v2", "3v3", "coop", "blitz", "ffa3", "ffa4"];
-
-class Writer {
-  buf = new Uint8Array(1024);
-  view = new DataView(this.buf.buffer);
-  o = 0;
-  ensure(n: number) {
-    if (this.o + n <= this.buf.length) return;
-    const next = new Uint8Array(Math.max(this.buf.length * 2, this.o + n));
-    next.set(this.buf);
-    this.buf = next;
-    this.view = new DataView(next.buffer);
-  }
-  u8(v: number) {
-    this.ensure(1);
-    this.view.setUint8(this.o++, v);
-  }
-  u16(v: number) {
-    this.ensure(2);
-    this.view.setUint16(this.o, v, true);
-    this.o += 2;
-  }
-  u32(v: number) {
-    this.ensure(4);
-    this.view.setUint32(this.o, v >>> 0, true);
-    this.o += 4;
-  }
-  u64(v: number) {
-    this.ensure(8);
-    this.view.setBigUint64(this.o, BigInt(v), true);
-    this.o += 8;
-  }
-  varint(v: number) {
-    let x = v >>> 0;
-    while (x >= 0x80) {
-      this.u8((x & 0x7f) | 0x80);
-      x >>>= 7;
-    }
-    this.u8(x);
-  }
-  str(s: string, max: number) {
-    const b = new TextEncoder().encode(s).slice(0, max);
-    this.u8(b.length);
-    this.ensure(b.length);
-    this.buf.set(b, this.o);
-    this.o += b.length;
-  }
-  command(c: Command) {
-    this.ensure(commandSize(c));
-    this.o = writeCommand(this.view, this.o, c);
-  }
-  bytes() {
-    return this.buf.slice(0, this.o);
-  }
+export interface MapOptions {
+  /** FMAP bytes to use when the file embeds none. */
+  map?: Uint8Array;
+  /** Where the shipped maps live (default: the repo's maps/). */
+  mapsDir?: string;
 }
 
-class Reader {
-  o = 0;
-  readonly buf: Uint8Array;
-  readonly view: DataView;
-  constructor(buf: Uint8Array) {
-    this.buf = buf;
-    this.view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  }
-  private need(n: number) {
-    if (n < 0 || this.o + n > this.buf.length) throw new ReplayFormatError("unexpected end of replay data");
-  }
-  u8() {
-    this.need(1);
-    return this.view.getUint8(this.o++);
-  }
-  u16() {
-    this.need(2);
-    const v = this.view.getUint16(this.o, true);
-    this.o += 2;
-    return v;
-  }
-  u32() {
-    this.need(4);
-    const v = this.view.getUint32(this.o, true);
-    this.o += 4;
-    return v;
-  }
-  u64() {
-    this.need(8);
-    const v = this.view.getBigUint64(this.o, true);
-    this.o += 8;
-    return Number(v);
-  }
-  varint() {
-    let x = 0;
-    for (let shift = 0; shift < 35; shift += 7) {
-      const b = this.u8();
-      x |= (b & 0x7f) << shift;
-      if (!(b & 0x80)) return x >>> 0;
-    }
-    throw new ReplayFormatError("varint too long");
-  }
-  str() {
-    const n = this.u8();
-    this.need(n);
-    const s = new TextDecoder().decode(this.buf.subarray(this.o, this.o + n));
-    this.o += n;
-    return s;
-  }
-  command(): Command {
-    try {
-      const [c, end] = readCommand(this.view, this.o);
-      this.o = end;
-      return c;
-    } catch (e) {
-      if (e instanceof ReplayFormatError) throw e;
-      throw new ReplayFormatError((e as Error).message);
-    }
-  }
-}
-
-export function encodeFlr(doc: ReplayDoc): Uint8Array {
-  const w = new Writer();
-  for (const b of MAGIC) w.u8(b);
-  w.u16(FLR_FORMAT_VERSION);
-  w.u16(doc.versions.sim);
-  w.u16(doc.versions.protocol);
-  w.u32(doc.versions.content);
-  w.u32(doc.seed);
-  w.u32(0); // mapId: procedural
-  w.u32((doc.config.width & 0xffff) | ((doc.config.height & 0xffff) << 16));
-  w.u8(Math.max(0, MODES.indexOf(doc.mode)));
-  w.u8(0); // events: off
-  w.u8(doc.config.players);
-  for (let p = 0; p < doc.config.players; p++) {
-    w.u8(p);
-    w.u8(p);
-    w.u16(0);
-    w.u8(0);
-    w.u8(p);
-    w.str(`Player ${p + 1}`, 24);
-    w.u32(0);
-  }
-  w.u16(doc.hashInterval);
-  w.u32(0); // startTick
-  w.u64(0); // startedAtUnixMs (0 keeps files reproducible)
-  const turns = doc.commands.filter((t) => t.commands.length > 0);
-  w.u32(turns.length);
-  let prev = 0;
-  for (const t of turns) {
-    if (t.commands.length > 255) throw new ReplayFormatError(`turn ${t.tick} has > 255 commands`);
-    w.varint(t.tick - prev);
-    prev = t.tick;
-    w.u8(t.commands.length);
-    for (const c of t.commands) {
-      w.u8(c.player);
-      w.command(c);
-    }
-  }
-  const hashes = doc.checkpoints.filter((c) => c.tick % doc.hashInterval === 0);
-  w.u32(hashes.length);
-  for (let k = 0; k < hashes.length; k++) {
-    if (hashes[k].tick !== k * doc.hashInterval) throw new ReplayFormatError("checkpoint hashes must be contiguous");
-    w.u32(hashes[k].hash);
-  }
-  const final = doc.checkpoints[doc.checkpoints.length - 1];
-  w.u32(doc.ticks);
-  w.u8(0); // result: unknown
-  w.u8(0); // winnerMask
-  w.u32(final && final.tick === doc.ticks ? final.hash : 0);
-  const body = w.bytes();
-  const out = new Writer();
-  out.ensure(body.length + 4);
-  out.buf.set(body);
-  out.o = body.length;
-  out.u32(crc32(body));
-  return gzipSync(out.bytes(), { level: 9 });
-}
-
-export function decodeFlr(file: Uint8Array, name = "replay.flr"): ReplayDoc {
-  let raw: Uint8Array;
+/** gzip(FLR2). */
+export function writeFlr(replay: Replay): Uint8Array {
   try {
-    raw = gunzipSync(file);
+    return gzipSync(encodeReplay(replay), { level: 9 });
   } catch (e) {
-    throw new ReplayFormatError(`${name}: invalid gzip stream (${(e as Error).message})`);
+    if (e instanceof ReplayCodecError) throw new ReplayFormatError(e.message);
+    throw e;
   }
-  if (raw.length < 8 || MAGIC.some((b, i) => raw[i] !== b)) throw new ReplayFormatError(`${name}: not an FLR1 file`);
-  const crc = new DataView(raw.buffer, raw.byteOffset + raw.length - 4, 4).getUint32(0, true);
-  const body = raw.subarray(0, raw.length - 4);
-  if (crc32(body) !== crc) throw new ReplayFormatError(`${name}: crc32 mismatch (corrupt)`);
-  const r = new Reader(body);
-  r.o = 4;
-  const fmt = r.u16();
-  if (fmt !== FLR_FORMAT_VERSION) throw new ReplayFormatError(`${name}: unsupported formatVersion ${fmt}`);
-  const versions = { sim: r.u16(), protocol: r.u16(), content: r.u32() };
-  const seed = r.u32();
-  const mapId = r.u32();
-  const mapHash = r.u32();
-  if (mapId !== 0) throw new ReplayFormatError(`${name}: authored maps (mapId ${mapId}) are not supported yet`);
-  const mode = MODES[r.u8()] ?? "1v1";
-  r.u8();
-  const players = r.u8();
-  for (let p = 0; p < players; p++) {
-    r.u8();
-    r.u8();
-    r.u16();
-    r.u8();
-    r.u8();
-    r.str();
-    r.u32();
-  }
-  const hashInterval = r.u16();
-  const startTick = r.u32();
-  r.u64();
-  const nTurns = r.u32();
-  const commands: Turn[] = [];
-  let tick = startTick;
-  for (let i = 0; i < nTurns; i++) {
-    tick += r.varint();
-    const n = r.u8();
-    const cmds: Command[] = [];
-    for (let k = 0; k < n; k++) {
-      r.u8();
-      cmds.push(r.command());
+}
+
+/** Reads a gzipped (or already inflated) FLR2 file. Throws only ReplayFormatError. */
+export function readFlr(file: Uint8Array, name = "replay.flr"): Replay {
+  let raw = file;
+  if (file[0] === 0x1f && file[1] === 0x8b) {
+    try {
+      raw = gunzipSync(file, { maxOutputLength: MAX_REPLAY_BYTES });
+    } catch (e) {
+      throw new ReplayFormatError(`${name}: invalid gzip stream (${(e as Error).message})`);
     }
-    commands.push({ tick, commands: cmds });
   }
-  const nHashes = r.u32();
-  const checkpoints = [];
-  for (let k = 0; k < nHashes; k++) checkpoints.push({ tick: k * hashInterval, hash: r.u32() });
-  const endTick = r.u32();
-  r.u8();
-  r.u8();
-  const finalHash = r.u32();
-  if (finalHash !== 0 && !checkpoints.some((c) => c.tick === endTick))
-    checkpoints.push({ tick: endTick, hash: finalHash });
+  try {
+    return decodeReplay(raw);
+  } catch (e) {
+    if (e instanceof ReplayCodecError) throw new ReplayFormatError(`${name}: ${e.message}`);
+    throw e;
+  }
+}
+
+function fnv1a(bytes: Uint8Array): number {
+  let h = 0x811c9dc5;
+  for (const b of bytes) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+  return h;
+}
+
+/**
+ * Builds the sim config for a descriptor, resolving the map by id AND hash: embedded bytes, then
+ * `opts.map`, then the shipped maps. Throws ReplayFormatError; never substitutes another map.
+ */
+export function resolveSimConfig(descriptor: MatchDescriptor, opts: MapOptions = {}): SimConfig {
+  const { id, hash } = descriptor.map;
+  if (id === PROCEDURAL_MAP_ID) return simConfigFromDescriptor<SimMap>(descriptor, null);
+  let bytes = opts.map;
+  if (!bytes) {
+    const path = join(opts.mapsDir ?? join(paths.root, "maps"), `${id}.fmap`);
+    if (!existsSync(path)) throw new ReplayFormatError(`map "${id}" is not embedded and was not found at ${path}`);
+    bytes = readFileSync(path);
+  }
+  const actual = fnv1a(bytes);
+  if (actual !== hash) {
+    throw new ReplayFormatError(`map "${id}" hash mismatch: replay needs ${hex8(hash)}, found ${hex8(actual)}`);
+  }
+  try {
+    const map = decodeMap(new Uint8Array(bytes));
+    return simConfigFromDescriptor(descriptor, { sim: toSimMap(map), biome: map.meta.biome });
+  } catch (e) {
+    throw new ReplayFormatError(`map "${id}": ${(e as Error).message}`);
+  }
+}
+
+const hex8 = (n: number) => `0x${n.toString(16).padStart(8, "0")}`;
+
+function createReplaySim(seed: number, config: SimConfig): Sim {
+  try {
+    return newSimFromConfig({ ...config, seed });
+  } catch (e) {
+    throw new ReplayFormatError(`cannot build the match: ${(e as Error).message}`);
+  }
+}
+
+export type ReplayProblem = "versions" | "map" | "setup" | "tick0" | "checkpoint" | "finalHash";
+
+export type ReplayVerdict =
+  | { ok: true; ticks: number; checkpoints: number; finalHash: number }
+  | { ok: false; problem: ReplayProblem; tick?: number; message: string };
+
+/** ADR-0027 §4: versions, map hash, tick 0, then every checkpoint. Stops at the first mismatch. */
+export function verifyReplay(replay: Replay, opts: MapOptions = {}): ReplayVerdict {
+  const need = replay.descriptor.versions;
+  const have: Versions = currentVersions();
+  if (need.sim !== have.sim || need.protocol !== have.protocol || need.content !== have.content) {
+    const triple = (v: Versions) => `sim ${v.sim} / protocol ${v.protocol} / content ${hex8(v.content)}`;
+    return { ok: false, problem: "versions", message: `replay needs ${triple(need)}; this build is ${triple(have)}` };
+  }
+  let sim: Sim;
+  try {
+    const config = resolveSimConfig(replay.descriptor, { ...opts, map: replay.map ?? opts.map });
+    sim = createReplaySim(replay.descriptor.seed, config);
+  } catch (e) {
+    if (!(e instanceof ReplayFormatError)) throw e;
+    return { ok: false, problem: e.message.startsWith("map ") ? "map" : "setup", message: e.message };
+  }
+
+  const outOfSync = (problem: ReplayProblem, expected: number): ReplayVerdict => ({
+    ok: false,
+    problem,
+    tick: sim.tick,
+    message: `out of sync at tick ${sim.tick}: recorded ${hex8(expected)}, got ${hex8(sim.stateHash())}`,
+  });
+  for (const t of replay.turns) sim.enqueue(t.tick, t.commands);
+  for (const c of replay.checkpoints) {
+    while (sim.tick < c.tick) sim.step();
+    if (sim.stateHash() !== c.hash) return outOfSync(c.tick === 0 ? "tick0" : "checkpoint", c.hash);
+  }
+  while (sim.tick < replay.endTick) sim.step();
+  if (replay.finalHash !== 0 && sim.stateHash() !== replay.finalHash) return outOfSync("finalHash", replay.finalHash);
+  return { ok: true, ticks: replay.endTick, checkpoints: replay.checkpoints.length, finalHash: sim.stateHash() };
+}
+
+export interface RecordReplayOptions extends MapOptions {
+  turns?: Turn[];
+  ticks: number;
+  hashInterval?: number;
+  names?: ReplayName[];
+  /** Store the FMAP in the file (for maps that do not ship with the game). */
+  embedMap?: boolean;
+}
+
+/** Simulates a descriptor and records it, with a checkpoint every `hashInterval` ticks. */
+export function recordReplay(descriptor: MatchDescriptor, o: RecordReplayOptions): Replay {
+  const sim = createReplaySim(descriptor.seed, resolveSimConfig(descriptor, o));
+  const turns = (o.turns ?? []).filter((t) => t.tick < o.ticks);
+  for (const t of turns) sim.enqueue(t.tick, t.commands);
+  const every = o.hashInterval ?? HASH_INTERVAL_TICKS;
+  const checkpoints = [{ tick: 0, hash: sim.stateHash() }];
+  while (sim.tick < o.ticks) {
+    sim.step();
+    if (sim.tick % every === 0 || sim.tick === o.ticks) checkpoints.push({ tick: sim.tick, hash: sim.stateHash() });
+  }
+  const outcome = sim.outcome;
+  const replay: Replay = {
+    descriptor,
+    startedAtUnixMs: 0,
+    names: o.names ?? [],
+    turns,
+    checkpoints,
+    endTick: o.ticks,
+    result: outcome
+      ? { elimination: ReplayResult.Elimination, control: ReplayResult.Control, timeout: ReplayResult.Timeout }[
+          outcome.reason
+        ]
+      : ReplayResult.Unknown,
+    winnerTeam: outcome?.winnerTeam ?? -1,
+    finalHash: checkpoints[checkpoints.length - 1].hash,
+  };
+  if (o.embedMap && o.map) replay.map = o.map;
+  return replay;
+}
+
+/** The FLR2 view of a replay as a devkit ReplayDoc, so `run` and `diff` treat both file kinds alike. */
+export function replayToDoc(replay: Replay, name: string, opts: MapOptions = {}): ReplayDoc {
+  const d = replay.descriptor;
+  const simConfig = resolveSimConfig(d, { ...opts, map: replay.map ?? opts.map });
+  const checkpoints = [...replay.checkpoints];
+  if (replay.finalHash !== 0 && checkpoints.at(-1)?.tick !== replay.endTick) {
+    checkpoints.push({ tick: replay.endTick, hash: replay.finalHash });
+  }
   return {
     format: GOLDEN_FORMAT,
     name,
     description: "",
-    versions,
-    seed,
-    mode,
-    config: { width: mapHash & 0xffff, height: mapHash >>> 16, players },
-    ticks: endTick,
-    hashInterval,
-    commands,
+    versions: { ...d.versions },
+    seed: d.seed,
+    mode: d.mode,
+    config: {
+      width: simConfig.map?.width ?? simConfig.width ?? PROCEDURAL_MAP_SIZE,
+      height: simConfig.map?.height ?? simConfig.height ?? PROCEDURAL_MAP_SIZE,
+      players: d.slots.length,
+      startingSupply: d.rules.startingSupply,
+    },
+    ticks: replay.endTick,
+    hashInterval: HASH_INTERVAL_TICKS,
+    commands: replay.turns,
     checkpoints,
+    match: { descriptor: d, simConfig },
+  };
+}
+
+/**
+ * A scripted (procedural, default-leader) ReplayDoc as an FLR2 replay. Refuses a config that a
+ * MatchDescriptor cannot express, so the file always plays back to the same hashes.
+ */
+export function docToReplay(doc: ReplayDoc): Replay {
+  if (doc.match) throw new ReplayFormatError(`${doc.name}: already an FLR2 replay`);
+  const { width, height, players, startingSupply, chargeTerraform, ...rest } = doc.config;
+  const mode = players === 2 ? "1v1" : players === 4 ? "2v2" : players === 6 ? "3v3" : undefined;
+  if (
+    !mode ||
+    width !== PROCEDURAL_MAP_SIZE ||
+    height !== PROCEDURAL_MAP_SIZE ||
+    chargeTerraform === false ||
+    Object.keys(rest).length > 0
+  ) {
+    throw new ReplayFormatError(
+      `${doc.name}: FLR2 needs 2, 4 or 6 players on a ${PROCEDURAL_MAP_SIZE}x${PROCEDURAL_MAP_SIZE} map with charged terraform; write .json instead`,
+    );
+  }
+  // The sim's own defaults for unnamed players: leaders alternate factions, teams alternate.
+  const leader = (slot: number) => {
+    const faction = slot % 2 === 0 ? "vanguard" : "verdant";
+    return (CONTENT.leaders.find((l) => l.faction === faction) ?? CONTENT.leaders[0]).id;
+  };
+  const turns = new Map<number, Command[]>();
+  for (const t of doc.commands) {
+    if (t.tick < doc.ticks) turns.set(t.tick, [...(turns.get(t.tick) ?? []), ...t.commands]);
+  }
+  const checkpoints = doc.checkpoints.filter((c) => c.tick <= doc.ticks);
+  const last = checkpoints.at(-1);
+  return {
+    descriptor: {
+      v: 1,
+      matchId: "local",
+      versions: { ...doc.versions },
+      seed: doc.seed,
+      mode,
+      map: { id: PROCEDURAL_MAP_ID, hash: 0 },
+      slots: Array.from({ length: players }, (_, slot) => ({
+        slot,
+        team: slot % 2,
+        leader: leader(slot),
+        controller: "human" as const,
+      })),
+      rules: {
+        disasters: "off",
+        startingSupply: startingSupply ?? CONTENT.rules.startingSupply,
+        allowUnitlessTerraform: true,
+      },
+    },
+    startedAtUnixMs: 0,
+    names: [],
+    turns: [...turns].map(([tick, commands]) => ({ tick, commands })),
+    checkpoints,
+    endTick: doc.ticks,
+    result: ReplayResult.Unknown,
+    winnerTeam: -1,
+    finalHash: last?.tick === doc.ticks ? last.hash : 0,
   };
 }

@@ -22,6 +22,7 @@
     "@faultline/arena": "workspace:*",
     "@faultline/content": "workspace:*",
     "@faultline/fixed": "workspace:*",
+    "@faultline/map": "workspace:*",
     "@faultline/protocol": "workspace:*",
     "@faultline/sim": "workspace:*"
   }
