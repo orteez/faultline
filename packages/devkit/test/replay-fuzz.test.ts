@@ -12,7 +12,11 @@ import {
   type Turn,
 } from "../src/replay/format.ts";
 
-const FC_OPTS = { numRuns: 300, seed: 20261216 } as const;
+// The nightly workflow raises FC_NUM_RUNS and varies FC_SEED (ADR-0022).
+const FC_OPTS = {
+  numRuns: Number(process.env.FC_NUM_RUNS || 300),
+  seed: Number(process.env.FC_SEED || 20261216),
+};
 
 const u8 = fc.integer({ min: 0, max: 0xff });
 const u16 = fc.integer({ min: 0, max: 0xffff });
