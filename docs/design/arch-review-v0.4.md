@@ -11,6 +11,13 @@ what happened. Each piece has unit tests, but no automated test runs the client 
 
 Fix F1–F9 before inviting players. ADR-0026, 0028 and 0029 cover them and should share one `PROTOCOL_VERSION` 3 bump.
 
+## Status on `feat/v0.4-online-hardening`
+
+The findings below describe commit `9453b89`. F1–F12 are addressed on this branch; F13 (online bots, ADR-0032) is not yet.
+Still open: the arena balance and match-length gates, the v0.3 desync gate (to be rerun), and the gaps in ADR
+verification listed in `tests/determinism-e2e/real-relay` (reconnect at tick 24,500, spectating at minute 21, a corrupted
+snapshot, an altered map, upload retry and SIGTERM in a browser).
+
 ## Findings
 
 *Reproduced* means a script showed it against the real sim, client class, or relay and api binaries. *Read* means it
