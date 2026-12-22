@@ -61,6 +61,10 @@ export class Client {
   readonly errors: string[] = [];
   /** `resumeState` control frames received, newest last. */
   readonly resumeStates: { tick: number; data: string | null }[] = [];
+  /** `botHost` / `botHostEnd` control frames received, newest last. */
+  readonly botHosts: { type: string; slot: number }[] = [];
+  /** Player commands in the turns received: the turn and the slot they act for. */
+  readonly commands: { tick: number; player: number }[] = [];
   /** Slot handovers in the turns received, newest last. */
   readonly controls: { slot: number; ai: boolean }[] = [];
 
@@ -75,12 +79,16 @@ export class Client {
           const frame = decodeMessage(new Uint8Array(payload));
           if (frame.type !== MsgType.Turn) return;
           for (const cmd of frame.commands) {
-            if (cmd.kind !== CommandKind.PlayerControl) continue;
+            if (cmd.kind !== CommandKind.PlayerControl) {
+              this.commands.push({ tick: frame.tick, player: cmd.player });
+              continue;
+            }
             this.controls.push({ slot: cmd.slot, ai: cmd.mode === PlayerControlMode.Ai });
           }
           return;
         }
-        const msg = JSON.parse(payload) as { type: string; tick: number; data: string | null };
+        const msg = JSON.parse(payload) as { type: string; tick: number; data: string | null; slot: number };
+        if (msg.type === "botHost" || msg.type === "botHostEnd") this.botHosts.push(msg);
         if (msg.type === "resumeState") this.resumeStates.push(msg);
       }),
     );
@@ -224,9 +232,15 @@ export interface Lobby {
 
 /**
  * Create, join by code, pick a leader, ready and launch, all through the multiplayer panel. `clients[0]` hosts and
- * slots follow join order. Each entry of `leaders` is picked in the lobby.
+ * slots follow join order. Each entry of `leaders` is picked in the lobby. In coop, the host then fills the slots
+ * after the last client with `bots`.
  */
-export async function launchLobby(clients: Client[], mode: "1v1" | "2v2", leaders: string[]): Promise<Lobby> {
+export async function launchLobby(
+  clients: Client[],
+  mode: "1v1" | "2v2" | "coop",
+  leaders: string[],
+  bots: string[] = [],
+): Promise<Lobby> {
   const [host, ...guests] = clients;
   // The host navigates to the match as soon as it has this reply, so read it on the way through.
   let reply: { matchId: string; descriptor: MatchDescriptor } | null = null;
@@ -248,6 +262,13 @@ export async function launchLobby(clients: Client[], mode: "1v1" | "2v2", leader
   }
   for (const [i, client] of clients.entries()) {
     await client.modal.getByLabel("Leader").selectOption(leaders[i]);
+  }
+  for (const [i, bot] of bots.entries()) {
+    const slot = clients.length + i + 1;
+    const difficulty = host.modal.getByLabel(`Bot difficulty for slot ${slot}`);
+    await difficulty.selectOption(bot);
+    await difficulty.locator("xpath=..").getByRole("button", { name: "Add bot" }).click();
+    await expect(host.modal.getByText(`${slot} · Team 2 · Bot (${bot})`)).toBeVisible();
   }
   // A pick clears `ready`, so everyone picks before anyone readies.
   const leaderName = (id: string) => new RegExp(`· ${id} ·`, "i");
@@ -295,7 +316,7 @@ export async function storedResult(matchId: string): Promise<StoredResult> {
 }
 
 /** The official replay, once the relay has delivered it. */
-export async function storedReplay(matchId: string): Promise<Uint8Array> {
+export async function storedReplay(matchId: string, timeout = 30_000): Promise<Uint8Array> {
   let body: Uint8Array | null = null;
   await expect
     .poll(
@@ -304,7 +325,7 @@ export async function storedReplay(matchId: string): Promise<Uint8Array> {
         if (res.ok) body = new Uint8Array(await res.arrayBuffer());
         return res.status;
       },
-      { message: "stored replay", timeout: 30_000 },
+      { message: "stored replay", timeout },
     )
     .toBe(200);
   return body as unknown as Uint8Array;

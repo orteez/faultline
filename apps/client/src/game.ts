@@ -472,8 +472,8 @@ export async function startGame(
   let matchHudRef: MatchHud | null = null;
 
   /** The API takes shipped maps only; anything else leaves the choice to it. */
-  const resolveOnlineMap = (mode: "1v1" | "2v2"): string | undefined => {
-    if (mode === "2v2" && (mapId === "sunlit-canyon" || mapId === "crystal-marsh")) return "snow-ridge";
+  const resolveOnlineMap = (mode: "1v1" | "2v2" | "coop"): string | undefined => {
+    if (mode !== "1v1" && (mapId === "sunlit-canyon" || mapId === "crystal-marsh")) return "snow-ridge";
     return SHIPPED_ONLINE_MAPS.has(mapId) ? mapId : undefined;
   };
 
@@ -589,6 +589,7 @@ export async function startGame(
     onPickLeader: (leader) => void lobby.pick({ leader }),
     onPickSlot: (slot) => void lobby.pick({ slot }),
     onReady: (ready) => void lobby.ready(ready),
+    onSetBot: (slot, bot) => void lobby.setBot(slot, bot),
     onLaunchMatch: () => void lobby.launch(),
     onLeaveLobby: () => {
       lobby.leave();
@@ -601,7 +602,7 @@ export async function startGame(
       void lobby.create({
         mapId: resolveOnlineMap(mode),
         mode,
-        maxPlayers: mode === "2v2" ? 4 : 2,
+        maxPlayers: mode === "1v1" ? 2 : 4,
         disasters: disastersMode,
         fog: multiplayerPanel.selectedFog,
         leader: multiplayerPanel.selectedLeader,

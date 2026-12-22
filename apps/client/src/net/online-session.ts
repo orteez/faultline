@@ -28,6 +28,9 @@ export type SessionSim = Pick<
   SimClient,
   | "turn"
   | "setInputDelay"
+  | "botHost"
+  | "botHostEnd"
+  | "onBotCommands"
   | "restore"
   | "requestSnapshot"
   | "requestDesyncDump"
@@ -125,6 +128,8 @@ export class OnlineSession {
       onMatchEnd: (msg) => {
         this.matchEnd = msg;
       },
+      onBotHost: (msg) => this.run((sim) => sim.botHost(msg.slot, msg.bot)),
+      onBotHostEnd: (slot) => this.run((sim) => sim.botHostEnd(slot)),
       onReject: (_msg, friendly) => {
         this.rejectText = friendly;
       },
@@ -150,6 +155,9 @@ export class OnlineSession {
       if (!player) return;
       relay.sendHash(tick, hash);
       this.retryHandBack(tick, hash);
+    };
+    sim.onBotCommands = (batch) => {
+      if (player) relay.submit(batch.targetTick, batch.commands);
     };
     sim.onHeartbeat = () => {
       relay.sendHeartbeat();

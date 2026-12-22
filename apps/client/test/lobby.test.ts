@@ -64,6 +64,7 @@ function setup(script: Partial<Record<"create" | "join" | "get" | "ready" | "lau
       joinMatch: () => next("join"),
       getMatch: () => next("get"),
       pickSlot: () => next("ready"),
+      setBot: () => next("ready"),
       setReady: () => next("ready"),
       launchMatch: () => next("launch"),
       leaveLobby: async (code) => {

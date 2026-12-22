@@ -142,11 +142,18 @@ and `ParseControl` (Go). Integers are u32 unless stated. `tick` and `hash` follo
 | `caughtUp`         | client → relay | `tick` `hash`                       | Slot returns to the human only if the hash matches                                                                               |
 | `matchResult`      | client → relay | `tick` `winnerTeam` `reason` `hash` | `winnerTeam` -1..7 (-1 draw); `reason`: `elimination`, `control`, `timeout`                                                      |
 | `matchEnd`         | relay → client | `reason` `winnerTeam` `tick`        | No TURNs follow. `reason`: `result`, `unresolved`, `abandoned`, `desync`, `time_limit`, `relay_shutdown`; `winnerTeam` -1 = none |
+| `botHost`          | relay → client | `slot` `bot`                        | Run the bot of `slot` (0..7; `bot` is its difficulty) and SUBMIT for it (ADR-0032)                                               |
+| `botHostEnd`       | relay → client | `slot`                              | Stop running it                                                                                                                  |
 
 `resumeState` **always** follows a resume or spectate `welcome`, and may arrive on a live connection to resync an
 outlier. `data` is a base64 snapshot (at most 2 MiB decoded) or `null`; when `null`, `tick` and `hash` are 0 and the
 client builds tick 0 from the descriptor. TURNs `tick .. currentTurn - 1` follow. The receiver recomputes the state
 hash and answers `snapshotRejected` if it differs (ADR-0029).
+
+**Bot host (ADR-0032).** One connected human runs every `controller: "bot"` slot: at first the lowest human slot. It
+keeps them while it stays connected and in control of its own slot, then the relay picks the lowest one that is. A
+dropped socket ends the role, so a resumed client runs no bot until it gets `botHost` again. Bot slots send no tick-0
+hash, checkpoint hashes or results, and do not count toward any quorum.
 
 `start`, `inputDelay`, `desync`, `quickPing`, `snapshotRequest{tick}` (names a future checkpoint),
 `snapshotUpload{tick, hash, dataBase64}`, `chat`, ... are unchanged and defined by the relay. The legacy JSON
@@ -173,7 +180,11 @@ The relay is the ordering authority. For every sim tick it emits exactly one TUR
 (possibly with `cmdCount = 0`). Clients may only simulate tick `T` after receiving
 TURN `T`. Commands inside a TURN are applied in the order they appear. The relay
 orders them by arrival time and **overwrites the `player` byte of every command
-with the sender's authenticated `playerId`** before forwarding.
+with the sender's authenticated `playerId`** before forwarding. The one exception:
+the bot host (§2.3) acts for a bot slot by sending it as `player`. A SUBMIT that
+names a bot slot must name that one slot in every command and come from the bot
+host, or the relay drops it whole. Each bot slot has a player's own rate, per-turn
+and replay limits.
 
 ### SUBMIT
 

@@ -118,6 +118,8 @@ func buildControlFile(t *testing.T) controlFile {
 		{"caught_up", CaughtUp{Type: "caughtUp", Tick: 1300, Hash: 0xFFFFFFFF}},
 		{"match_result_draw", MatchResult{Type: "matchResult", Tick: 72000, WinnerTeam: -1, Reason: "timeout", Hash: 5}},
 		{"match_end", MatchEnd{Type: "matchEnd", Reason: EndDesync, WinnerTeam: -1, Tick: 50}},
+		{"bot_host", BotHost{Type: "botHost", Slot: 3, Bot: "hard"}},
+		{"bot_host_end", BotHostEnd{Type: "botHostEnd", Slot: 3}},
 	} {
 		b, err := json.Marshal(v.msg)
 		if err != nil {
@@ -138,6 +140,9 @@ func buildControlFile(t *testing.T) controlFile {
 		{"bad_result_reason", `{"type":"matchResult","tick":1,"winnerTeam":0,"reason":"desync","hash":1}`},
 		{"bad_end_reason", `{"type":"matchEnd","reason":"timeout","winnerTeam":0,"tick":1}`},
 		{"key_case", `{"type":"caughtUp","Tick":1,"hash":0}`},
+		{"bot_host_bad_slot", `{"type":"botHost","slot":8,"bot":"hard"}`},
+		{"bot_host_no_bot", `{"type":"botHost","slot":1}`},
+		{"bot_host_end_no_slot", `{"type":"botHostEnd"}`},
 	} {
 		f.Invalid = append(f.Invalid, v)
 	}

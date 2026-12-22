@@ -16,7 +16,10 @@ type member struct {
 	displayName string
 	leader      string
 	ready       bool
+	bot         string // a difficulty: the slot is a bot and accountID is ""
 }
+
+func (m member) filled() bool { return m.accountID != "" || m.bot != "" }
 
 type lobby struct {
 	setup
@@ -36,7 +39,7 @@ func (lb *lobby) seatOf(accountID string) int {
 }
 
 func (lb *lobby) open() int {
-	return slices.IndexFunc(lb.slots, func(m member) bool { return m.accountID == "" })
+	return slices.IndexFunc(lb.slots, func(m member) bool { return !m.filled() })
 }
 
 // touch extends a lobby that has not launched.
@@ -54,6 +57,7 @@ type slotView struct {
 	Leader      string `json:"leader,omitempty"`
 	Ready       bool   `json:"ready"`
 	Host        bool   `json:"host"`
+	Bot         string `json:"bot,omitempty"`
 }
 
 type lobbyView struct {
@@ -82,12 +86,11 @@ func (lb *lobby) viewLocked(accountID string) lobbyView {
 		MaxPlayers: lb.players, Versions: lb.versions, Status: "open", Slots: make([]slotView, len(lb.slots)),
 	}
 	for i, m := range lb.slots {
-		occupied := m.accountID != ""
 		v.Slots[i] = slotView{
-			Slot: i, Team: lb.team(i), Occupied: occupied, DisplayName: m.displayName, Leader: m.leader,
-			Ready: m.ready, Host: occupied && m.accountID == lb.host,
+			Slot: i, Team: lb.team(i, m.bot != ""), Occupied: m.filled(), DisplayName: m.displayName, Leader: m.leader,
+			Ready: m.ready, Host: m.accountID != "" && m.accountID == lb.host, Bot: m.bot,
 		}
-		if occupied {
+		if m.filled() {
 			v.PlayerCount++
 		}
 	}
@@ -226,6 +229,7 @@ type memberRequest struct {
 	Leader   string   `json:"leader"`
 	Slot     *int     `json:"slot"`
 	Ready    *bool    `json:"ready"`
+	Bot      string   `json:"bot"`
 }
 
 // lobbyAction runs change on an unlaunched lobby under the lock. change returns
@@ -314,7 +318,7 @@ func (s *Server) handlePickSlot(w http.ResponseWriter, r *http.Request) {
 			if *req.Slot < 0 || *req.Slot >= len(lb.slots) {
 				return http.StatusBadRequest, "invalid_slot"
 			}
-			if lb.slots[*req.Slot].accountID != "" {
+			if lb.slots[*req.Slot].filled() {
 				return http.StatusConflict, "slot_taken"
 			}
 			lb.slots[seat] = member{}
@@ -335,6 +339,45 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 		return 0, ""
 	})
 }
+
+// handleSetBot lets the host put a bot in a free coop slot, change it, or (with
+// an empty bot) remove it. Bot slots are always ready and never ranked (ADR-0032).
+func (s *Server) handleSetBot(w http.ResponseWriter, r *http.Request) {
+	s.lobbyAction(w, r, func(lb *lobby, accountID, _ string, req memberRequest) (int, string) {
+		_, status, code := seated(lb, accountID)
+		switch {
+		case status != 0:
+			return status, code
+		case lb.host != accountID:
+			return http.StatusForbidden, "not_host"
+		case lb.mode != protocol.ModeCoop:
+			return http.StatusConflict, "bots_need_coop"
+		case req.Slot == nil || *req.Slot < 0 || *req.Slot >= len(lb.slots):
+			return http.StatusBadRequest, "invalid_slot"
+		case req.Bot != "" && !botNames[req.Bot]:
+			return http.StatusBadRequest, "invalid_bot"
+		case lb.slots[*req.Slot].accountID != "":
+			return http.StatusConflict, "slot_taken"
+		}
+		next := member{}
+		if req.Bot != "" {
+			leader := req.Leader
+			if leader == "" {
+				leader = botLeaders[*req.Slot%len(botLeaders)]
+			}
+			next = member{displayName: "Bot", leader: leader, ready: true, bot: req.Bot}
+		}
+		lb.slots[*req.Slot] = next
+		for i := range lb.slots { // the match changed under them
+			if lb.slots[i].accountID != "" {
+				lb.slots[i].ready = false
+			}
+		}
+		return 0, ""
+	})
+}
+
+var botLeaders = []string{"mara", "sylva", "vex"}
 
 // handleLeave frees the caller's slot. The host role moves to the lowest
 // occupied slot; an empty lobby is deleted.
@@ -392,14 +435,14 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	lb.launching = true
 	// A launched lobby lives for the ticket lifetime so members can collect.
 	lb.expiresAt = s.now().Add(matchedTTL)
-	leaders := make([]string, len(lb.slots))
+	seats := make([]seat, len(lb.slots))
 	for i, m := range lb.slots {
-		leaders[i] = m.leader
+		seats[i] = seat{leader: m.leader, bot: m.bot}
 	}
 	matchID, st := lb.matchID, lb.setup
 	s.mu.Unlock()
 
-	d, err := s.freeze(r.Context(), matchID, st, leaders)
+	d, err := s.freeze(r.Context(), matchID, st, seats)
 
 	s.mu.Lock()
 	if err != nil {
