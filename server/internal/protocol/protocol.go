@@ -13,7 +13,7 @@ import (
 
 // ProtocolVersion is the wire format version. Mirrors PROTOCOL_VERSION in
 // @faultline/protocol.
-const ProtocolVersion = 3
+const ProtocolVersion = 4
 
 // MsgType is the first byte of every binary frame.
 type MsgType uint8

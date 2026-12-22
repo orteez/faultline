@@ -67,6 +67,12 @@ export function registerBotFactory(factory: BotFactory): void {
 }
 
 const MATCH_STATE_INTERVAL_TICKS = 4;
+/** Ticks between a bot's thinks, unless an `AiPlayerSpec` says otherwise. */
+const BOT_INTERVAL_TICKS = 10;
+/** A hosted bot sits out while this many turns are waiting: its commands would arrive stale. */
+const BOT_MAX_BACKLOG = 5;
+/** Matches the relay's per-turn command cap; a longer batch is spread over later turns. */
+const BOT_COMMANDS_PER_TURN = 16;
 const MAX_RECORDED_TURNS = 20_000;
 
 /** Everything the host needs from its environment. Tests pass a fake clock here. */
@@ -110,6 +116,8 @@ export class SimHost {
   private readonly env: HostEnv;
   private readonly botFactoryOverride: BotFactory | undefined;
   private readonly aiDrivers: { slot: number; interval: number; drive: BotDriver }[] = [];
+  /** Lockstep mode: bots this client runs for the match (ADR-0032), by slot. */
+  private readonly hosted: { slot: number; name: string; drive: BotDriver }[] = [];
   private outcomeSent = false;
   private viewAll = false;
   /** The fog last posted, to post only changes. */
@@ -187,6 +195,12 @@ export class SimHost {
         this.turns.set(msg.tick, msg.commands);
         this.schedule(0);
         return;
+      case "botHost":
+        this.hostBot(msg.slot, msg.bot);
+        return;
+      case "botHostEnd":
+        this.endBotHost(msg.slot);
+        return;
       case "inputDelay":
         this.delay = Math.max(0, msg.ticks | 0);
         return;
@@ -242,6 +256,7 @@ export class SimHost {
     this.pool.length = 0;
     this.allocatedBuffers = 0;
     this.aiDrivers.length = 0;
+    this.hosted.length = 0;
     this.outcomeSent = false;
     this.viewAll = msg.viewAll === true;
     this.sentFog = null;
@@ -285,7 +300,7 @@ export class SimHost {
         if (ai.slot < 0 || ai.slot >= s.config.players) continue;
         this.aiDrivers.push({
           slot: ai.slot,
-          interval: Math.max(1, ai.intervalTicks ?? 10),
+          interval: Math.max(1, ai.intervalTicks ?? BOT_INTERVAL_TICKS),
           drive: factory(ai.slot, ai.bot, msg.config.seed),
         });
       }
@@ -322,6 +337,38 @@ export class SimHost {
     this.relayRef?.start(this.simClockMs, s.tick);
     if (!this.running) this.relayRef?.pause();
     this.schedule(0);
+  }
+
+  private hostBot(slot: number, name: string): void {
+    const s = this.simRef;
+    const factory = this.botFactoryOverride ?? registeredBotFactory;
+    if (this.mode !== "lockstep" || !s || !factory || slot < 0 || slot >= s.config.players) return;
+    const drive = factory(slot, name, s.config.seed);
+    this.endBotHost(slot);
+    this.hosted.push({ slot, name, drive });
+    this.hosted.sort((a, b) => a.slot - b.slot);
+  }
+
+  private endBotHost(slot: number | null): void {
+    for (let i = this.hosted.length - 1; i >= 0; i--) {
+      if (slot === null || this.hosted[i].slot === slot) this.hosted.splice(i, 1);
+    }
+  }
+
+  private driveHostedBots(s: Sim): void {
+    if (s.outcome || this.catchUp || this.turns.has(s.tick + BOT_MAX_BACKLOG)) return;
+    for (const bot of this.hosted) {
+      if (s.tick % BOT_INTERVAL_TICKS !== bot.slot % BOT_INTERVAL_TICKS) continue;
+      const commands = bot.drive(s).map((c) => ({ ...c, player: bot.slot }));
+      for (let i = 0; i < commands.length; i += BOT_COMMANDS_PER_TURN) {
+        this.env.post({
+          type: "botCommands",
+          slot: bot.slot,
+          targetTick: s.tick + this.delay + i / BOT_COMMANDS_PER_TURN,
+          commands: commands.slice(i, i + BOT_COMMANDS_PER_TURN),
+        });
+      }
+    }
   }
 
   private advanceClock(now: number): void {
@@ -440,6 +487,8 @@ export class SimHost {
       }
     }
     this.simRef = restored;
+    // Hosted bots start over from the restored state.
+    for (const bot of [...this.hosted]) this.hostBot(bot.slot, bot.name);
     this.outcomeSent = restored.outcome !== null;
     // Drop stale turns strictly before restored.tick; retain any future live turns.
     for (const tick of [...this.turns.keys()]) {
@@ -688,6 +737,7 @@ export class SimHost {
             }
           }
         }
+        this.driveHostedBots(s);
         this.publishTick(s);
         stepped++;
       }

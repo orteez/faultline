@@ -11,7 +11,10 @@ import type { RelayConnectionState } from "../net/relay-client.ts";
 import { formatTickTime } from "../replay/client-replay.ts";
 import type { StoredReplayMeta } from "../replay/replay-store.ts";
 
-export type LobbyMode = "1v1" | "2v2";
+export type LobbyMode = "1v1" | "2v2" | "coop";
+
+/** Difficulties a coop host may add. */
+export const LOBBY_BOTS = ["easy", "normal", "hard", "brutal"] as const;
 
 export interface NetworkStatusInput {
   inMultiplayer: boolean;
@@ -45,6 +48,9 @@ export interface LobbySlotRow {
   text: string;
   /** An empty slot a seated player may move to. */
   canMove: boolean;
+  /** The coop host may put a bot here, or take this one out. */
+  canAddBot?: boolean;
+  canRemoveBot?: boolean;
 }
 
 export interface LobbyView {
@@ -64,9 +70,17 @@ export function formatLobby(lobby: Lobby): LobbyView {
   const full = lobby.slots.every((s) => s.occupied);
   const allReady = full && lobby.slots.every((s) => s.ready);
   const isHost = mine?.host === true;
+  const managesBots = open && isHost && lobby.mode === "coop";
   const rows = lobby.slots.map((s) => {
     const prefix = `${s.slot + 1} · Team ${s.team + 1} · `;
-    if (!s.occupied) return { slot: s.slot, text: `${prefix}open`, canMove: open && mine !== undefined };
+    if (!s.occupied) {
+      const row = { slot: s.slot, text: `${prefix}open`, canMove: open && mine !== undefined };
+      return managesBots ? { ...row, canAddBot: true } : row;
+    }
+    if (s.bot) {
+      const row = { slot: s.slot, text: `${prefix}Bot (${s.bot}) · ${leaderName(s.leader)}`, canMove: false };
+      return managesBots ? { ...row, canRemoveBot: true } : row;
+    }
     const tags = [s.slot === lobby.yourSlot ? "you" : "", s.host ? "host" : ""].filter(Boolean).join(", ");
     const name = `${s.displayName || "Player"}${tags ? ` (${tags})` : ""}`;
     const state = s.ready ? "ready" : "not ready";
@@ -114,6 +128,8 @@ export interface MultiplayerPanelOptions {
   onPickLeader?: (leader: string) => void;
   onPickSlot?: (slot: number) => void;
   onReady?: (ready: boolean) => void;
+  /** Coop host: add a bot of this difficulty to `slot`, or remove it (`""`). */
+  onSetBot?: (slot: number, bot: string) => void;
   onLeaveLobby?: () => void;
   onCreateMatch?: (mode: LobbyMode) => void;
   onJoinMatch?: (code: string) => void;
@@ -343,6 +359,8 @@ export class MultiplayerPanel {
   private readonly leaderSelect: HTMLSelectElement | null = null;
   private readonly fogBox: HTMLInputElement | null = null;
   private renderedSlots = "";
+  /** Difficulty picked per open slot: the rows are rebuilt whenever anyone joins or readies. */
+  private readonly botChoice = new Map<number, string>();
   private readonly quickPlayBtn: HTMLButtonElement | null = null;
   private readonly cancelQueueBtn: HTMLButtonElement | null = null;
   private readonly queueStatusText: HTMLElement | null = null;
@@ -439,7 +457,7 @@ export class MultiplayerPanel {
     const modeSection = this.makeSection("Mode");
     const modeRow = document.createElement("div");
     Object.assign(modeRow.style, { display: "flex", alignItems: "center", gap: "8px" });
-    for (const mode of ["1v1", "2v2"] as const) {
+    for (const mode of ["1v1", "2v2", "coop"] as const) {
       const btn = this.makeButton(mode, () => {
         if (this._selectedMode === mode) return;
         this.opts.onUiClick?.();
@@ -852,8 +870,7 @@ export class MultiplayerPanel {
     }
     if (this.quickPlayBtn && this.cancelQueueBtn && this.queueStatusText) {
       const queuing = Boolean(s.queuing);
-      this.quickPlayBtn.disabled = queuing;
-      this.quickPlayBtn.style.opacity = queuing ? "0.55" : "1";
+      this.syncQuickPlay();
       this.cancelQueueBtn.style.display = queuing ? "inline-flex" : "none";
       this.queueStatusText.textContent = queuing ? (s.queueText ?? "Searching for opponent…") : "";
     }
@@ -983,6 +1000,31 @@ export class MultiplayerPanel {
         });
         line.appendChild(move);
       }
+      if (row.canAddBot) {
+        const difficulty = document.createElement("select");
+        difficulty.setAttribute("aria-label", `Bot difficulty for slot ${row.slot + 1}`);
+        for (const bot of LOBBY_BOTS) {
+          const option = document.createElement("option");
+          option.value = bot;
+          option.textContent = bot;
+          difficulty.appendChild(option);
+        }
+        difficulty.value = this.botChoice.get(row.slot) ?? "normal";
+        difficulty.addEventListener("change", () => this.botChoice.set(row.slot, difficulty.value));
+        const add = this.makeButton("Add bot", () => {
+          this.opts.onUiClick?.();
+          this.opts.onSetBot?.(row.slot, difficulty.value);
+        });
+        line.append(difficulty, add);
+      }
+      if (row.canRemoveBot) {
+        line.appendChild(
+          this.makeButton("Remove bot", () => {
+            this.opts.onUiClick?.();
+            this.opts.onSetBot?.(row.slot, "");
+          }),
+        );
+      }
       this.slotList.appendChild(line);
     }
   }
@@ -998,6 +1040,15 @@ export class MultiplayerPanel {
     if (this.quickPlayBtn) {
       this.quickPlayBtn.textContent = `Quick Play ${this._selectedMode}`;
     }
+    this.syncQuickPlay();
+  }
+
+  /** Coop is private lobbies only: its bots are chosen there. */
+  private syncQuickPlay(): void {
+    if (!this.quickPlayBtn) return;
+    const off = Boolean(this._lobbyState.queuing) || this._selectedMode === "coop";
+    this.quickPlayBtn.disabled = off;
+    this.quickPlayBtn.style.opacity = off ? "0.55" : "1";
   }
 
   private renderRecentReplays(): void {

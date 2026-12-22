@@ -153,6 +153,8 @@ var (
 	ErrSnapshotConflict = errors.New("relay: snapshot hash conflicts with checkpoint")
 	ErrBadResult        = errors.New("relay: invalid match result")
 	ErrNotCaughtUp      = errors.New("relay: caughtUp does not match a recent checkpoint")
+	ErrNotBotHost       = errors.New("relay: only the bot host may submit for a bot slot")
+	ErrMixedActors      = errors.New("relay: one batch may act for one slot only")
 )
 
 // Phase is a room's lifecycle state.
@@ -231,6 +233,7 @@ type Room struct {
 	versions   *protocol.Versions
 	slots      []*slot
 	phase      Phase
+	botHost    int // slot running the bots; noHost = none
 	createdAt  time.Time
 	startedAt  time.Time
 	endedAt    time.Time
@@ -270,6 +273,7 @@ func NewRoom(id string, cfg Config, clock Clock) *Room {
 		perTurn:     map[uint32][]int{},
 		checkpoints: map[uint32]*checkpoint{},
 		delay:       cfg.MinInputDelay,
+		botHost:     noHost,
 	}
 	if cfg.Descriptor != nil {
 		r.desc = *cfg.Descriptor
@@ -281,7 +285,11 @@ func NewRoom(id string, cfg Config, clock Clock) *Room {
 		r.standIn = true
 	}
 	for _, s := range r.desc.Slots {
-		r.slots = append(r.slots, &slot{bot: s.Controller == protocol.ControllerBot})
+		sl := &slot{bot: s.Controller == protocol.ControllerBot}
+		if sl.bot { // never claimed, so its command budget starts with the room
+			sl.bucket = newTokenBucket(cfg.CommandsPerSecond, cfg.CommandBurst, r.createdAt)
+		}
+		r.slots = append(r.slots, sl)
 	}
 	// Every slot spending its whole budget must still fit one replay.
 	r.cfg.MaxLogBytes = min(r.cfg.MaxLogBytes, (protocol.MaxReplayBytes-replayHeadroom)/max(len(r.slots), 1))
@@ -543,6 +551,9 @@ func (r *Room) Rejoin(h protocol.Hello) (CatchUp, error) {
 	s.prevToken, s.hasPrev, s.token = sum, true, next
 	s.connected, s.lastSeen, s.claim = true, r.clock.Now(), nil
 	r.emptySince = time.Time{}
+	if r.botHost == id {
+		r.botHost = noHost // the new connection has not been told; choose again
+	}
 
 	snap := r.snapshotBeforeLocked(math.MaxUint64)
 	c := r.catchUpLocked(snap, r.nextTurn)
@@ -620,7 +631,8 @@ func (r *Room) Disconnect(id PlayerID) []Event {
 
 // Submit schedules a player's commands. The relay is the ordering authority:
 // commands land in turn max(targetTick, nextTurn) in arrival order, and the
-// player byte is overwritten with the authenticated id. Bodies are copied.
+// player byte is overwritten with the authenticated id. The bot host may
+// instead name a bot slot (ADR-0032), which has its own limits. Bodies are copied.
 // It returns the turn the batch was scheduled into.
 func (r *Room) Submit(id PlayerID, sub protocol.Submit) (uint32, error) {
 	r.mu.Lock()
@@ -657,6 +669,11 @@ func (r *Room) Submit(id PlayerID, sub protocol.Submit) (uint32, error) {
 	if len(sub.Commands) == 0 {
 		return 0, nil
 	}
+	actor, err := r.actorLocked(id, sub.Commands)
+	if err != nil {
+		return 0, err
+	}
+	a := r.slots[actor] // limits are per slot acted for
 	n := len(sub.Commands)
 	turn := max(sub.TargetTick, r.nextTurn)
 	counts := r.perTurn[turn]
@@ -664,25 +681,25 @@ func (r *Room) Submit(id PlayerID, sub protocol.Submit) (uint32, error) {
 		counts = make([]int, len(r.slots))
 		r.perTurn[turn] = counts
 	}
-	if counts[id]+n > r.cfg.MaxCommandsPerTurn {
+	if counts[actor]+n > r.cfg.MaxCommandsPerTurn {
 		r.stats.RateLimited += uint64(n)
 		return 0, ErrTurnFull
 	}
-	if s.logBytes+size > r.cfg.MaxLogBytes {
+	if a.logBytes+size > r.cfg.MaxLogBytes {
 		return 0, ErrLogFull
 	}
-	if !s.bucket.take(n, now) {
+	if !a.bucket.take(n, now) {
 		r.stats.RateLimited += uint64(n)
 		return 0, ErrRateLimited
 	}
 	if sub.TargetTick < r.nextTurn {
 		r.stats.LateCommands += uint64(n)
 	}
-	counts[id] += n
-	s.logBytes += size
+	counts[actor] += n
+	a.logBytes += size
 	for _, c := range sub.Commands {
 		body := append([]byte(nil), c.Body...)
-		r.pending[turn] = append(r.pending[turn], protocol.Command{Kind: c.Kind, Player: uint8(id), Body: body})
+		r.pending[turn] = append(r.pending[turn], protocol.Command{Kind: c.Kind, Player: uint8(actor), Body: body})
 	}
 	r.stats.Commands += uint64(n)
 	return turn, nil
@@ -794,6 +811,8 @@ func (r *Room) Tick() []Event {
 	if ev, ok := r.snapshotRequestLocked(); ok {
 		evs = append(evs, ev)
 	}
+
+	evs = append(evs, r.hostBotsLocked()...)
 
 	// System commands travel before player commands of the same turn.
 	turn := protocol.Turn{Tick: r.nextTurn, Commands: append(r.system, r.pending[r.nextTurn]...)}

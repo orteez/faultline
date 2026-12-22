@@ -1,5 +1,5 @@
 {
-  "protocolVersion": 3,
+  "protocolVersion": 4,
   "valid": [
     {
       "name": "resume_state_empty",
@@ -24,6 +24,14 @@
     {
       "name": "match_end",
       "json": "{\"type\":\"matchEnd\",\"reason\":\"desync\",\"winnerTeam\":-1,\"tick\":50}"
+    },
+    {
+      "name": "bot_host",
+      "json": "{\"type\":\"botHost\",\"slot\":3,\"bot\":\"hard\"}"
+    },
+    {
+      "name": "bot_host_end",
+      "json": "{\"type\":\"botHostEnd\",\"slot\":3}"
     }
   ],
   "invalid": [
@@ -74,6 +82,18 @@
     {
       "name": "key_case",
       "json": "{\"type\":\"caughtUp\",\"Tick\":1,\"hash\":0}"
+    },
+    {
+      "name": "bot_host_bad_slot",
+      "json": "{\"type\":\"botHost\",\"slot\":8,\"bot\":\"hard\"}"
+    },
+    {
+      "name": "bot_host_no_bot",
+      "json": "{\"type\":\"botHost\",\"slot\":1}"
+    },
+    {
+      "name": "bot_host_end_no_slot",
+      "json": "{\"type\":\"botHostEnd\"}"
     }
   ]
 }

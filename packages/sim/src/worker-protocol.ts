@@ -194,6 +194,13 @@ export type ToWorker =
   | { type: "turn"; tick: number; commands: Command[] }
   /** Input delay changed (relay hint, or a setting in single-player). */
   | { type: "inputDelay"; ticks: number }
+  /**
+   * Lockstep mode (ADR-0032): run the registered bot for `slot` and post its commands as `botCommands`. A repeat
+   * starts a fresh bot.
+   */
+  | { type: "botHost"; slot: number; bot: string }
+  /** Stop running the bot in `slot`, or every hosted bot when null. */
+  | { type: "botHostEnd"; slot: number | null }
   /** Page visibility: while hidden the worker keeps ticking and emits an "away" heartbeat. */
   | { type: "visibility"; hidden: boolean }
   /** Transfer path: return a snapshot buffer to the worker's pool. */
@@ -247,6 +254,8 @@ export interface FogPayload {
 }
 
 export type FromWorker =
+  /** Lockstep mode: a hosted bot's commands, to SUBMIT for `targetTick`. Each names the bot's slot as `player`. */
+  | { type: "botCommands"; slot: number; targetTick: number; commands: Command[] }
   | {
       type: "ready";
       simVersion: number;

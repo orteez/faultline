@@ -78,8 +78,21 @@ type MatchEnd struct {
 	Tick       uint32 `json:"tick"`
 }
 
+// BotHost tells the receiver to run the bot in Slot (ADR-0032).
+type BotHost struct {
+	Type string `json:"type"` // "botHost"
+	Slot uint8  `json:"slot"`
+	Bot  string `json:"bot"`
+}
+
+// BotHostEnd tells the receiver to stop running the bot in Slot.
+type BotHostEnd struct {
+	Type string `json:"type"` // "botHostEnd"
+	Slot uint8  `json:"slot"`
+}
+
 // ParseControl strictly parses the messages above into ResumeState,
-// SnapshotRejected, CaughtUp, MatchResult or MatchEnd. Unknown keys are ignored.
+// SnapshotRejected, CaughtUp, MatchResult, MatchEnd, BotHost or BotHostEnd. Unknown keys are ignored.
 func ParseControl(data []byte) (any, error) {
 	var m map[string]any // a map keeps key matching case-sensitive, like TypeScript
 	if err := json.Unmarshal(data, &m); err != nil {
@@ -137,6 +150,14 @@ func ParseControl(data []byte) (any, error) {
 		out = MatchResult{Type: typ, Tick: u32("tick"), WinnerTeam: team(), Reason: oneOf("reason", matchResultReasons), Hash: u32("hash")}
 	case "matchEnd":
 		out = MatchEnd{Type: typ, Reason: oneOf("reason", matchEndReasons), WinnerTeam: team(), Tick: u32("tick")}
+	case "botHost":
+		bot, ok := m["bot"].(string)
+		if !ok || !DescriptorIDPattern.MatchString(bot) {
+			fail("bot")
+		}
+		out = BotHost{Type: typ, Slot: uint8(integer("slot", 0, MaxSlots-1)), Bot: bot}
+	case "botHostEnd":
+		out = BotHostEnd{Type: typ, Slot: uint8(integer("slot", 0, MaxSlots-1))}
 	default:
 		fail("type")
 	}

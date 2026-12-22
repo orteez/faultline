@@ -197,8 +197,8 @@ func TestQueuePartitioningPairingAndCancel(t *testing.T) {
 	g2 := decodeMap(t, doJSON(t, srv, http.MethodPost, "/v1/guests", map[string]string{"displayName": "Bob"}, nil))
 	g3 := decodeMap(t, doJSON(t, srv, http.MethodPost, "/v1/guests", map[string]string{"displayName": "Carol"}, nil))
 
-	vA := map[string]any{"sim": 1, "protocol": 3, "content": 10}
-	vB := map[string]any{"sim": 1, "protocol": 3, "content": 11}
+	vA := map[string]any{"sim": 1, "protocol": 4, "content": 10}
+	vB := map[string]any{"sim": 1, "protocol": 4, "content": 11}
 
 	// Alice queues on vA -> 202 queued.
 	q1Rec := doJSON(t, srv, http.MethodPost, "/v1/queue", map[string]any{

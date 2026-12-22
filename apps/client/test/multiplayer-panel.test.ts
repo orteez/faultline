@@ -1,5 +1,6 @@
 import type { MatchStateDisaster } from "@faultline/sim";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Lobby } from "../src/net/api-client.ts";
 import { DisasterBanner, formatDisasterBanner } from "../src/ui/disaster-banner.ts";
 import { formatNetworkStatus, MultiplayerPanel } from "../src/ui/multiplayer-panel.ts";
 
@@ -437,6 +438,50 @@ describe("MultiplayerPanel DOM behavior", () => {
     expect(specBadge.style.display).toBe("none");
     expect(pingRow.style.display).toBe("flex");
 
+    panel.dispose();
+  });
+});
+
+describe("MultiplayerPanel coop bots", () => {
+  const originalDocument = globalThis.document;
+  afterEach(() => {
+    Object.defineProperty(globalThis, "document", { value: originalDocument, configurable: true, writable: true });
+  });
+
+  it("keeps the picked difficulty when the lobby rows are rebuilt", () => {
+    const { document, body } = createFakeDom();
+    Object.defineProperty(globalThis, "document", { value: document, configurable: true, writable: true });
+    const onSetBot = vi.fn();
+    const panel = new MultiplayerPanel({ onSetBot });
+    const host = { slot: 0, team: 0, occupied: true, ready: false, host: true, leader: "terra" };
+    const open = (slot: number) => ({ slot, team: 0, occupied: false, ready: false, host: false });
+    const lobby = (second: typeof host | ReturnType<typeof open>): Lobby => ({
+      matchId: "m",
+      joinCode: "ABCDEF",
+      mapId: "snow-ridge",
+      mode: "coop",
+      disasters: "off",
+      maxPlayers: 3,
+      playerCount: 1,
+      status: "open",
+      slots: [host, second, open(2)],
+      yourSlot: 0,
+    });
+    const modal = must(
+      body.children.find((el) => el.id === "multiplayer-modal"),
+      "multiplayer modal",
+    );
+    const pickers = () => findEls(modal, (el) => el.attributes["aria-label"] === "Bot difficulty for slot 3");
+
+    panel.setLobbyState({ joinCode: "ABCDEF", lobby: lobby(open(1)) });
+    const first = must(pickers()[0], "difficulty picker");
+    first.value = "brutal";
+    for (const fn of first.listeners.get("change") ?? []) fn({ target: first });
+    // Someone joins: the rows are rebuilt.
+    panel.setLobbyState({ lobby: lobby({ ...host, slot: 1, host: false }) });
+    const rebuilt = must(pickers()[0], "rebuilt picker");
+    expect(rebuilt).not.toBe(first);
+    expect(rebuilt.value).toBe("brutal");
     panel.dispose();
   });
 });

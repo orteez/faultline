@@ -224,6 +224,7 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("POST /v1/matches/{code}/slot", s.handlePickSlot)
 	s.mux.HandleFunc("POST /v1/matches/{code}/ready", s.handleReady)
 	s.mux.HandleFunc("POST /v1/matches/{code}/leave", s.handleLeave)
+	s.mux.HandleFunc("POST /v1/matches/{code}/bots", s.handleSetBot)
 	s.mux.HandleFunc("POST /v1/matches/{code}/launch", s.handleLaunch)
 	s.mux.HandleFunc("POST /v1/matches/{id}/spectate", s.handleSpectate)
 	s.mux.HandleFunc("POST /v1/matches/{id}/result", s.handleResult)

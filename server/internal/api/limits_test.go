@@ -52,7 +52,7 @@ func newClockServer(t *testing.T, mutate func(*Config)) (*Server, *fakeClock) {
 func enqueue(t *testing.T, srv *Server, content int) *httptest.ResponseRecorder {
 	t.Helper()
 	return doJSON(t, srv, http.MethodPost, "/v1/queue", map[string]any{
-		"versions": map[string]any{"sim": 1, "protocol": 3, "content": content},
+		"versions": map[string]any{"sim": 1, "protocol": 4, "content": content},
 	}, nil)
 }
 
@@ -320,10 +320,10 @@ func TestLoadStaysBounded(t *testing.T) {
 	const requests = 100_000
 	host := guestAuth(t, "g_host", "Host", clock.Now())
 	call := func(i int) int {
-		path, body := "/v1/matches", `{"versions":{"sim":1,"protocol":3,"content":1}}`
+		path, body := "/v1/matches", `{"versions":{"sim":1,"protocol":4,"content":1}}`
 		if i%2 == 1 {
 			// A version triple per request: nobody pairs, so the queue fills.
-			path, body = "/v1/queue", fmt.Sprintf(`{"versions":{"protocol":3,"content":%d}}`, i)
+			path, body = "/v1/queue", fmt.Sprintf(`{"versions":{"protocol":4,"content":%d}}`, i)
 		}
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		// A new address each time grows the limiter too.
