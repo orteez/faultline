@@ -8,9 +8,11 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +22,7 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -380,28 +383,32 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-// DesyncReports returns the newest stored desync reports, oldest first.
+// DesyncReports returns the newest stored desync reports of each trust level,
+// oldest first.
 func (s *Server) DesyncReports() []DesyncReport {
 	ctx := context.Background()
-	ids, err := s.blobs.Newest(ctx, store.KindDesync, maxDesyncReports)
-	if err != nil {
-		s.log.Error("list desync reports", "err", err)
-		return nil
-	}
-	out := make([]DesyncReport, 0, len(ids))
-	for _, id := range ids {
-		blob, err := s.blobs.Get(ctx, store.KindDesync, id)
+	var out []DesyncReport
+	for _, kind := range []store.Kind{store.KindPlayerDesync, store.KindDesync} {
+		ids, err := s.blobs.Newest(ctx, kind, maxDesyncReports)
 		if err != nil {
-			continue // evicted since listing
+			s.log.Error("list desync reports", "err", err)
+			return nil
 		}
-		var report DesyncReport
-		if err := json.Unmarshal(blob.Data, &report); err != nil {
-			s.log.Error("decode desync report", "id", id, "err", err)
-			continue
+		for _, id := range ids {
+			blob, err := s.blobs.Get(ctx, kind, id)
+			if err != nil {
+				continue // evicted since listing
+			}
+			var report DesyncReport
+			if err := json.Unmarshal(blob.Data, &report); err != nil {
+				s.log.Error("decode desync report", "id", id, "err", err)
+				continue
+			}
+			out = append(out, report)
 		}
-		out = append(out, report)
 	}
-	return out
+	slices.SortStableFunc(out, func(a, b DesyncReport) int { return cmp.Compare(a.ReceivedAt, b.ReceivedAt) })
+	return out[max(0, len(out)-maxDesyncReports):]
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -413,9 +420,13 @@ func (s *Server) handleReadyz(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
-	stored, err := s.blobs.Count(r.Context(), store.KindReplay)
-	if err != nil {
-		s.log.Error("count replays", "err", err)
+	stored := 0
+	for _, kind := range []store.Kind{store.KindReplay, store.KindPlayer} {
+		n, err := s.blobs.Count(r.Context(), kind)
+		if err != nil {
+			s.log.Error("count replays", "err", err)
+		}
+		stored += n
 	}
 
 	s.mu.Lock()
@@ -537,6 +548,12 @@ func (s *Server) handleDesync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "entropy_error")
 		return
 	}
+	// A signed-in player's first report of a known match is kept apart from
+	// everything else, so that other posts cannot evict it.
+	kind, trusted := store.KindPlayerDesync, s.desyncID(r, matchID)
+	if trusted != "" {
+		kind, id = store.KindDesync, trusted
+	}
 
 	report := DesyncReport{
 		ID:         id,
@@ -553,7 +570,17 @@ func (s *Server) handleDesync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	blob := store.Blob{Data: encoded, ContentType: "application/json"}
-	if err := s.blobs.Create(r.Context(), store.KindDesync, id, blob); err != nil {
+	err = s.blobs.Create(r.Context(), kind, id, blob)
+	if errors.Is(err, store.ErrExists) && kind == store.KindDesync {
+		// A further report from the same player counts as uncorroborated.
+		if id, err = randomPrefixedHex("d_", 8); err == nil {
+			report.ID = id
+			if blob.Data, err = json.Marshal(report); err == nil {
+				err = s.blobs.Create(r.Context(), store.KindPlayerDesync, id, blob)
+			}
+		}
+	}
+	if err != nil {
 		s.writeStoreError(w, err)
 		return
 	}
@@ -566,6 +593,20 @@ func (s *Server) handleDesync(w http.ResponseWriter, r *http.Request) {
 		"id":       id,
 		"received": true,
 	})
+}
+
+// desyncID is the trusted-report id for this caller and match, or "" when the
+// caller is anonymous or the match unknown.
+func (s *Server) desyncID(r *http.Request, matchID string) string {
+	claims, err := s.guest(r)
+	if err != nil {
+		return ""
+	}
+	if _, err := s.matches.Get(r.Context(), matchID); err != nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(matchID + "\x00" + claims.AccountID))
+	return "d_" + hex.EncodeToString(sum[:16])
 }
 
 func (s *Server) resolveIdentity(r *http.Request, fallbackName string) (accountID string, displayName string, err error) {

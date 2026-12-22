@@ -284,7 +284,7 @@ func TestDesyncReportsSurviveRestart(t *testing.T) {
 func TestReplayQuota(t *testing.T) {
 	srv, clock := newClockServer(t, func(cfg *Config) {
 		cfg.DataDir = t.TempDir()
-		cfg.DiskQuotaBytes = 2 * (store.BlobOverhead + 100)
+		cfg.DiskQuotaBytes = 40 * (store.BlobOverhead + 100) // two player uploads
 		cfg.MaxReplayBytes = 4 * store.BlobOverhead
 	})
 	player := guestAuth(t, "g_1", "A", clock.Now())

@@ -45,11 +45,11 @@ type MemoryBlobStore struct {
 // NewMemoryBlobStore returns an empty store.
 func NewMemoryBlobStore(o Options) *MemoryBlobStore {
 	o = o.withDefaults(DefaultMemoryQuotaBytes)
-	return &MemoryBlobStore{
-		now:   o.Now,
-		index: newQuotaIndex(o.QuotaBytes),
-		blobs: map[Kind]map[string]Blob{KindReplay: {}, KindDesync: {}},
+	blobs := make(map[Kind]map[string]Blob, len(kinds))
+	for _, k := range kinds {
+		blobs[k] = map[string]Blob{}
 	}
+	return &MemoryBlobStore{now: o.Now, index: newQuotaIndex(o.QuotaBytes), blobs: blobs}
 }
 
 // Create implements BlobStore.

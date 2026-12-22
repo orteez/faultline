@@ -1,8 +1,10 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -92,12 +94,30 @@ func TestFileBlobStoreReopen(t *testing.T) {
 	}
 
 	// Reopening with a smaller quota drops the oldest replays.
-	s = openBlobs(t, dir, store.Options{QuotaBytes: store.BlobOverhead + 10})
+	s = openBlobs(t, dir, store.Options{QuotaBytes: 2 * store.BlobOverhead})
 	if ids, _ := s.Newest(ctx, store.KindReplay, 10); len(ids) != 1 || ids[0] != "new" {
 		t.Fatalf("after shrink = %v, want [new]", ids)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "old.bin")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("old.bin still on disk: %v", err)
+	}
+}
+
+// Player uploads stored beside official replays move to their own kind.
+func TestFileBlobStoreMovesLegacyUploads(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	for _, name := range []string{"u_abc.bin", "u_abc.ct", "m_1.bin"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := openBlobs(t, dir, store.Options{})
+	if b, err := s.Get(ctx, store.KindPlayer, "u_abc"); err != nil || b.ContentType != "x" {
+		t.Fatalf("Get = %+v, %v", b, err)
+	}
+	if n, _ := s.Count(ctx, store.KindReplay); n != 1 {
+		t.Fatalf("replays = %d, want 1", n)
 	}
 }
 
@@ -158,4 +178,39 @@ func TestLockDirIsExclusive(t *testing.T) {
 		t.Fatalf("lock after close: %v", err)
 	}
 	_ = again.Close()
+}
+
+func TestFileMatchStoreCompacts(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := openMatches(t, dir, store.Options{MatchRetention: 3})
+	for i := range 100 {
+		id := fmt.Sprintf("m%d", i)
+		if err := s.Create(ctx, store.Match{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RecordResult(ctx, id, store.Result{WinnerTeam: i}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, store.MatchLogName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// At most the retained matches plus one retention's worth of stale ones.
+	if n := bytes.Count(raw, []byte("\n")); n > 2*(2*3+1) {
+		t.Fatalf("log holds %d lines", n)
+	}
+	check := func(s *store.FileMatchStore) {
+		t.Helper()
+		for i := 97; i < 100; i++ {
+			m, err := s.Get(ctx, fmt.Sprintf("m%d", i))
+			if err != nil || m.Result == nil || m.Result.WinnerTeam != i {
+				t.Fatalf("Get m%d = %+v, %v", i, m, err)
+			}
+		}
+	}
+	check(s)
+	_ = s.Close()
+	check(openMatches(t, dir, store.Options{MatchRetention: 3}))
 }

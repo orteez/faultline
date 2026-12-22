@@ -35,6 +35,8 @@ import {
 export const ACTIVE_MATCH_STORAGE_KEY = "faultline.activeMatch";
 export const STALL_THRESHOLD_MS = 250;
 export const RECONNECT_BACKOFF_MS: readonly number[] = [500, 1000, 2000, 4000, 4000];
+/** After this many failed ticket refreshes in a row, reconnect anyway and let the relay answer. */
+const MAX_TICKET_REFRESH_FAILURES = 10;
 
 const READY_STATE_CONNECTING = 0;
 const READY_STATE_OPEN = 1;
@@ -227,6 +229,8 @@ export interface RelayClientOptions {
   /** Sent on a first join; only an unverified development relay reads it (ADR-0026). */
   descriptor?: MatchDescriptor;
   autoReconnect?: boolean;
+  /** A new spectate ticket, asked for before each spectator reconnect: tickets expire in seconds (ADR-0028). */
+  refreshTicket?: () => Promise<string>;
   createSocket?: (url: string) => SocketLike;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
@@ -438,6 +442,7 @@ export class RelayClient {
   private closedByUser = false;
   private rejected = false;
   private reconnectTimer: unknown = null;
+  private refreshFailures = 0;
   private pingNonce = 0;
   private readonly pendingPings = new Map<number, number>();
   private bufferedTurns: TurnPacket[] = [];
@@ -679,8 +684,31 @@ export class RelayClient {
     this.reconnectTimer = this.setTimer(() => {
       this.reconnectTimer = null;
       if (this.closedByUser || this.rejected) return;
-      this.openSocket();
+      if (this.opts.role === "spectator" && this.opts.refreshTicket) {
+        void this.refreshAndReconnect(this.opts.refreshTicket);
+      } else {
+        this.openSocket();
+      }
     }, delayMs);
+  }
+
+  private async refreshAndReconnect(refresh: () => Promise<string>): Promise<void> {
+    let token: string | null = null;
+    try {
+      token = await refresh();
+    } catch (err) {
+      this.opts.onError?.(err instanceof Error ? err : new Error("Could not refresh the spectate ticket"));
+    }
+    // close(), or a connect() of the caller's own, may have happened meanwhile.
+    if (this.closedByUser || this.rejected || this.ended || this.socket) return;
+    if (token !== null) {
+      this.refreshFailures = 0;
+      this.opts = { ...this.opts, token };
+    } else if (++this.refreshFailures < MAX_TICKET_REFRESH_FAILURES) {
+      this.handleUnexpectedClose();
+      return;
+    }
+    this.openSocket();
   }
 
   private handleMessage(data: unknown): void {

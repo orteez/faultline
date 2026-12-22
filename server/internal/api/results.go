@@ -209,7 +209,7 @@ func (s *Server) handlePostReplay(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id := playerReplayPrefix + suffix
-		err = s.blobs.Create(r.Context(), store.KindReplay, id, blob)
+		err = s.blobs.Create(r.Context(), store.KindPlayer, id, blob)
 		if errors.Is(err, store.ErrExists) {
 			continue
 		}
@@ -229,7 +229,11 @@ func (s *Server) handleGetReplay(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_replay_id")
 		return
 	}
-	blob, err := s.blobs.Get(r.Context(), store.KindReplay, id)
+	kind := store.KindReplay
+	if strings.HasPrefix(id, playerReplayPrefix) {
+		kind = store.KindPlayer
+	}
+	blob, err := s.blobs.Get(r.Context(), kind, id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "replay_not_found")
 		return

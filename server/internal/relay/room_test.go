@@ -386,6 +386,7 @@ func TestHashAndSnapshotAtCheckpointBoundary(t *testing.T) {
 	if _, err := r.ReportHash(0, protocol.Hash{Tick: 100, StateHash: 1}); !errors.Is(err, ErrBadHashTick) {
 		t.Fatalf("future checkpoint: %v", err)
 	}
+	r.slots[0].askedSnap = 50
 	if err := r.StoreSnapshot(0, 50, 1, []byte{1}); err != nil {
 		t.Fatalf("snapshot at boundary: %v", err)
 	}

@@ -54,6 +54,7 @@ func report(t *testing.T, r *Room, tick uint32, hashes ...uint32) (evs []Event) 
 
 func store(t *testing.T, r *Room, id PlayerID, tick, hash uint32) {
 	t.Helper()
+	r.slots[id].askedSnap = tick // as if the relay had asked
 	if err := r.StoreSnapshot(id, tick, hash, []byte{byte(tick), byte(tick >> 8)}); err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +178,7 @@ func TestSnapshotTrustAndRing(t *testing.T) {
 			t.Fatalf("tick %d: %v", tick, err)
 		}
 	}
+	r.slots[0].askedSnap = 10
 	if err := r.StoreSnapshot(0, 10, 1, make([]byte, maxSnapshotBytes+1)); !errors.Is(err, ErrSnapshotInvalid) {
 		t.Fatalf("oversized: %v", err)
 	}
@@ -188,6 +190,7 @@ func TestSnapshotTrustAndRing(t *testing.T) {
 	if len(r.snapshots) != 0 {
 		t.Fatal("mismatching snapshot kept")
 	}
+	r.slots[0].askedSnap = 10
 	if err := r.StoreSnapshot(0, 10, 7, []byte{1}); !errors.Is(err, ErrSnapshotConflict) {
 		t.Fatalf("judged conflict: %v", err)
 	}
@@ -411,11 +414,14 @@ func TestMatchResultQuorum(t *testing.T) {
 		t.Fatalf("end = %+v", end)
 	}
 
-	// The other human leaving makes the reporter the majority.
+	// The other human leaving makes the reporter the majority once the AI takes over.
 	r, clk = newStartedRoom(t, 2, Config{})
 	run(r, clk, 10)
 	result(t, r, 0, 1)
-	if end := endOf(r.Disconnect(1)); end == nil || end.Reason != protocol.EndResult {
+	if end := endOf(r.Disconnect(1)); end != nil {
+		t.Fatalf("ended on a brief disconnect: %+v", end)
+	}
+	if end := endOf(run(r, clk, 201)); end == nil || end.Reason != protocol.EndResult {
 		t.Fatalf("end = %+v", end)
 	}
 }

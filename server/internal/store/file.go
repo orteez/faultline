@@ -17,14 +17,17 @@ const (
 	blobExt   = ".bin"
 	typeExt   = ".ct"
 	tmpPrefix = ".tmp-"
-	desyncDir = "desync"
+
+	// legacyPlayerPrefix starts the ids of player uploads that older versions
+	// stored beside the official replays.
+	legacyPlayerPrefix = "u_"
 
 	defaultContentType = "application/octet-stream"
 )
 
 // FileBlobStore keeps each blob as <id>.bin with its content type in <id>.ct.
-// Replays live in the data dir itself (the pre-ADR-0031 layout) and desync
-// reports in <dir>/desync. A blob's age is its file modification time.
+// Official replays live in the data dir itself (the pre-ADR-0031 layout) and
+// every other kind in <dir>/<kind>. A blob's age is its file modification time.
 type FileBlobStore struct {
 	mu    sync.Mutex
 	dir   string
@@ -37,20 +40,23 @@ type FileBlobStore struct {
 func OpenFileBlobStore(dir string, o Options) (*FileBlobStore, error) {
 	o = o.withDefaults(DefaultQuotaBytes)
 	s := &FileBlobStore{dir: filepath.Clean(dir), now: o.Now, index: newQuotaIndex(o.QuotaBytes)}
-	for _, kind := range evictionOrder {
+	if err := s.moveLegacyUploads(); err != nil {
+		return nil, err
+	}
+	for _, kind := range kinds {
 		if err := s.scan(kind); err != nil {
 			return nil, err
 		}
 	}
 	// A lowered quota takes effect at start.
-	for _, kind := range evictionOrder {
+	for _, kind := range kinds {
 		for s.index.used[kind] > s.index.kindLimit(kind) {
 			if err := s.index.evictOldest(kind, "", "", s.drop); err != nil {
 				return nil, err
 			}
 		}
 	}
-	for _, kind := range evictionOrder {
+	for _, kind := range playerKinds {
 		for s.index.total() > s.index.quota && s.index.count(kind) > 0 {
 			if err := s.index.evictOldest(kind, "", "", s.drop); err != nil {
 				return nil, err
@@ -61,10 +67,27 @@ func OpenFileBlobStore(dir string, o Options) (*FileBlobStore, error) {
 }
 
 func (s *FileBlobStore) kindDir(kind Kind) string {
-	if kind == KindDesync {
-		return filepath.Join(s.dir, desyncDir)
+	if kind == KindReplay {
+		return s.dir
 	}
-	return s.dir
+	return filepath.Join(s.dir, string(kind))
+}
+
+func (s *FileBlobStore) moveLegacyUploads() error {
+	old, err := filepath.Glob(filepath.Join(s.dir, legacyPlayerPrefix+"*"))
+	if err != nil || len(old) == 0 {
+		return err
+	}
+	dir := s.kindDir(KindPlayer)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("store: create %s dir: %w", KindPlayer, err)
+	}
+	for _, path := range old {
+		if err := os.Rename(path, filepath.Join(dir, filepath.Base(path))); err != nil {
+			return fmt.Errorf("store: move player upload: %w", err)
+		}
+	}
+	return nil
 }
 
 func (s *FileBlobStore) path(kind Kind, id, ext string) string {

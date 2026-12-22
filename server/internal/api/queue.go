@@ -119,6 +119,7 @@ func (s *Server) handleEnqueue(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	now := s.now()
 	caller.expiresAt = now.Add(queueTTL)
+	s.dropAccountEntriesLocked(accountID, now)
 	live := s.liveWaitersLocked(part, now)
 	if len(s.queueEntries) >= s.cfg.MaxQueueEntries && len(live)+1 < st.players {
 		s.setWaitersLocked(part, live)
@@ -178,6 +179,18 @@ func (s *Server) handleEnqueue(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	s.writeMatched(w, v, accountID, d)
+}
+
+// dropAccountEntriesLocked removes an account's earlier queue entries: an
+// account waits at most once, and is never paired with itself. An entry whose
+// match is being written stays.
+func (s *Server) dropAccountEntriesLocked(accountID string, now time.Time) {
+	for id, e := range s.queueEntries {
+		if e.accountID == accountID && !e.matching {
+			delete(s.queueEntries, id)
+			s.setWaitersLocked(e.partition(), s.liveWaitersLocked(e.partition(), now))
+		}
+	}
 }
 
 func (s *Server) setWaitersLocked(part queuePartition, entries []*queueEntry) {
