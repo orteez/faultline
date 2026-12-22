@@ -160,10 +160,8 @@ func TestAPIRelayEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	send(sockets[1], websocket.MessageBinary, submit)
-
 	done := make(chan error, len(sockets))
-	for _, ws := range sockets {
+	for slot, ws := range sockets {
 		go func() {
 			done <- func() error {
 				for {
@@ -193,6 +191,13 @@ func TestAPIRelayEndToEnd(t *testing.T) {
 					case protocol.Ping:
 						reply = protocol.Pong(v).Encode()
 					case protocol.Turn:
+						// Commands are refused until the match has started, which the first
+						// TURN proves.
+						if slot == 1 && v.Tick == 0 {
+							if err := ws.Write(ctx, websocket.MessageBinary, submit); err != nil {
+								return err
+							}
+						}
 						tick := v.Tick + 1
 						if tick%10 == 0 && tick <= endTick {
 							reply = protocol.Hash{Tick: tick, StateHash: hashAt(tick)}.Encode()
