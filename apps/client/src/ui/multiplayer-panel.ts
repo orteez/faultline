@@ -359,6 +359,8 @@ export class MultiplayerPanel {
   private readonly leaderSelect: HTMLSelectElement | null = null;
   private readonly fogBox: HTMLInputElement | null = null;
   private renderedSlots = "";
+  /** Difficulty picked per open slot: the rows are rebuilt whenever anyone joins or readies. */
+  private readonly botChoice = new Map<number, string>();
   private readonly quickPlayBtn: HTMLButtonElement | null = null;
   private readonly cancelQueueBtn: HTMLButtonElement | null = null;
   private readonly queueStatusText: HTMLElement | null = null;
@@ -1007,7 +1009,8 @@ export class MultiplayerPanel {
           option.textContent = bot;
           difficulty.appendChild(option);
         }
-        difficulty.value = "normal";
+        difficulty.value = this.botChoice.get(row.slot) ?? "normal";
+        difficulty.addEventListener("change", () => this.botChoice.set(row.slot, difficulty.value));
         const add = this.makeButton("Add bot", () => {
           this.opts.onUiClick?.();
           this.opts.onSetBot?.(row.slot, difficulty.value);
