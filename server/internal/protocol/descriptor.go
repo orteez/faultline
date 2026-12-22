@@ -52,6 +52,7 @@ type MatchMap struct {
 type MatchRules struct {
 	AllowUnitlessTerraform bool   `json:"allowUnitlessTerraform"`
 	Disasters              string `json:"disasters"`
+	Fog                    bool   `json:"fog"`
 	StartingSupply         uint32 `json:"startingSupply"`
 }
 
@@ -173,7 +174,7 @@ func ParseDescriptor(data []byte) (MatchDescriptor, error) {
 	o := f.object(raw, "$", []string{"v", "matchId", "versions", "seed", "mode", "map", "slots", "rules"})
 	versions := f.object(o["versions"], "versions", []string{"sim", "protocol", "content"})
 	mp := f.object(o["map"], "map", []string{"id", "hash"})
-	rules := f.object(o["rules"], "rules", []string{"disasters", "startingSupply", "allowUnitlessTerraform"})
+	rules := f.object(o["rules"], "rules", []string{"disasters", "startingSupply", "allowUnitlessTerraform", "fog"})
 	d := MatchDescriptor{
 		V:       int(f.integer(o["v"], "v", 1, 1)),
 		MatchID: f.id(o["matchId"], "matchId"),
@@ -195,6 +196,11 @@ func ParseDescriptor(data []byte) (MatchDescriptor, error) {
 		f.fail("rules.allowUnitlessTerraform must be a boolean")
 	}
 	d.Rules.AllowUnitlessTerraform = allow
+	fog, ok := rules["fog"].(bool)
+	if !ok {
+		f.fail("rules.fog must be a boolean")
+	}
+	d.Rules.Fog = fog
 
 	slots, ok := o["slots"].([]any)
 	if !ok || len(slots) < 1 || len(slots) > MaxSlots {

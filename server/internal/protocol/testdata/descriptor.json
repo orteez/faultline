@@ -3,88 +3,100 @@
   "valid": [
     {
       "name": "1v1",
-      "canonical": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}",
-      "hash": 1076244620
+      "canonical": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}",
+      "hash": 2182757773
     },
     {
       "name": "3v3",
-      "canonical": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"3v3\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":2,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":3,\"team\":1},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":4,\"team\":1},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":5,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}",
-      "hash": 1521195896
+      "canonical": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"3v3\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":2,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":3,\"team\":1},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":4,\"team\":1},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":5,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}",
+      "hash": 3787960113
     },
     {
       "name": "coop_bots",
-      "canonical": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"coop\",\"rules\":{\"allowUnitlessTerraform\":true,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":0},{\"bot\":\"hard\",\"controller\":\"bot\",\"leader\":\"terra\",\"slot\":2,\"team\":1},{\"bot\":\"brutal\",\"controller\":\"bot\",\"leader\":\"terra\",\"slot\":3,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}",
-      "hash": 3759795941
+      "canonical": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"coop\",\"rules\":{\"allowUnitlessTerraform\":true,\"disasters\":\"light\",\"fog\":true,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":0},{\"bot\":\"hard\",\"controller\":\"bot\",\"leader\":\"terra\",\"slot\":2,\"team\":1},{\"bot\":\"brutal\",\"controller\":\"bot\",\"leader\":\"terra\",\"slot\":3,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}",
+      "hash": 2572289667
     }
   ],
   "invalid": [
     {
       "name": "unknown_key",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"x\":0,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"x\":0,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     },
     {
       "name": "missing_seed",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     },
     {
       "name": "wrong_version",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":2,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":2,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     },
     {
       "name": "seed_too_big",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967296,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":4294967296,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     },
     {
       "name": "seed_fraction",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":1.5,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":1.5,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     },
     {
       "name": "seed_string",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":\"1\",\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":\"1\",\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     },
     {
       "name": "bad_mode",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"4v4\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"4v4\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     },
     {
       "name": "mode_slot_count",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"2v2\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"2v2\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     },
     {
       "name": "one_team",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":0}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":0}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     },
     {
       "name": "slot_order",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     },
     {
       "name": "human_with_bot",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"bot\":\"easy\",\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"bot\":\"easy\",\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     },
     {
       "name": "bot_without_name",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"bot\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"bot\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     },
     {
       "name": "id_needs_escaping",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"a\u003cb\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"a\u003cb\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     },
     {
       "name": "key_case",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchID\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchID\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     },
     {
       "name": "null_slot",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967295,\"slots\":[null,{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[null,{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     },
     {
       "name": "supply_too_big",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":1000001},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":1000001},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     },
     {
       "name": "flag_not_bool",
-      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":0,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":0,\"disasters\":\"light\",\"fog\":false,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+    },
+    {
+      "name": "fog_not_bool",
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":0,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+    },
+    {
+      "name": "fog_null",
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"fog\":null,\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
+    },
+    {
+      "name": "fog_missing",
+      "json": "{\"map\":{\"hash\":2166136261,\"id\":\"sunlit-canyon\"},\"matchId\":\"m_01-AB.c:9\",\"mode\":\"1v1\",\"rules\":{\"allowUnitlessTerraform\":false,\"disasters\":\"light\",\"startingSupply\":600},\"seed\":4294967295,\"slots\":[{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":0,\"team\":0},{\"controller\":\"human\",\"leader\":\"terra\",\"slot\":1,\"team\":1}],\"v\":1,\"versions\":{\"content\":2309737967,\"protocol\":3,\"sim\":6}}"
     }
   ]
 }

@@ -95,7 +95,7 @@ Errors are `{"error":"<code>"}`. "Guest" means `Authorization: Bearer <token fro
 | Request | Auth | Body | Success |
 |---|---|---|---|
 | `POST /v1/guests` | – | `{displayName?}` | 201 `{accountId, displayName, token, expiresAt}` |
-| `POST /v1/matches` | guest | `{versions, mode?, mapId?, maxPlayers?, disasters?, leader?}` | 201 Lobby |
+| `POST /v1/matches` | guest | `{versions, mode?, mapId?, maxPlayers?, disasters?, fog?, leader?}` | 201 Lobby |
 | `GET /v1/matches/{code}` | guest, optional | | 200 Lobby |
 | `POST /v1/matches/{code}/join` | guest | `{versions, leader?}` | 200 Lobby |
 | `POST /v1/matches/{code}/slot` | guest | `{leader?, slot?}` | 200 Lobby (clears ready) |
@@ -112,7 +112,7 @@ Errors are `{"error":"<code>"}`. "Guest" means `Authorization: Bearer <token fro
 | `GET /v1/replays/{id}` | – | | the stored bytes |
 | `POST /v1/desync` | – | report | 202 `{id, received}` |
 
-`versions` is `{sim, protocol, content}`. A **Lobby** is `{matchId, joinCode, mapId, mode, disasters, maxPlayers,
+`versions` is `{sim, protocol, content}`. A **Lobby** is `{matchId, joinCode, mapId, mode, disasters, fog, maxPlayers,
 playerCount, versions, status: "open"|"launched", slots: [{slot, team, occupied, displayName?, leader?, ready, host}],
 yourSlot}`. Once launched, a member also gets the **grant** `{relayUrl, descriptor, ticket, expiresAt}`. **Matched** is
 `{status:"matched", queueId?, matchId, slot, opponentName, mapId, mode, maxPlayers}` plus the grant.

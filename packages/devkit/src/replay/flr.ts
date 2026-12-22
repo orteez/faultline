@@ -202,6 +202,7 @@ export function replayToDoc(replay: Replay, name: string, opts: MapOptions = {})
       height: simConfig.map?.height ?? simConfig.height ?? PROCEDURAL_MAP_SIZE,
       players: d.slots.length,
       startingSupply: d.rules.startingSupply,
+      ...(d.rules.fog ? { fog: true } : {}),
     },
     ticks: replay.endTick,
     hashInterval: HASH_INTERVAL_TICKS,
@@ -217,7 +218,7 @@ export function replayToDoc(replay: Replay, name: string, opts: MapOptions = {})
  */
 export function docToReplay(doc: ReplayDoc): Replay {
   if (doc.match) throw new ReplayFormatError(`${doc.name}: already an FLR2 replay`);
-  const { width, height, players, startingSupply, chargeTerraform, ...rest } = doc.config;
+  const { width, height, players, startingSupply, chargeTerraform, fog, ...rest } = doc.config;
   const mode = players === 2 ? "1v1" : players === 4 ? "2v2" : players === 6 ? "3v3" : undefined;
   if (
     !mode ||
@@ -259,6 +260,7 @@ export function docToReplay(doc: ReplayDoc): Replay {
         disasters: "off",
         startingSupply: startingSupply ?? CONTENT.rules.startingSupply,
         allowUnitlessTerraform: true,
+        fog: fog ?? false,
       },
     },
     startedAtUnixMs: 0,

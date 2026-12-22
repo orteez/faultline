@@ -128,6 +128,7 @@ export interface ReplayDataPayload {
     startingSupply: number;
     chargeTerraform: boolean;
     disasters?: "off" | "light" | "chaos";
+    fog?: boolean;
   };
   commands: RecordedTurn[];
   checkpoints: RecordedCheckpoint[];
@@ -167,6 +168,8 @@ export type ToWorker =
       aiPlayers?: AiPlayerSpec[];
       /** Optional benchmark scene setup applied strictly in the worker host (no SIM_VERSION bump). */
       benchScene?: "units300";
+      /** Spectators and replay viewers see everything: no `fog` messages. */
+      viewAll?: boolean;
       /** Optional biome metadata echoed back for client theming. */
       biome?: string;
       /** Optional authoritative turns for local replay playback (disables AI and local command submit). */
@@ -223,6 +226,17 @@ export interface TerrainPayload {
   flags: Uint8Array<ArrayBuffer>;
 }
 
+/**
+ * The local team's fog of war (ADR-0033), posted when it changes and only in fog matches. One bit per cell,
+ * row-major, LSB first.
+ */
+export interface FogPayload {
+  /** Bit per player slot on the local team. */
+  allies: number;
+  visible: Uint32Array<ArrayBuffer>;
+  explored: Uint32Array<ArrayBuffer>;
+}
+
 export type FromWorker =
   | {
       type: "ready";
@@ -249,6 +263,7 @@ export type FromWorker =
   | ({ type: "terrain"; tick: number } & TerrainPayload)
   | { type: "events"; tick: number; events: SimEvent[] }
   | { type: "hash"; tick: number; hash: number }
+  | ({ type: "fog"; tick: number } & FogPayload)
   | ({ type: "matchState" } & MatchStatePayload)
   /**
    * Liveness from the worker clock (not throttled like main-thread timers). Emitted every

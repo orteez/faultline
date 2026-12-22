@@ -86,6 +86,8 @@ const disastersMode: "off" | "light" | "chaos" =
       ? "off"
       : "light";
 
+const fogMode = ["1", "true", "on"].includes((params.get("fog") ?? "").toLowerCase());
+
 const initialRequestedMap =
   params.get("map") ??
   (isBenchUnits300 || isReplayMode || replayIdParam
@@ -107,6 +109,7 @@ interface ResolvedBoot {
   matchMode: MatchMode;
   leaderId: string;
   disasters: "off" | "light" | "chaos";
+  fog: boolean;
   isSpectator: boolean;
   /** Local mode: AI opponents, from the descriptor's bot slots. */
   aiPlayers?: { slot: number; bot: string; intervalTicks: number }[];
@@ -134,6 +137,7 @@ function replayBoot(doc: ClientReplayDoc): ResolvedBoot {
     matchMode: doc.config.players === 4 ? "2v2" : "1v1",
     leaderId: playerLeader,
     disasters: disastersMode,
+    fog: false,
     isSpectator: false,
     replayDoc: doc,
     replayTurns: doc.commands,
@@ -168,6 +172,7 @@ function propose(matchId: string, mode: MatchMode, map: RequestedMap | null, onl
     slots: buildTeamPlayers(count, playerLeader),
     coop: mode === "coop",
     disasters: disastersMode,
+    fog: fogMode,
     bot: online || aiBot === "none" ? undefined : aiBot,
   });
 }
@@ -265,6 +270,7 @@ async function resolveOnline(matchParamOrJoined: {
       matchMode: descriptor.mode === "coop" ? "coop" : descriptor.slots.length > 2 ? "2v2" : "1v1",
       leaderId: descriptor.slots[localPlayer]?.leader ?? playerLeader,
       disasters: descriptor.rules.disasters,
+      fog: descriptor.rules.fog,
       isSpectator,
       online: { relay, session, welcome, matchId },
     };
@@ -329,6 +335,7 @@ async function resolveBoot(): Promise<ResolvedBoot> {
     matchMode: initialMode,
     leaderId: playerLeader,
     disasters: disastersMode,
+    fog: descriptor.rules.fog,
     isSpectator: isSpectatorParam,
     aiPlayers: descriptor.slots.flatMap((s) =>
       s.bot === undefined ? [] : [{ slot: s.slot, bot: s.bot, intervalTicks: 10 }],
@@ -356,6 +363,7 @@ const sim = new SimClient(resolved.config, resolved.localPlayer, {
   benchScene: isBenchUnits300 ? "units300" : undefined,
   biome: resolved.biome,
   replayTurns: resolved.replayTurns,
+  viewAll: resolved.isSpectator || resolved.replayTurns !== undefined,
 });
 
 if (online && onlineApi) {
@@ -405,6 +413,7 @@ async function run(): Promise<void> {
     matchMode: resolved.matchMode,
     isSpectator: resolved.isSpectator,
     disastersMode: resolved.disasters,
+    fog: resolved.fog,
     replayDoc: resolved.replayDoc,
     isBench: isBenchUnits300,
     relay: online?.relay,

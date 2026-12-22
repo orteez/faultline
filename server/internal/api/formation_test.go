@@ -138,6 +138,9 @@ func TestLobbyPickReadyLaunch(t *testing.T) {
 		t.Fatalf("tickets = %+v / %+v", a, b)
 	}
 	d := a.Descriptor
+	if d.Rules.Fog || lb["fog"] != false {
+		t.Fatalf("fog on by default: %+v", d.Rules)
+	}
 	if d.Map.Hash != 0x3999d151 || d.Rules.Disasters != "light" || d.Slots[0].Leader != "mara" || d.Slots[1].Leader != "vex" ||
 		d.Versions.Content != 42 || launched["relayUrl"] != "wss://relay.example/ws" || launched["status"] != "launched" {
 		t.Fatalf("descriptor = %+v", d)
@@ -181,6 +184,26 @@ func TestLobbyLeaveAndTeamModes(t *testing.T) {
 	}
 	wantStatus(t, doJSON(t, srv, "POST", path+"/leave", nil, joiner), http.StatusOK)
 	wantStatus(t, doJSON(t, srv, "GET", path, nil, nil), http.StatusNotFound)
+}
+
+func TestLobbyFog(t *testing.T) {
+	srv, clock := newClockServer(t, nil)
+	verifier := testVerifier(t, clock.Now())
+	host, joiner := guestAuth(t, "g_host", "Host", clock.Now()), guestAuth(t, "g_join", "Join", clock.Now())
+	create := map[string]any{"versions": testVersions, "fog": true}
+	lb := wantStatus(t, doJSON(t, srv, "POST", "/v1/matches", create, host), http.StatusCreated)
+	if lb["fog"] != true {
+		t.Fatalf("lobby = %v", lb)
+	}
+	path := "/v1/matches/" + lb["joinCode"].(string)
+	wantStatus(t, doJSON(t, srv, "POST", path+"/join", map[string]any{"versions": testVersions}, joiner), http.StatusOK)
+	for _, who := range []map[string]string{host, joiner} {
+		wantStatus(t, doJSON(t, srv, "POST", path+"/ready", nil, who), http.StatusOK)
+	}
+	launched := wantStatus(t, doJSON(t, srv, "POST", path+"/launch", nil, host), http.StatusOK)
+	if d := verifyTicket(t, verifier, launched, auth.KindPlay).Descriptor; !d.Rules.Fog {
+		t.Fatalf("rules = %+v", d.Rules)
+	}
 }
 
 func TestQueueLeadersAndTeams(t *testing.T) {

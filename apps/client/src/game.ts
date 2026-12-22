@@ -10,6 +10,7 @@ import {
   FLAG_ATTACK_MOVE,
   NO_ENTITY,
   SNAPSHOT_HEADER,
+  SNAPSHOT_INTS,
   SNAPSHOT_STRIDE,
   SnapEntityFlag,
   SnapField,
@@ -86,6 +87,8 @@ export interface StartGameOptions {
   matchMode?: MatchMode;
   isSpectator?: boolean;
   disastersMode?: "off" | "light" | "chaos";
+  /** This match has fog of war: the setup dialog and the lobby start from it. */
+  fog?: boolean;
   replayDoc?: ClientReplayDoc;
   isBench?: boolean;
   relay?: RelayClient;
@@ -137,6 +140,7 @@ export async function startGame(
   const matchMode: MatchMode = opts.matchMode ?? "1v1";
   const isSpectator = opts.isSpectator === true;
   const disastersMode = opts.disastersMode ?? "light";
+  const fogRule = opts.fog === true;
   const relay = opts.relay;
   const session = opts.session;
   const apiClient = new ApiClient({ baseUrl: opts.apiUrl ?? "http://localhost:8081" });
@@ -238,6 +242,11 @@ export async function startGame(
     flags: sim.flags,
   };
   const terrainPalette = makeTerrainPalette(biomeId);
+  // Fog of war (ADR-0033): everything drawn, heard or picked goes through `sim.fog`.
+  const fog = sim.fog;
+  const shownBuffer = new Int32Array(SNAPSHOT_INTS);
+  const previewBuffer = new Int32Array(SNAPSHOT_INTS);
+  let fogShown = -1;
   const terrain = new TerrainRenderer(scene, view, {
     chunk: CHUNK,
     chunksX: info.chunksX,
@@ -337,7 +346,9 @@ export async function startGame(
   sim.onEvents = (events) => {
     for (const ev of events) {
       if (ev.type === "power") {
-        gameSfx.play("telegraphWarning");
+        const x = (ev.cx + 0.5) * CELL_SIZE;
+        const z = (ev.cy + 0.5) * CELL_SIZE;
+        if (fog.isAlly(ev.player) || fog.seesPoint(x, z)) gameSfx.play("telegraphWarning");
         continue;
       }
       if (ev.type === "disaster") {
@@ -376,7 +387,9 @@ export async function startGame(
       const wx = (ev.cx + 0.5) * CELL_SIZE;
       const wz = (ev.cy + 0.5) * CELL_SIZE;
       const wy = groundAt(wx, wz);
-      if (ev.ok || ev.player === localPlayer) juice.onTerraform(wx, wy, wz, ev.radius, ev.delta, ev.ok);
+      // Enemy edits in fog are not announced.
+      if (ev.player === localPlayer || (ev.ok && (fog.isAlly(ev.player) || fog.seesPoint(wx, wz))))
+        juice.onTerraform(wx, wy, wz, ev.radius, ev.delta, ev.ok);
       if (ev.player === localPlayer) {
         sfx.play(sfxKindForEvent(ev.ok, ev.delta));
         if (ev.ok) rts.nudge(ev.delta === 0 ? 0.35 : 0.65, wx, wz);
@@ -464,6 +477,8 @@ export async function startGame(
     if (overrideMode) nextUrl.searchParams.set("mode", overrideMode);
     nextUrl.searchParams.set("leader", leaderId);
     nextUrl.searchParams.set("disasters", disastersMode);
+    // Only a development relay reads this: otherwise the descriptor decides.
+    if (descriptor) nextUrl.searchParams.delete("fog");
     location.href = nextUrl.toString();
   };
 
@@ -544,6 +559,7 @@ export async function startGame(
       lobby.leave();
       closeLobby();
     },
+    defaultFog: fogRule,
     onCreateMatch: (mode) => {
       queue.cancel();
       multiplayerPanel.setLobbyState({ queuing: false, message: "Creating lobby…", messageIsError: false });
@@ -552,6 +568,7 @@ export async function startGame(
         mode,
         maxPlayers: mode === "2v2" ? 4 : 2,
         disasters: disastersMode,
+        fog: multiplayerPanel.selectedFog,
         leader: multiplayerPanel.selectedLeader,
         simVersion: info.simVersion,
         contentVersion: info.contentVersion,
@@ -701,6 +718,7 @@ export async function startGame(
     isSpectator,
     initialTeamPalette: settings.teamPalette,
     initialDisasters: disastersMode,
+    initialFog: fogRule,
     onSetGameSpeed: !relay && !isReplay && !isSpectator ? (speed) => sim.setSpeed(speed) : undefined,
     onTogglePause: !relay && !isReplay && !isSpectator ? (paused) => sim.setRunning(!paused) : undefined,
     onCommand: (cmd) => {
@@ -759,6 +777,7 @@ export async function startGame(
       nextUrl.searchParams.set("leader", next.leader);
       nextUrl.searchParams.set("ai", next.ai);
       nextUrl.searchParams.set("disasters", next.disasters);
+      nextUrl.searchParams.set("fog", next.fog ? "1" : "0");
       nextUrl.searchParams.set("seed", String(Math.floor(Math.random() * 1_000_000)));
       location.href = nextUrl.toString();
     },
@@ -986,16 +1005,23 @@ export async function startGame(
     const cur = sim.cur;
     if (history.push(cur)) tickClock.onSnapshot(cur[0], sim.curTime);
     const pair = history.sample(tickClock.renderTick(now));
-    interp.update(pair.from, pair.to, pair.alpha);
-    units.update(pair.to, interp, groundAt);
-    healthBars.update(pair.to, interp, groundAt, input.selection, camera.quaternion);
-    combatVfx.update(dt, pair.to, interp, groundAt, sim.matchState, settings.teamPalette);
+    const shown = fog.filter(pair.to, shownBuffer);
+    const shownState = fog.filterMatchState(sim.matchState, shown);
+    if (fog.version !== fogShown) {
+      fogShown = fog.version;
+      terrain.setFog(fog);
+      minimap.setFog(fog);
+    }
+    interp.update(pair.from, shown, pair.alpha);
+    units.update(shown, interp, groundAt);
+    healthBars.update(shown, interp, groundAt, input.selection, camera.quaternion);
+    combatVfx.update(dt, shown, interp, groundAt, shownState, settings.teamPalette);
     terrain.update(now);
 
     // Throttled combat audio cue when any unit is actively firing.
-    const count = pair.to[1] ?? 0;
+    const count = shown[1] ?? 0;
     for (let i = 0; i < count; i++) {
-      const flags = pair.to[SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE + SnapField.Flags] ?? 0;
+      const flags = shown[SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE + SnapField.Flags] ?? 0;
       if (flags & SnapEntityFlag.Engaged) {
         gameSfx.play("shot", now);
         break;
@@ -1003,7 +1029,7 @@ export async function startGame(
     }
 
     if (!isSpectator && hoverCell && input.terraformActive) {
-      previewer.syncSnapshot(cur);
+      previewer.syncSnapshot(fog.filter(cur, previewBuffer));
       const [hx, hy] = hoverCell;
       const preview = previewer.preview(hx, hy, BRUSH_RADIUS, input.terraformDelta, localPlayer, true, playerTeams);
       ghost.show(hx, hy, input.terraformDelta, preview, sim.heights, info.width, info.height, cursorX, cursorY);
@@ -1030,7 +1056,7 @@ export async function startGame(
       });
     }
     replayBar?.update(cur[0] ?? 0);
-    minimap.render(pair.to, sim.matchState, rts.targetX, rts.targetZ, 36, now);
+    minimap.render(shown, shownState, rts.targetX, rts.targetZ, 36, now);
 
     renderer.render(scene, camera);
     const cpuMs = performance.now() - t0;

@@ -48,6 +48,8 @@ export interface ProposedDescriptorOptions {
   slots: readonly { leader: string; team: number }[];
   coop?: boolean;
   disasters: MatchDescriptor["rules"]["disasters"];
+  /** Fog of war. Default off. */
+  fog?: boolean;
   /** Bot name for every slot after the first. */
   bot?: string;
 }
@@ -74,6 +76,6 @@ export function proposeDescriptor(opts: ProposedDescriptorOptions): MatchDescrip
         ? { controller: "bot" as const, bot: descriptorId(opts.bot) }
         : { controller: "human" as const }),
     })),
-    rules: { disasters: opts.disasters, startingSupply: 600, allowUnitlessTerraform: true },
+    rules: { disasters: opts.disasters, startingSupply: 600, allowUnitlessTerraform: true, fog: opts.fog === true },
   };
 }

@@ -236,6 +236,7 @@ const descriptorArb: fc.Arbitrary<MatchDescriptor> = fc
       disasters: fc.constantFrom("off" as const, "light" as const, "chaos" as const),
       startingSupply: fc.integer({ min: 0, max: 1_000_000 }),
       allowUnitlessTerraform: fc.boolean(),
+      fog: fc.boolean(),
     }),
   })
   .map((d) => ({
