@@ -204,7 +204,8 @@ describe("OnlineSession", () => {
     t.json(welcome(TOKEN_A));
     t.attach();
     t.turns(0, 60);
-    t.json({ type: "desync", tick: 50, hashes: [{ playerId: 0, hash: 1 }] });
+    const hashes = [1, 2].map((hash, playerId) => ({ playerId, hash }));
+    t.json({ type: "desync", tick: 50, hashes });
     expect(t.session.desyncTick).toBe(50);
     expect(t.reports).toHaveLength(1);
     expect(t.reports[0]).toMatchObject({ matchId: "m1", tick: 50, seed: 11, stateTick: 60 });
@@ -214,6 +215,17 @@ describe("OnlineSession", () => {
     t.turns(0, 60);
     expect(t.session.desyncTick).toBeNull();
     expect(t.control().at(-1)).toMatchObject({ type: "caughtUp", tick: 50 });
+  });
+
+  it("reports but shows no banner when in the strict majority", () => {
+    const t = setup();
+    t.json(welcome(TOKEN_A));
+    t.attach();
+    t.turns(0, 60);
+    const hashes = [1, 1, 2].map((hash, playerId) => ({ playerId, hash }));
+    t.json({ type: "desync", tick: 50, hashes });
+    expect(t.session.desyncTick).toBeNull();
+    expect(t.reports).toHaveLength(1);
   });
 
   it("uploads a snapshot for the requested checkpoint, and forgets the session when the match ends", () => {

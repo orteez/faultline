@@ -101,26 +101,17 @@ test("2v2: the outlier is resynced once, then the AI keeps the slot", async ({ b
   }
 });
 
-test("2v2: players who never diverged drop the desync banner after the resync", async ({ browser }) => {
+test("2v2: players who never diverged show no desync banner", async ({ browser }) => {
   const clients = await start2v2(browser);
   const [host, , outlier] = clients;
   // By visibility, not text content: a hidden banner keeps its last text.
   const banner = (c: Client) => c.page.getByText(/^Desync detected at tick/);
   await inject(outlier);
-  await expect(banner(host)).toBeVisible();
   await expect.poll(() => outlier.resumeStates.length, { message: "resync" }).toBe(1);
   await expect.poll(() => host.controls.length, { message: "taken over and handed back" }).toBe(2);
   await expect(banner(outlier)).toBeHidden();
 
-  // Everything above must pass; only the assertion below is the known bug.
-  test.fail(
-    true,
-    "apps/client/src/net/online-session.ts:115 sets desyncTick on every client (the relay broadcasts `desync`), " +
-      "but :159 clears it only after a restore, which only the outlier gets",
-  );
-  try {
-    await expect(banner(host)).toBeHidden({ timeout: 10_000 });
-  } finally {
-    for (const c of clients) await c.close();
-  }
+  // The players who never diverged show no banner.
+  await expect(banner(host)).toBeHidden();
+  for (const c of clients) await c.close();
 });

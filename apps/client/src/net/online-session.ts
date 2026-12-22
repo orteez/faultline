@@ -112,7 +112,11 @@ export class OnlineSession {
           if (!this.context?.isSpectator) sim.requestSnapshot(msg.tick);
         }),
       onDesync: (msg) => {
-        this.desyncTick = msg.tick;
+        // The relay tells everyone, but a player in the strict majority stays in sync and gets no resync to
+        // clear a banner (ADR-0029 §8). They still report.
+        const mine = msg.hashes.find((h) => h.playerId === this.context?.localPlayer)?.hash;
+        const inMajority = mine !== undefined && 2 * msg.hashes.filter((h) => h.hash === mine).length > msg.hashes.length;
+        if (!inMajority) this.desyncTick = msg.tick;
         this.desyncHashes = msg.hashes;
         // Queued ahead of any resync, so the dump describes the diverged state.
         this.run((sim) => sim.requestDesyncDump(msg.tick));
