@@ -136,11 +136,11 @@ func (s *Server) handleEnqueue(w http.ResponseWriter, r *http.Request) {
 	}
 	group := append(append([]*queueEntry(nil), live[:st.players-1]...), caller)
 	s.setWaitersLocked(part, live[st.players-1:])
-	leaders := make([]string, len(group))
+	seats := make([]seat, len(group))
 	for i, e := range group {
 		e.matching = true
 		e.expiresAt = now.Add(matchedTTL)
-		leaders[i] = e.leader
+		seats[i] = seat{leader: e.leader}
 	}
 	chosen := group[0].setup
 	s.mu.Unlock()
@@ -148,7 +148,7 @@ func (s *Server) handleEnqueue(w http.ResponseWriter, r *http.Request) {
 	matchID, err := randomPrefixedHex("m_", 8)
 	var d *protocol.MatchDescriptor
 	if err == nil {
-		d, err = s.freeze(r.Context(), matchID, chosen, leaders)
+		d, err = s.freeze(r.Context(), matchID, chosen, seats)
 	}
 
 	s.mu.Lock()

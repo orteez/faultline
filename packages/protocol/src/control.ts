@@ -3,6 +3,7 @@
  * Mirrored in server/internal/protocol/control.go.
  */
 import { ProtocolError } from "./commands.ts";
+import { DESCRIPTOR_ID_PATTERN } from "./descriptor.ts";
 
 /** Largest snapshot carried in `resumeState` / `snapshotUpload`, before base64. */
 export const MAX_SNAPSHOT_BYTES = 2 << 20;
@@ -71,7 +72,23 @@ export interface MatchEndControlMessage {
   tick: number;
 }
 
+/** relay → client (ADR-0032). Run the bot in `slot`: submit its commands with `player = slot`. */
+export interface BotHostControlMessage {
+  type: "botHost";
+  slot: number;
+  /** Bot difficulty, from the descriptor. */
+  bot: string;
+}
+
+/** relay → client. Stop running the bot in `slot`. */
+export interface BotHostEndControlMessage {
+  type: "botHostEnd";
+  slot: number;
+}
+
 export type CheckedControlMessage =
+  | BotHostControlMessage
+  | BotHostEndControlMessage
   | ResumeStateControlMessage
   | SnapshotRejectedControlMessage
   | CaughtUpControlMessage
@@ -137,6 +154,15 @@ export function parseControlMessage(text: string): CheckedControlMessage {
         winnerTeam: int("winnerTeam", -1, 7),
         tick: int("tick"),
       };
+    case "botHost": {
+      const bot = m.bot;
+      if (typeof bot !== "string" || !DESCRIPTOR_ID_PATTERN.test(bot)) {
+        throw new ProtocolError("control.bot is not a valid id");
+      }
+      return { type: m.type, slot: int("slot", 0, 7), bot };
+    }
+    case "botHostEnd":
+      return { type: m.type, slot: int("slot", 0, 7) };
     default:
       throw new ProtocolError(`unknown control type ${String(m.type)}`);
   }

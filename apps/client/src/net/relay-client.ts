@@ -5,6 +5,7 @@
  * deterministically in Node without browser globals or real sockets.
  */
 import {
+  type BotHostControlMessage,
   type CaughtUpControlMessage,
   type Command,
   type DesyncControlMessage,
@@ -250,6 +251,10 @@ export interface RelayClientOptions {
    */
   onResume?: (snapshotBytes: Uint8Array | null, meta: ResumeStateControlMessage) => void;
   onMatchEnd?: (msg: MatchEndControlMessage) => void;
+  /** Run the bot in `msg.slot` (ADR-0032). */
+  onBotHost?: (msg: BotHostControlMessage) => void;
+  /** Stop running the bot in `slot`; null (the socket dropped) stops them all. */
+  onBotHostEnd?: (slot: number | null) => void;
   onStateChange?: (state: RelayConnectionState) => void;
   onRtt?: (rttMs: number) => void;
   onError?: (err: Error) => void;
@@ -412,6 +417,8 @@ export type RelayClientHandlers = Pick<
   | "onSnapshotRequest"
   | "onResume"
   | "onMatchEnd"
+  | "onBotHost"
+  | "onBotHostEnd"
   | "onStateChange"
   | "onRtt"
   | "onError"
@@ -651,6 +658,8 @@ export class RelayClient {
       this.detachSocket(ws);
       this.socket = null;
       this.pendingPings.clear();
+      // The relay picks another host; it tells us again if it picks us.
+      this.opts.onBotHostEnd?.(null);
       this.handleUnexpectedClose();
     };
 
@@ -832,6 +841,17 @@ export class RelayClient {
         }
         this.opts.onResume?.(snapshotBytes, resume);
         for (const turn of flushed) this.opts.onTurn?.(turn);
+        break;
+      }
+      case "botHost":
+      case "botHostEnd": {
+        try {
+          const host = parseControlMessage(text);
+          if (host.type === "botHost") this.opts.onBotHost?.(host);
+          else if (host.type === "botHostEnd") this.opts.onBotHostEnd?.(host.slot);
+        } catch (err) {
+          this.opts.onError?.(err instanceof Error ? err : new Error("Invalid botHost from relay"));
+        }
         break;
       }
       case "matchEnd": {

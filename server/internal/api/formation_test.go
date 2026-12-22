@@ -186,6 +186,44 @@ func TestLobbyLeaveAndTeamModes(t *testing.T) {
 	wantStatus(t, doJSON(t, srv, "GET", path, nil, nil), http.StatusNotFound)
 }
 
+func TestLobbyBots(t *testing.T) {
+	srv, clock := newClockServer(t, nil)
+	verifier := testVerifier(t, clock.Now())
+	host, joiner := guestAuth(t, "g_host", "Host", clock.Now()), guestAuth(t, "g_join", "Join", clock.Now())
+
+	versus := wantStatus(t, doJSON(t, srv, "POST", "/v1/matches", map[string]any{"versions": testVersions}, host), http.StatusCreated)
+	wantStatus(t, doJSON(t, srv, "POST", "/v1/matches/"+versus["joinCode"].(string)+"/bots", map[string]any{"slot": 1, "bot": "hard"}, host), http.StatusConflict)
+
+	create := map[string]any{"mode": "coop", "maxPlayers": 4, "versions": testVersions}
+	lb := wantStatus(t, doJSON(t, srv, "POST", "/v1/matches", create, host), http.StatusCreated)
+	path := "/v1/matches/" + lb["joinCode"].(string)
+	bot := func(slot int, name string, who map[string]string) *httptest.ResponseRecorder {
+		return doJSON(t, srv, "POST", path+"/bots", map[string]any{"slot": slot, "bot": name}, who)
+	}
+	wantStatus(t, bot(2, "hard", host), http.StatusOK)
+	wantStatus(t, bot(3, "easy", host), http.StatusOK)
+	wantStatus(t, bot(0, "easy", host), http.StatusConflict) // the host's own seat
+	wantStatus(t, bot(1, "rush", host), http.StatusBadRequest)
+	wantStatus(t, doJSON(t, srv, "POST", path+"/join", map[string]any{"versions": testVersions}, joiner), http.StatusOK)
+	wantStatus(t, bot(3, "", joiner), http.StatusForbidden)
+	wantStatus(t, doJSON(t, srv, "POST", path+"/slot", map[string]any{"slot": 2}, joiner), http.StatusConflict)
+	for _, who := range []map[string]string{host, joiner} {
+		wantStatus(t, doJSON(t, srv, "POST", path+"/ready", nil, who), http.StatusOK)
+	}
+	launched := wantStatus(t, doJSON(t, srv, "POST", path+"/launch", nil, host), http.StatusOK)
+	d := verifyTicket(t, verifier, launched, auth.KindPlay).Descriptor
+	want := []struct {
+		team       uint8
+		controller string
+		bot        string
+	}{{0, "human", ""}, {0, "human", ""}, {1, "bot", "hard"}, {1, "bot", "easy"}}
+	for i, w := range want {
+		if s := d.Slots[i]; s.Team != w.team || s.Controller != w.controller || s.Bot != w.bot {
+			t.Fatalf("slot %d = %+v", i, s)
+		}
+	}
+}
+
 func TestLobbyFog(t *testing.T) {
 	srv, clock := newClockServer(t, nil)
 	verifier := testVerifier(t, clock.Now())
@@ -255,7 +293,7 @@ func launch(t *testing.T, srv *Server) protocol.MatchDescriptor {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := srv.freeze(context.Background(), id, st, []string{"terra", "mara"})
+	d, err := srv.freeze(context.Background(), id, st, []seat{{leader: "terra"}, {leader: "mara"}})
 	if err != nil {
 		t.Fatal(err)
 	}

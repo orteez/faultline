@@ -83,15 +83,25 @@ func newSetup(mode, mapID, disasters string, players int, v Versions) (setup, st
 	return s, ""
 }
 
-func (s setup) team(slot int) int {
+// team of a slot. In coop the humans are team 0 and the bots they fight team 1.
+func (s setup) team(slot int, bot bool) int {
 	if s.mode == protocol.ModeCoop {
+		if bot {
+			return 1
+		}
 		return 0
 	}
 	return slot % 2
 }
 
-// descriptor freezes the setup with one leader per slot.
-func (s setup) descriptor(matchID string, leaders []string) (protocol.MatchDescriptor, []byte, error) {
+// seat is one filled slot at launch. bot names its difficulty; "" is a human.
+type seat struct{ leader, bot string }
+
+// Bot difficulties a lobby may add (ADR-0032; bots are unranked only).
+var botNames = map[string]bool{"easy": true, "normal": true, "hard": true, "brutal": true}
+
+// descriptor freezes the setup with one seat per slot.
+func (s setup) descriptor(matchID string, seats []seat) (protocol.MatchDescriptor, []byte, error) {
 	var seed [4]byte
 	if _, err := rand.Read(seed[:]); err != nil {
 		return protocol.MatchDescriptor{}, nil, err
@@ -106,10 +116,14 @@ func (s setup) descriptor(matchID string, leaders []string) (protocol.MatchDescr
 			Disasters: s.disasters, Fog: s.fog, StartingSupply: startingSupply, AllowUnitlessTerraform: allowUnitlessTerraform,
 		},
 	}
-	for i, leader := range leaders {
-		d.Slots = append(d.Slots, protocol.MatchSlot{
-			Slot: uint8(i), Team: uint8(s.team(i)), Leader: leader, Controller: protocol.ControllerHuman,
-		})
+	for i, st := range seats {
+		slot := protocol.MatchSlot{
+			Slot: uint8(i), Team: uint8(s.team(i, st.bot != "")), Leader: st.leader, Controller: protocol.ControllerHuman,
+		}
+		if st.bot != "" {
+			slot.Controller, slot.Bot = protocol.ControllerBot, st.bot
+		}
+		d.Slots = append(d.Slots, slot)
 	}
 	raw, err := d.Encode()
 	return d, raw, err
@@ -117,8 +131,8 @@ func (s setup) descriptor(matchID string, leaders []string) (protocol.MatchDescr
 
 // freeze builds the descriptor and records the match. No ticket may be issued
 // unless it succeeds: results and replays are accepted only for known matches.
-func (s *Server) freeze(ctx context.Context, matchID string, st setup, leaders []string) (*protocol.MatchDescriptor, error) {
-	d, raw, err := st.descriptor(matchID, leaders)
+func (s *Server) freeze(ctx context.Context, matchID string, st setup, seats []seat) (*protocol.MatchDescriptor, error) {
+	d, raw, err := st.descriptor(matchID, seats)
 	if err != nil {
 		return nil, err
 	}

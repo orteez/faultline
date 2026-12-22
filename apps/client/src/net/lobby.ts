@@ -21,7 +21,15 @@ const MAX_CONSECUTIVE_FAILURES = 20;
 export interface LobbyControllerOptions {
   api: Pick<
     ApiClient,
-    "ensureGuest" | "createMatch" | "joinMatch" | "getMatch" | "pickSlot" | "setReady" | "leaveLobby" | "launchMatch"
+    | "ensureGuest"
+    | "createMatch"
+    | "joinMatch"
+    | "getMatch"
+    | "pickSlot"
+    | "setBot"
+    | "setReady"
+    | "leaveLobby"
+    | "launchMatch"
   >;
   timer?: QueueTimer;
   onLobby: (lobby: Lobby) => void;
@@ -62,6 +70,10 @@ export class LobbyController {
 
   pick(pick: { leader?: string; slot?: number }): Promise<void> {
     return this.act((code) => this.opts.api.pickSlot(code, pick));
+  }
+
+  setBot(slot: number, bot: string): Promise<void> {
+    return this.act((code) => this.opts.api.setBot(code, slot, bot));
   }
 
   ready(ready: boolean): Promise<void> {

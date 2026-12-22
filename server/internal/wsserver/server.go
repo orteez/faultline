@@ -1047,6 +1047,17 @@ func (m *match) dispatch(evs []relay.Event) {
 			if err == nil {
 				m.sendTo(v.Player, f)
 			}
+		case relay.BotHostEvent:
+			m.log.Info("bot host", "player", v.Player, "slot", v.Slot, "bot", v.Bot)
+			f, err := textFrame(protocol.BotHost{Type: "botHost", Slot: v.Slot, Bot: v.Bot})
+			if err == nil {
+				m.sendTo(v.Player, f)
+			}
+		case relay.BotHostEndEvent:
+			f, err := textFrame(protocol.BotHostEnd{Type: "botHostEnd", Slot: v.Slot})
+			if err == nil {
+				m.sendTo(v.Player, f)
+			}
 		case relay.DesyncEvent:
 			m.srv.desyncsTotal.Add(1)
 			m.log.Error("desync", "tick", v.Tick, "hashes", v.Hashes)

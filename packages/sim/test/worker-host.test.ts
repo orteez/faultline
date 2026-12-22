@@ -511,6 +511,53 @@ describe("FL-024 render bridge (triple-buffered SAB & transfer pool)", () => {
   });
 });
 
+describe("SimHost hosted bots in lockstep (ADR-0032)", () => {
+  function hostedRun() {
+    let drivers = 0;
+    const env = new FakeEnv();
+    const host = new SimHost(env, (slot) => {
+      drivers++;
+      return () => Array.from({ length: 17 }, () => ({ kind: CommandKind.Stop, player: 9 - slot, units: [1] }));
+    });
+    env.host = host;
+    host.handle({ type: "init", config: CONFIG, mode: "lockstep", localPlayer: 0, inputDelayTicks: 3 });
+    let next = 0;
+    const turns = (n: number) => {
+      for (const end = next + n; next < end; next++) host.handle({ type: "turn", tick: next, commands: [] });
+      env.runUntil(env.t + msAt(n + 2));
+    };
+    return { env, host, turns, drivers: () => drivers };
+  }
+
+  it("posts a hosted bot's commands as its slot, split to the per-turn cap, until told to stop", () => {
+    const { env, host, turns } = hostedRun();
+    turns(5);
+    expect(env.of("botCommands")).toEqual([]);
+    host.handle({ type: "botHost", slot: 1, bot: "hard" });
+    for (let i = 0; i < 6; i++) turns(1);
+    const posted = env.of("botCommands");
+    expect(posted.map((m) => [m.slot, m.targetTick, m.commands.length])).toEqual([
+      [1, 14, 16],
+      [1, 15, 1],
+    ]);
+    expect(posted.flatMap((m) => m.commands).every((c) => c.player === 1)).toBe(true);
+    host.handle({ type: "botHostEnd", slot: null });
+    for (let i = 0; i < 20; i++) turns(1);
+    expect(env.of("botCommands").length).toBe(2);
+  });
+
+  it("sits out a backlog and starts a fresh bot after a restore", () => {
+    const { env, host, turns, drivers } = hostedRun();
+    host.handle({ type: "botHost", slot: 1, bot: "hard" });
+    turns(32);
+    // Only the thinks within a few turns of the newest one are sent.
+    expect(env.of("botCommands").map((m) => m.targetTick)).toEqual([34, 35]);
+    expect(drivers()).toBe(1);
+    host.handle({ type: "restoreState", snapshot: null });
+    expect(drivers()).toBe(2);
+  });
+});
+
 describe("SimHost local replay recording & playback (ADR-0014)", () => {
   it("exportReplay captures exact stepped turns and checkpoints (tick 0, multiples of 50, final tick)", () => {
     const { env, host, sim } = makeHost("local", 3);

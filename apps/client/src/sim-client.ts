@@ -127,6 +127,8 @@ export class SimClient {
   onReady: (info: WorldInfo) => void = () => {};
   onHash: (tick: number, hash: number) => void = () => {};
   onMatchState: (state: MatchStatePayload) => void = () => {};
+  /** A hosted bot's commands (ADR-0032), to submit to the relay. */
+  onBotCommands: (batch: { slot: number; targetTick: number; commands: Command[] }) => void = () => {};
   /** Worker heartbeat: every `heartbeatMs` while hidden (`away`), once more on return. */
   onHeartbeat: (beat: { tick: number; away: boolean; behind: number }) => void = () => {};
   /** Emitted when a full `FLS1` snapshot is captured (automatic every 600 ticks or requested). */
@@ -192,6 +194,15 @@ export class SimClient {
 
   send(commands: Command[]): void {
     this.post({ type: "commands", commands });
+  }
+
+  /** Lockstep mode: run a bot for the match, or stop (null: every bot). */
+  botHost(slot: number, bot: string): void {
+    this.post({ type: "botHost", slot, bot });
+  }
+
+  botHostEnd(slot: number | null): void {
+    this.post({ type: "botHostEnd", slot });
   }
 
   /** Input delay for later submits (settings, or the relay's adaptive hint). */
@@ -339,6 +350,9 @@ export class SimClient {
         this.flags = msg.flags;
         this.anchor = msg.anchor;
         this.onReady(this.info);
+        return;
+      case "botCommands":
+        this.onBotCommands(msg);
         return;
       case "fog":
         this.fog.apply(msg);

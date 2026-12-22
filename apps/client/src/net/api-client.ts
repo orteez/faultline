@@ -37,6 +37,8 @@ export interface LobbySlot {
   leader?: string;
   ready: boolean;
   host: boolean;
+  /** Difficulty of a bot slot (ADR-0032). */
+  bot?: string;
 }
 
 /** A lobby as the API shows it to the caller. A launched lobby carries a member's grant. */
@@ -303,6 +305,11 @@ export class ApiClient {
   /** Change leader and/or move to an empty slot. Either clears ready. */
   pickSlot(code: string, pick: { leader?: string; slot?: number }): Promise<Lobby> {
     return this.post<Lobby>(lobbyPath(code, "slot"), pick);
+  }
+
+  /** Host only, coop only: put a bot in a free slot, or remove it (`bot: ""`). */
+  setBot(code: string, slot: number, bot: string): Promise<Lobby> {
+    return this.post<Lobby>(lobbyPath(code, "bots"), { slot, bot });
   }
 
   setReady(code: string, ready: boolean): Promise<Lobby> {
