@@ -86,7 +86,7 @@ func TestNewHandlerEnvWiring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/v1/matches", strings.NewReader(`{"versions":{"sim":1,"protocol":3,"content":3}}`))
+	req := httptest.NewRequest(http.MethodPost, "/v1/matches", strings.NewReader(`{"versions":{"sim":1,"protocol":4,"content":3}}`))
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

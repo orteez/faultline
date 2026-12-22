@@ -171,7 +171,7 @@ function sample(): Replay {
     descriptor: {
       v: 1,
       matchId: "m_ts",
-      versions: { sim: 6, protocol: 3, content: 0x89abcdef },
+      versions: { sim: 6, protocol: 4, content: 0x89abcdef },
       seed: 7,
       mode: "1v1",
       map: { id: "custom", hash: fnv1a(map) },

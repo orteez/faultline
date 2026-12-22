@@ -1,5 +1,5 @@
 {
-  "protocolVersion": 3,
+  "protocolVersion": 4,
   "valid": [
     {
       "name": "resume_state_empty",

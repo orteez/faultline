@@ -1,4 +1,4 @@
-# Faultline wire format (PROTOCOL_VERSION = 3)
+# Faultline wire format (PROTOCOL_VERSION = 4)
 
 This file is the single source of truth for the network wire format. The TypeScript
 implementation lives in `packages/protocol/src/` and the Go mirror in
@@ -23,7 +23,7 @@ Client → server, first frame after the socket opens:
 ```json
 {
   "type": "hello",
-  "protocolVersion": 3,
+  "protocolVersion": 4,
   "simVersion": 5,
   "contentVersion": 305419896,
   "matchId": "abc123",
@@ -93,7 +93,7 @@ The only input to `new Sim(...)` for online play, spectating and replays.
 {
   "v": 1,
   "matchId": "m1",
-  "versions": { "sim": 6, "protocol": 3, "content": 305419896 },
+  "versions": { "sim": 6, "protocol": 4, "content": 305419896 },
   "seed": 123456789,
   "mode": "1v1",
   "map": { "id": "sunlit-canyon", "hash": 2166136261 },
