@@ -8,10 +8,14 @@
     "build": "vite build",
     "test": "playwright test",
     "test:determinism": "playwright test test/determinism.spec.ts",
-    "test:bridge": "playwright test test/bridge.spec.ts"
+    "test:bridge": "playwright test test/bridge.spec.ts",
+    "test:real-relay": "playwright test -c playwright.relay.config.ts"
   },
   "dependencies": {
+    "@faultline/arena": "workspace:*",
     "@faultline/content": "workspace:*",
+    "@faultline/devkit": "workspace:*",
+    "@faultline/fixed": "workspace:*",
     "@faultline/protocol": "workspace:*",
     "@faultline/sim": "workspace:*"
   },
