@@ -21,7 +21,8 @@ export default defineConfig({
   use: { trace: "retain-on-failure" },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
-    { name: "firefox", use: { ...devices["Desktop Firefox"] } },
+    // Headless Firefox has no WebGL2 on a machine without a GPU, so CI runs it headed on a virtual display.
+    { name: "firefox", use: { ...devices["Desktop Firefox"], headless: !process.env.FIREFOX_HEADED } },
     { name: "webkit", use: { ...devices["Desktop Safari"] } },
   ],
   // Never reuse a server: a leftover one has other keys, or none.
