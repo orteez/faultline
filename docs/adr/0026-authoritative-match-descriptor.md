@@ -40,7 +40,7 @@ interface MatchDescriptor {
   mode: "1v1" | "2v2" | "3v3" | "coop";
   map: { id: string; hash: number };              // FNV-1a 32 of the FMAP bytes
   slots: { slot: number; team: number; leader: string; controller: "human" | "bot"; bot?: string }[];
-  rules: { disasters: "off" | "light" | "chaos"; startingSupply: number; allowUnitlessTerraform: boolean };
+  rules: { disasters: "off" | "light" | "chaos"; startingSupply: number; allowUnitlessTerraform: boolean; fog: boolean };
 }
 ```
 

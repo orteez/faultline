@@ -111,6 +111,9 @@ export class SimHost {
   private readonly botFactoryOverride: BotFactory | undefined;
   private readonly aiDrivers: { slot: number; interval: number; drive: BotDriver }[] = [];
   private outcomeSent = false;
+  private viewAll = false;
+  /** The fog last posted, to post only changes. */
+  private sentFog: { visible: Uint32Array; explored: Uint32Array } | null = null;
   private speedMultiplier = 1;
   private simClockMs = 0;
   private lastPumpNow = 0;
@@ -240,6 +243,8 @@ export class SimHost {
     this.allocatedBuffers = 0;
     this.aiDrivers.length = 0;
     this.outcomeSent = false;
+    this.viewAll = msg.viewAll === true;
+    this.sentFog = null;
     this.speedMultiplier = 1;
     this.simClockMs = 0;
     this.lastPumpNow = this.env.now();
@@ -308,6 +313,7 @@ export class SimHost {
       shared: this.sab !== undefined,
     });
     w.takeDirtyChunks();
+    this.publishFog(s);
     this.env.post({ type: "matchState", ...buildMatchState(s) });
     // Setup check (ADR-0026): the relay starts the turn clock once every player agrees on tick 0.
     if (this.mode === "lockstep") this.env.post({ type: "hash", tick: s.tick, hash: s.stateHash() });
@@ -359,6 +365,7 @@ export class SimHost {
         startingSupply: s.config.startingSupply,
         chargeTerraform: s.config.chargeTerraform,
         disasters: disasterModeName(s.config.disasters),
+        ...(s.config.fog ? { fog: true } : {}),
       },
       commands: this.recordedTurns.map((t) => ({ tick: t.tick, commands: t.commands.slice() })),
       checkpoints,
@@ -736,8 +743,26 @@ export class SimHost {
     }
   }
 
+  /** Posts the local team's visibility when it differs from the last post. Read-only on the sim. */
+  private publishFog(s: Sim): void {
+    const { vis, players } = s;
+    const team = players.team[this.localPlayer];
+    if (this.viewAll || !vis.enabled || this.localPlayer >= s.config.players || team >= vis.teams) return;
+    const from = team * vis.words;
+    const visible = vis.visible.subarray(from, from + vis.words);
+    const explored = vis.explored.subarray(from, from + vis.words);
+    const last = this.sentFog;
+    if (last && sameWords(last.visible, visible) && sameWords(last.explored, explored)) return;
+    this.sentFog = { visible: visible.slice(), explored: explored.slice() };
+    let allies = 0;
+    for (let p = 0; p < s.config.players; p++) if (players.team[p] === team) allies |= 1 << p;
+    const msg = { type: "fog" as const, tick: s.tick, allies, visible: visible.slice(), explored: explored.slice() };
+    this.env.post(msg, [msg.visible.buffer, msg.explored.buffer]);
+  }
+
   /** Per-wake outputs: dirty terrain since the last wake and the newest render snapshot. */
   private publishFrame(s: Sim, stepMs: number): void {
+    this.publishFog(s);
     const dirty = s.world.takeDirtyChunks().sort((a, b) => a - b);
     if (dirty.length > 0) {
       const p = terrainPayload(s, dirty);
@@ -767,6 +792,12 @@ export class SimHost {
     writeSnapshot(s, new Int32Array(buffer), hash);
     this.env.post({ type: "snapshot", tick: s.tick, buffer, stepMs, behind }, [buffer]);
   }
+}
+
+function sameWords(a: Uint32Array, b: Uint32Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 /** Drops entries at or after `tick` from a tick-ordered list. */

@@ -101,7 +101,7 @@ The only input to `new Sim(...)` for online play, spectating and replays.
     { "slot": 0, "team": 0, "leader": "terra", "controller": "human" },
     { "slot": 1, "team": 1, "leader": "mara", "controller": "bot", "bot": "hard" }
   ],
-  "rules": { "disasters": "off", "startingSupply": 600, "allowUnitlessTerraform": false }
+  "rules": { "disasters": "off", "startingSupply": 600, "allowUnitlessTerraform": false, "fog": false }
 }
 ```
 
@@ -110,6 +110,7 @@ The only input to `new Sim(...)` for online play, spectating and replays.
 - `seed`, `versions.*` and `map.hash` are u32. `startingSupply` is 0..1000000.
 - `mode`: `1v1`, `2v2`, `3v3` (exactly 2, 4, 6 slots, split evenly between teams 0 and 1) or `coop` (1..8 slots).
 - `slots[i].slot == i`; `team` is 0..7. `disasters`: `off` | `light` | `chaos`.
+- `fog` is team fog of war (ADR-0033), a boolean.
 - **Canonical encoding:** UTF-8 JSON, keys sorted at every level, no whitespace, integers in plain decimal (the bytes
   are always ASCII). **Descriptor hash:** FNV-1a 32 of those bytes.
 - Tick 0: after building the sim each client sends `HASH{tick: 0}`; the turn clock starts only when all human slots

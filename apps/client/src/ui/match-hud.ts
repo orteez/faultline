@@ -65,12 +65,14 @@ export interface MatchHudOptions {
     ai: string;
     mode: MatchMode;
     disasters: "off" | "light" | "chaos";
+    fog: boolean;
   }) => void;
   onSetGameSpeed?: (speed: VsAiSpeed) => void;
   onTogglePause?: (paused: boolean) => void;
   initialShowSetup?: boolean;
   initialTeamPalette?: TeamPaletteId;
   initialDisasters?: "off" | "light" | "chaos";
+  initialFog?: boolean;
   onOpenSettings?: () => void;
   onOpenMultiplayer?: () => void;
   onExportReplay?: () => void;
@@ -327,6 +329,7 @@ export class MatchHud {
   private selectedLeader: string;
   private selectedAi: string;
   private selectedDisasters: "off" | "light" | "chaos";
+  private selectedFog: boolean;
   private gameSpeed: VsAiSpeed = 1;
   private gamePaused = false;
   private readonly speedButtons = new Map<VsAiSpeed, HTMLButtonElement>();
@@ -344,6 +347,7 @@ export class MatchHud {
     this.selectedLeader = opts.leaderId;
     this.selectedAi = opts.aiBot;
     this.selectedDisasters = opts.initialDisasters ?? "light";
+    this.selectedFog = opts.initialFog === true;
     this.showSetup = opts.initialShowSetup === true;
 
     const root = document.createElement("div");
@@ -812,6 +816,19 @@ export class MatchHud {
       },
     );
 
+    makeLabeledSelect(
+      dialog,
+      "Fog of War",
+      [
+        { value: "off", label: "Off" },
+        { value: "on", label: "On" },
+      ],
+      this.selectedFog ? "on" : "off",
+      (val) => {
+        this.selectedFog = val === "on";
+      },
+    );
+
     const modalActions = makeRow("8px");
     modalActions.style.marginTop = "4px";
     const cancelBtn = makeButton("Close", { flex: "1", padding: "8px 12px" });
@@ -833,6 +850,7 @@ export class MatchHud {
         ai: this.selectedAi,
         mode: this.selectedMode,
         disasters: this.selectedDisasters,
+        fog: this.selectedFog,
       });
     });
     modalActions.append(cancelBtn, startBtn);
@@ -888,6 +906,7 @@ export class MatchHud {
         ai: this.selectedAi,
         mode: this.selectedMode,
         disasters: this.selectedDisasters,
+        fog: this.selectedFog,
       });
     });
     outcomeBox.append(this.outcomeTitleEl, this.outcomeDetailEl, playAgainBtn);

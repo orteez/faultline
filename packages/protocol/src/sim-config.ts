@@ -31,6 +31,7 @@ export function simConfigFromDescriptor<M extends object>(descriptor: MatchDescr
     startingSupply: descriptor.rules.startingSupply,
     allowUnitlessTerraform: descriptor.rules.allowUnitlessTerraform,
     disasters: descriptor.rules.disasters,
+    fog: descriptor.rules.fog,
     ...(map ? { map: map.sim, biome: map.biome } : { width: PROCEDURAL_MAP_SIZE, height: PROCEDURAL_MAP_SIZE }),
   };
 }

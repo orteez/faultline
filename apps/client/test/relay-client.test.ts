@@ -128,7 +128,7 @@ const WELCOME_MSG: WelcomeMessage = {
       { slot: 0, team: 0, leader: "terra", controller: "human" },
       { slot: 1, team: 1, leader: "mara", controller: "human" },
     ],
-    rules: { disasters: "off", startingSupply: 600, allowUnitlessTerraform: true },
+    rules: { disasters: "off", startingSupply: 600, allowUnitlessTerraform: true, fog: false },
   },
   resumeToken: "",
   tickHz: 20,

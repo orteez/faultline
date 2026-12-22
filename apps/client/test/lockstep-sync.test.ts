@@ -90,6 +90,7 @@ describe("lockstep client sync, AI takeover, chaos disasters & reconnect catch-u
       ],
       startingSupply: 600,
       allowUnitlessTerraform: true,
+      fog: false,
       disasters: "chaos" as const,
       biome: "canyon",
     };

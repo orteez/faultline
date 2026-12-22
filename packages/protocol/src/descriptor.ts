@@ -39,6 +39,8 @@ export interface MatchDescriptor {
     disasters: (typeof DESCRIPTOR_DISASTERS)[number];
     startingSupply: number;
     allowUnitlessTerraform: boolean;
+    /** Team fog of war (ADR-0033). */
+    fog: boolean;
   };
 }
 
@@ -75,7 +77,7 @@ export function validateDescriptor(value: unknown): MatchDescriptor {
   if (d.v !== 1) fail("v must be 1");
   const versions = object(d.versions, "versions", ["sim", "protocol", "content"]);
   const map = object(d.map, "map", ["id", "hash"]);
-  const rules = object(d.rules, "rules", ["disasters", "startingSupply", "allowUnitlessTerraform"]);
+  const rules = object(d.rules, "rules", ["disasters", "startingSupply", "allowUnitlessTerraform", "fog"]);
   const mode = oneOf(d.mode, "mode", MATCH_MODES);
   if (!Array.isArray(d.slots) || d.slots.length < 1 || d.slots.length > MAX_SLOTS)
     fail(`slots must have 1..${MAX_SLOTS}`);
@@ -101,6 +103,7 @@ export function validateDescriptor(value: unknown): MatchDescriptor {
     }
   }
   if (typeof rules.allowUnitlessTerraform !== "boolean") fail("rules.allowUnitlessTerraform must be a boolean");
+  if (typeof rules.fog !== "boolean") fail("rules.fog must be a boolean");
   return {
     v: 1,
     matchId: id(d.matchId, "matchId"),
@@ -117,6 +120,7 @@ export function validateDescriptor(value: unknown): MatchDescriptor {
       disasters: oneOf(rules.disasters, "rules.disasters", DESCRIPTOR_DISASTERS),
       startingSupply: int(rules.startingSupply, "rules.startingSupply", MAX_STARTING_SUPPLY),
       allowUnitlessTerraform: rules.allowUnitlessTerraform,
+      fog: rules.fog,
     },
   };
 }

@@ -32,7 +32,7 @@ function record(id: string, hash: number, ticks = 400, embed?: Uint8Array): Repl
       { slot: 0, team: 0, leader: "mara", controller: "human" },
       { slot: 1, team: 1, leader: "terra", controller: "human" },
     ],
-    rules: { disasters: "chaos", startingSupply: 900, allowUnitlessTerraform: false },
+    rules: { disasters: "chaos", startingSupply: 900, allowUnitlessTerraform: false, fog: true },
   };
   const takeover = [0, 1].map((slot) => ({
     kind: CommandKind.PlayerControl,

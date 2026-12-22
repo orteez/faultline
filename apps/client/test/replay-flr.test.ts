@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { type BotContext, BotView, getBot } from "@faultline/arena/bots";
 import { mix32, Rng } from "@faultline/fixed";
 import { type MatchDescriptor, PROCEDURAL_MAP_ID, type Replay } from "@faultline/protocol";
-import { type FromWorker, type SimConfig, type ToWorker } from "@faultline/sim";
+import type { FromWorker, SimConfig, ToWorker } from "@faultline/sim";
 import { type BotFactory, type HostEnv, SimHost } from "@faultline/sim/worker";
 import { describe, expect, it } from "vitest";
 import { decodeClientMap, type LoadedClientMap, STARTER_MAP_IDS } from "../src/map-loader.ts";
@@ -82,7 +82,7 @@ const startReplay = (match: ReplayMatch) =>
     replayEndTick: match.replay.endTick,
   });
 
-function describeMatch(mapId: string, map: LoadedClientMap | null): MatchDescriptor {
+function describeMatch(mapId: string, map: LoadedClientMap | null, fog = false): MatchDescriptor {
   const leaders = ["kade", "vex", "rook", "sylva"];
   return proposeDescriptor({
     matchId: "local",
@@ -91,13 +91,14 @@ function describeMatch(mapId: string, map: LoadedClientMap | null): MatchDescrip
     slots: leaders.slice(0, map?.players ?? 2).map((leader, i) => ({ leader, team: i % 2 })),
     disasters: "chaos",
     bot: "rush",
+    fog,
   });
 }
 
 /** Plays a bot match in the worker host, as the client does, and returns its replay file. */
-async function record(mapId: string, ticks: number) {
+async function record(mapId: string, ticks: number, fog = false) {
   const map = mapId === PROCEDURAL_MAP_ID ? null : await loadMap(mapId);
-  const descriptor = describeMatch(mapId, map);
+  const descriptor = describeMatch(mapId, map, fog);
   const { client, host, runUntilTick } = startClient(matchConfig(descriptor, map), {
     aiPlayers: descriptor.slots.map((s) => ({ slot: s.slot, bot: "rush", intervalTicks: 10 })),
     biome: map?.biome,
@@ -138,6 +139,18 @@ describe("record then play back (ADR-0027)", () => {
     },
     60_000,
   );
+});
+
+describe("fog of war (ADR-0033)", () => {
+  it("is carried in the file, so a fog match plays back to the same hash", async () => {
+    const { replay, file, hashAtEnd } = await record("sunlit-canyon", 600, true);
+    const match = await loadReplayMatch(file, { loadMap });
+    expect(match.config.fog).toBe(true);
+    const { client, host, runUntilTick } = startReplay(match);
+    runUntilTick(replay.endTick);
+    expect(client.replayMismatch).toBeNull();
+    expect(host.sim?.stateHash()).toBe(hashAtEnd);
+  }, 60_000);
 });
 
 describe("playback refusals", () => {

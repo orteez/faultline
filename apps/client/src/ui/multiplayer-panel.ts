@@ -84,7 +84,7 @@ export function formatLobby(lobby: Lobby): LobbyView {
     ready: mine?.ready === true,
     canLaunch: open && isHost && allReady,
     leader: mine?.leader ?? null,
-    statusText,
+    statusText: lobby.fog ? `${statusText} · Fog of war` : statusText,
   };
 }
 
@@ -108,6 +108,8 @@ export interface QuickPingToastInput {
 export interface MultiplayerPanelOptions {
   defaultRelayUrl?: string;
   defaultLeader?: string;
+  /** Initial state of the private-match fog toggle. */
+  defaultFog?: boolean;
   /** The leader picker changed. */
   onPickLeader?: (leader: string) => void;
   onPickSlot?: (slot: number) => void;
@@ -339,6 +341,7 @@ export class MultiplayerPanel {
   private readonly slotList: HTMLElement | null = null;
   private readonly lobbyStatusEl: HTMLElement | null = null;
   private readonly leaderSelect: HTMLSelectElement | null = null;
+  private readonly fogBox: HTMLInputElement | null = null;
   private renderedSlots = "";
   private readonly quickPlayBtn: HTMLButtonElement | null = null;
   private readonly cancelQueueBtn: HTMLButtonElement | null = null;
@@ -492,6 +495,16 @@ export class MultiplayerPanel {
       this.opts.onUiClick?.();
       this.opts.onCreateMatch?.(this._selectedMode);
     });
+    const fogLabel = document.createElement("label");
+    Object.assign(fogLabel.style, { display: "flex", alignItems: "center", gap: "8px", fontSize: "12px" });
+    const fogBox = document.createElement("input");
+    fogBox.type = "checkbox";
+    fogBox.id = "multiplayer-fog";
+    fogBox.checked = opts.defaultFog === true;
+    this.fogBox = fogBox;
+    const fogText = document.createElement("span");
+    fogText.textContent = "Fog of war";
+    fogLabel.append(fogBox, fogText);
     const createdBox = document.createElement("div");
     Object.assign(createdBox.style, {
       display: "none",
@@ -561,7 +574,7 @@ export class MultiplayerPanel {
     Object.assign(actionRow.style, { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" });
     actionRow.append(readyBtn, launchBtn, leaveBtn, lobbyStatusEl);
     createdBox.append(codeRow, shareRow, slotList, actionRow);
-    createSection.append(createBtn, createdBox);
+    createSection.append(createBtn, fogLabel, createdBox);
 
     // Join by Code
     const joinSection = this.makeSection("Join by Code");
@@ -796,6 +809,11 @@ export class MultiplayerPanel {
 
   get isOpen(): boolean {
     return this._isOpen;
+  }
+
+  /** The fog toggle for a new private match. Quick play is always without fog. */
+  get selectedFog(): boolean {
+    return this.fogBox?.checked === true;
   }
 
   get selectedLeader(): string {

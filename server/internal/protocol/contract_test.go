@@ -57,6 +57,7 @@ func buildDescriptorFile(t *testing.T) descriptorFile {
 	coop.Slots[2].Controller, coop.Slots[2].Bot = ControllerBot, "hard"
 	coop.Slots[3].Controller, coop.Slots[3].Bot = ControllerBot, "brutal"
 	coop.Rules.AllowUnitlessTerraform = true
+	coop.Rules.Fog = true
 	f := descriptorFile{ProtocolVersion: ProtocolVersion}
 	for _, v := range []struct {
 		name string
@@ -91,6 +92,9 @@ func buildDescriptorFile(t *testing.T) descriptorFile {
 		{"null_slot", `"slots":[`, `"slots":[null,`},
 		{"supply_too_big", `"startingSupply":600`, `"startingSupply":1000001`},
 		{"flag_not_bool", `"allowUnitlessTerraform":false`, `"allowUnitlessTerraform":0`},
+		{"fog_not_bool", `"fog":false`, `"fog":0`},
+		{"fog_null", `"fog":false`, `"fog":null`},
+		{"fog_missing", `"fog":false,`, ``},
 	} {
 		s := strings.Replace(base, m.old, m.new, 1)
 		if s == base {

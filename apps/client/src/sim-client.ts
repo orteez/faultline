@@ -30,6 +30,7 @@ import {
   type ToWorker,
   type WorkerMode,
 } from "@faultline/sim";
+import { FogView } from "./render/fog-view.ts";
 
 const DEFAULT_INPUT_DELAY_TICKS = 3;
 
@@ -68,6 +69,8 @@ export interface SimClientOptions {
   aiPlayers?: AiPlayerSpec[];
   /** Optional benchmark scene setup (worker host only; zero SIM_VERSION change). */
   benchScene?: "units300";
+  /** Spectator or replay viewer: see everything in a fog match. */
+  viewAll?: boolean;
   /** Optional biome metadata passed through to the worker init message. */
   biome?: string;
   /** Optional recorded replay turns for deterministic in-browser playback (ADR-0014). */
@@ -87,6 +90,8 @@ export interface ReplayMismatch {
 export class SimClient {
   readonly worker: Worker;
   info: WorldInfo | null = null;
+  /** The local team's fog of war; sees everything until the worker says otherwise. */
+  readonly fog = new FogView();
   heights: Uint8Array = new Uint8Array(0);
   /** Heights at match start; cells that differ are "freshly dug" in the renderer. */
   baseHeights: Uint8Array = new Uint8Array(0);
@@ -168,6 +173,7 @@ export class SimClient {
       aiPlayers: opts.aiPlayers,
       benchScene: opts.benchScene,
       biome: opts.biome,
+      viewAll: opts.viewAll,
       replayTurns: opts.replayTurns,
       replayCheckpoints: opts.replayCheckpoints,
       replayEndTick: opts.replayEndTick,
@@ -316,6 +322,7 @@ export class SimClient {
   private handle(msg: FromWorker): void {
     switch (msg.type) {
       case "ready":
+        this.fog.resize(msg.width, msg.height);
         this.info = {
           width: msg.width,
           height: msg.height,
@@ -332,6 +339,9 @@ export class SimClient {
         this.flags = msg.flags;
         this.anchor = msg.anchor;
         this.onReady(this.info);
+        return;
+      case "fog":
+        this.fog.apply(msg);
         return;
       case "snapshot": {
         this.lastStepMs = msg.stepMs;

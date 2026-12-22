@@ -87,6 +87,8 @@ const disastersMode: "off" | "light" | "chaos" =
       ? "off"
       : "light";
 
+const fogMode = ["1", "true", "on"].includes((params.get("fog") ?? "").toLowerCase());
+
 const initialRequestedMap =
   params.get("map") ??
   (isBenchUnits300 || isReplayMode || replayIdParam
@@ -108,6 +110,7 @@ interface ResolvedBoot {
   matchMode: MatchMode;
   leaderId: string;
   disasters: "off" | "light" | "chaos";
+  fog: boolean;
   isSpectator: boolean;
   /** Local mode: AI opponents, from the descriptor's bot slots. */
   aiPlayers?: { slot: number; bot: string; intervalTicks: number }[];
@@ -133,6 +136,7 @@ async function replayBoot(bytes: Uint8Array, id?: string): Promise<ResolvedBoot>
     matchMode: descriptor.mode === "coop" ? "coop" : descriptor.slots.length > 2 ? "2v2" : "1v1",
     leaderId: descriptor.slots[DEFAULT_LOCAL_PLAYER].leader,
     disasters: descriptor.rules.disasters,
+    fog: descriptor.rules.fog,
     isSpectator: false,
     descriptor,
     replay: { ...match, id },
@@ -169,6 +173,7 @@ function propose(matchId: string, mode: MatchMode, map: RequestedMap | null, onl
     slots: buildTeamPlayers(count, playerLeader),
     coop: mode === "coop",
     disasters: disastersMode,
+    fog: fogMode,
     bot: online || aiBot === "none" ? undefined : aiBot,
   });
 }
@@ -269,6 +274,7 @@ async function resolveOnline(matchParamOrJoined: {
       matchMode: descriptor.mode === "coop" ? "coop" : descriptor.slots.length > 2 ? "2v2" : "1v1",
       leaderId: descriptor.slots[localPlayer]?.leader ?? playerLeader,
       disasters: descriptor.rules.disasters,
+      fog: descriptor.rules.fog,
       isSpectator,
       descriptor,
       online: { relay, session, welcome, matchId },
@@ -315,6 +321,7 @@ async function resolveBoot(): Promise<ResolvedBoot> {
     matchMode: initialMode,
     leaderId: playerLeader,
     disasters: disastersMode,
+    fog: descriptor.rules.fog,
     isSpectator: isSpectatorParam,
     descriptor,
     embedMap: map?.bytes,
@@ -355,6 +362,7 @@ const sim = new SimClient(resolved.config, resolved.localPlayer, {
   replayTurns: resolved.replay?.replay.turns,
   replayCheckpoints: resolved.replay?.checkpoints,
   replayEndTick: resolved.replay?.replay.endTick,
+  viewAll: resolved.isSpectator || resolved.replay !== undefined,
 });
 
 if (online && onlineApi) {
@@ -412,6 +420,7 @@ async function run(): Promise<void> {
     matchMode: resolved.matchMode,
     isSpectator: resolved.isSpectator,
     disastersMode: resolved.disasters,
+    fog: resolved.fog,
     replay: resolved.replay,
     descriptor: resolved.descriptor,
     embedMap: resolved.embedMap,

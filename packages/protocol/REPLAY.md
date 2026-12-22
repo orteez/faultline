@@ -26,6 +26,9 @@ All integers are little-endian.
 `result`: 0 unknown, 1 elimination, 2 control, 3 timeout, 4 unresolved, 5 abandoned, 6 desync,
 7 time_limit, 8 relay_shutdown.
 
+**Rules** such as fog of war (`rules.fog`, ADR-0033) travel in the descriptor ([WIRE.md](WIRE.md) §2.1), so a player
+needs nothing else to rebuild the match. A descriptor without `fog` is invalid.
+
 **Tick deltas** are unsigned LEB128 (minimal form, u32 range), from the previous entry of the same
 list; the first is from tick 0. Every delta after the first is ≥ 1.
 

@@ -120,6 +120,7 @@ const descriptorArb: fc.Arbitrary<MatchDescriptor> = fc.record({
     disasters: fc.constantFrom("off" as const, "light" as const, "chaos" as const),
     startingSupply: fc.integer({ min: 0, max: 1_000_000 }),
     allowUnitlessTerraform: fc.boolean(),
+    fog: fc.boolean(),
   }),
 });
 
@@ -178,7 +179,7 @@ function sample(): Replay {
         { slot: 0, team: 0, leader: "terra", controller: "human" },
         { slot: 1, team: 1, leader: "mara", controller: "bot", bot: "easy" },
       ],
-      rules: { disasters: "light", startingSupply: 600, allowUnitlessTerraform: false },
+      rules: { disasters: "light", startingSupply: 600, allowUnitlessTerraform: false, fog: false },
     },
     map,
     startedAtUnixMs: 1_797_811_200_000,
@@ -340,6 +341,7 @@ describe("simConfigFromDescriptor", () => {
       ],
       startingSupply: 600,
       allowUnitlessTerraform: false,
+      fog: false,
       disasters: "light",
       map: map.sim,
       biome: "crystal-marsh",

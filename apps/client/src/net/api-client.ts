@@ -46,6 +46,7 @@ export interface Lobby extends Partial<Grant> {
   mapId: string;
   mode: string;
   disasters: string;
+  fog?: boolean;
   maxPlayers: number;
   playerCount: number;
   status: "open" | "launched";
@@ -58,6 +59,7 @@ export interface CreateMatchOptions extends VersionTriple {
   mapId?: string;
   maxPlayers?: number;
   disasters?: string;
+  fog?: boolean;
   leader?: string;
 }
 
@@ -283,6 +285,7 @@ export class ApiClient {
       mode: opts.mode,
       maxPlayers: opts.maxPlayers,
       disasters: opts.disasters,
+      fog: opts.fog,
       leader: opts.leader,
       versions: versionsBody(opts),
     });

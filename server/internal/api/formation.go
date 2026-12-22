@@ -29,6 +29,7 @@ type setup struct {
 	mapID     string
 	mode      string
 	disasters string
+	fog       bool
 	players   int
 	versions  Versions
 }
@@ -102,7 +103,7 @@ func (s setup) descriptor(matchID string, leaders []string) (protocol.MatchDescr
 		},
 		Map: protocol.MatchMap{ID: s.mapID, Hash: shippedMaps[s.mapID].hash},
 		Rules: protocol.MatchRules{
-			Disasters: s.disasters, StartingSupply: startingSupply, AllowUnitlessTerraform: allowUnitlessTerraform,
+			Disasters: s.disasters, Fog: s.fog, StartingSupply: startingSupply, AllowUnitlessTerraform: allowUnitlessTerraform,
 		},
 	}
 	for i, leader := range leaders {

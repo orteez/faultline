@@ -9,7 +9,7 @@
  *         H = stop, R / L = terraform raise / lower brush (LMB applies, RMB / Esc cancels).
  */
 import { CommandKind, NO_UNIT } from "@faultline/protocol";
-import { EntityType, TICK_MS } from "@faultline/sim";
+import { EntityType, SNAPSHOT_INTS, TICK_MS } from "@faultline/sim";
 import { Matrix4, type PerspectiveCamera, type Scene, Vector3 } from "three/webgpu";
 import type { RtsCamera } from "../camera.ts";
 import type { SimClient, WorldInfo } from "../sim-client.ts";
@@ -76,6 +76,8 @@ export class InputController {
   private readonly cur: EntityTable = createEntityTable();
   private readonly prev: EntityTable = createEntityTable();
   private curTick = -1;
+  private fogVersion = -1;
+  private readonly shown = new Int32Array(SNAPSHOT_INTS);
   private screen = new Float32Array(0);
   private readonly viewProj = new Matrix4();
   private readonly grid: HeightGrid;
@@ -146,10 +148,12 @@ export class InputController {
 
   private refreshTables(): void {
     const { sim } = this.d;
-    if (sim.cur[0] === this.curTick) return;
+    if (sim.cur[0] === this.curTick && sim.fog.version === this.fogVersion) return;
     this.curTick = sim.cur[0];
+    this.fogVersion = sim.fog.version;
     fillEntityTable(this.prev, sim.prev, this.groundAt);
-    fillEntityTable(this.cur, sim.cur, this.groundAt);
+    // What fog hides cannot be picked or targeted.
+    fillEntityTable(this.cur, sim.fog.filter(sim.cur, this.shown), this.groundAt);
   }
 
   // ---------------------------------------------------------------- queries

@@ -62,6 +62,7 @@ type lobbyView struct {
 	MapID       string     `json:"mapId"`
 	Mode        string     `json:"mode"`
 	Disasters   string     `json:"disasters"`
+	Fog         bool       `json:"fog"`
 	MaxPlayers  int        `json:"maxPlayers"`
 	PlayerCount int        `json:"playerCount"`
 	Versions    Versions   `json:"versions"`
@@ -77,7 +78,7 @@ type lobbyView struct {
 // writeLobby, outside the lock.
 func (lb *lobby) viewLocked(accountID string) lobbyView {
 	v := lobbyView{
-		MatchID: lb.matchID, JoinCode: lb.joinCode, MapID: lb.mapID, Mode: lb.mode, Disasters: lb.disasters,
+		MatchID: lb.matchID, JoinCode: lb.joinCode, MapID: lb.mapID, Mode: lb.mode, Disasters: lb.disasters, Fog: lb.fog,
 		MaxPlayers: lb.players, Versions: lb.versions, Status: "open", Slots: make([]slotView, len(lb.slots)),
 	}
 	for i, m := range lb.slots {
@@ -117,6 +118,7 @@ type createMatchRequest struct {
 	Mode       string   `json:"mode"`
 	MaxPlayers int      `json:"maxPlayers"`
 	Disasters  string   `json:"disasters"`
+	Fog        bool     `json:"fog"`
 	Leader     string   `json:"leader"`
 	Versions   Versions `json:"versions"`
 }
@@ -141,6 +143,7 @@ func (s *Server) handleCreateMatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "version_mismatch")
 		return
 	}
+	st.fog = req.Fog
 	leader := req.Leader
 	if leader == "" {
 		leader = defaultLeader
