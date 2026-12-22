@@ -169,9 +169,18 @@ importers:
 
   tests/determinism-e2e:
     dependencies:
+      '@faultline/arena':
+        specifier: workspace:*
+        version: link:../../packages/arena
       '@faultline/content':
         specifier: workspace:*
         version: link:../../packages/content
+      '@faultline/devkit':
+        specifier: workspace:*
+        version: link:../../packages/devkit
+      '@faultline/fixed':
+        specifier: workspace:*
+        version: link:../../packages/fixed
       '@faultline/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol

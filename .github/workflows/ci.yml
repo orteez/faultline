@@ -160,3 +160,37 @@ jobs:
           path: |
             artifacts/replay-hashes
             tests/determinism-e2e/test-results
+
+  real-relay:
+    name: real relay (browsers against the Go relay and api)
+    runs-on: ubuntu-latest
+    # Matches run in real time and browsers render in software: about 10 minutes per engine.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - run: pnpm install --frozen-lockfile
+      - name: Install Playwright browser
+        run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
+      - name: Lobby, spectate, resume, desync and match end (ADR-0026, 0028, 0029, 0030)
+        run: pnpm --filter @faultline/determinism-e2e test:real-relay --project=${{ matrix.browser }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: real-relay-report-${{ matrix.browser }}
+          path: |
+            tests/determinism-e2e/playwright-report
+            tests/determinism-e2e/test-results
+
