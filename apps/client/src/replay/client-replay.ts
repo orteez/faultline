@@ -1,51 +1,12 @@
 /**
- * Client-side replay serialization, validation, download helper, and compact playback control bar.
- * Format matches `faultline-golden@1` so recorded matches round-trip with `fl replay` and goldens.
+ * Replay UI helpers: time parsing, download, notices and the compact playback control bar. The file format is `flr.ts`.
  */
 import { UI } from "@faultline/art-tokens";
-import {
-  HASH_INTERVAL_TICKS,
-  type RecordedCheckpoint,
-  type RecordedTurn,
-  type ReplayDataPayload,
-} from "@faultline/sim";
-
-export const REPLAY_STORAGE_KEY = "faultline.replay.pending.v1";
-export const REPLAY_FORMAT = "faultline-golden@1" as const;
 
 export type ReplaySpeed = 0.5 | 1 | 2 | 4;
 export const SPEED_OPTIONS: readonly ReplaySpeed[] = [0.5, 1, 2, 4];
 const DEFAULT_TICK_HZ = 20;
 const SHARE_FEEDBACK_MS = 1800;
-
-export interface ClientReplayConfig {
-  width: number;
-  height: number;
-  players: number;
-  startingSupply?: number;
-  chargeTerraform?: boolean;
-  disasters?: "off" | "light" | "chaos";
-}
-
-export interface ClientReplayVersions {
-  sim: number;
-  protocol: number;
-  content: number;
-}
-
-export interface ClientReplayDoc {
-  format: typeof REPLAY_FORMAT;
-  name: string;
-  description: string;
-  versions: ClientReplayVersions;
-  seed: number;
-  mode: string;
-  config: ClientReplayConfig;
-  ticks: number;
-  hashInterval: number;
-  commands: RecordedTurn[];
-  checkpoints: RecordedCheckpoint[];
-}
 
 export interface ReplayBarOptions {
   totalTicks: number;
@@ -99,175 +60,9 @@ export function formatTickTime(tick: number, tickHz = DEFAULT_TICK_HZ): string {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
-const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v);
-
-function modeForPlayerCount(players: number): string {
-  if (players === 2) return "1v1";
-  if (players === 4) return "2v2";
-  if (players === 6) return "3v3";
-  return `${players}p`;
-}
-
-/** Converts a worker `replayData` payload into a `faultline-golden@1` JSON string. */
-export function serializeClientReplay(data: ReplayDataPayload, name?: string): string {
-  const seed = data.seed >>> 0;
-  const doc: ClientReplayDoc = {
-    format: REPLAY_FORMAT,
-    name: name && name.length > 0 ? name : `match-${seed}`,
-    description: "Recorded in Faultline browser client.",
-    versions: {
-      sim: data.simVersion,
-      protocol: data.protocolVersion,
-      content: data.contentVersion,
-    },
-    seed,
-    mode: modeForPlayerCount(data.config.players),
-    config: {
-      width: data.config.width,
-      height: data.config.height,
-      players: data.config.players,
-      startingSupply: data.config.startingSupply,
-      chargeTerraform: data.config.chargeTerraform,
-      ...(data.config.disasters !== undefined ? { disasters: data.config.disasters } : {}),
-    },
-    ticks: data.ticks,
-    hashInterval: HASH_INTERVAL_TICKS,
-    commands: data.commands.map((t) => ({ tick: t.tick, commands: t.commands.slice() })),
-    checkpoints: data.checkpoints.map((c) => ({ tick: c.tick, hash: c.hash })),
-  };
-  return JSON.stringify(doc, null, 2);
-}
-
-/** Parses and validates a `faultline-golden@1` JSON string into a `ClientReplayDoc`. */
-export function parseClientReplay(json: string): ClientReplayDoc {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(json);
-  } catch (err) {
-    throw new Error(`Invalid replay JSON: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  if (!isRecord(raw)) {
-    throw new Error("Invalid replay: root value must be a JSON object");
-  }
-  if (raw.format !== undefined && raw.format !== REPLAY_FORMAT) {
-    throw new Error(`Invalid replay: unsupported format "${String(raw.format)}" (expected "${REPLAY_FORMAT}")`);
-  }
-  if (!isInt(raw.seed)) {
-    throw new Error('Invalid replay: "seed" must be an integer');
-  }
-  if (!isRecord(raw.config)) {
-    throw new Error('Invalid replay: "config" must be an object');
-  }
-  const cfg = raw.config;
-  if (!isInt(cfg.width) || cfg.width <= 0 || !isInt(cfg.height) || cfg.height <= 0) {
-    throw new Error('Invalid replay: "config.width" and "config.height" must be positive integers');
-  }
-  if (!isInt(cfg.players) || cfg.players < 1) {
-    throw new Error('Invalid replay: "config.players" must be an integer >= 1');
-  }
-  if (cfg.startingSupply !== undefined && (!isInt(cfg.startingSupply) || cfg.startingSupply < 0)) {
-    throw new Error('Invalid replay: "config.startingSupply" must be a non-negative integer');
-  }
-  if (cfg.chargeTerraform !== undefined && typeof cfg.chargeTerraform !== "boolean") {
-    throw new Error('Invalid replay: "config.chargeTerraform" must be a boolean');
-  }
-  if (
-    cfg.disasters !== undefined &&
-    cfg.disasters !== "off" &&
-    cfg.disasters !== "light" &&
-    cfg.disasters !== "chaos"
-  ) {
-    throw new Error('Invalid replay: "config.disasters" must be "off", "light", or "chaos"');
-  }
-  if (!Array.isArray(raw.commands)) {
-    throw new Error('Invalid replay: "commands" must be an array');
-  }
-  const commands: RecordedTurn[] = [];
-  let lastTick = -1;
-  for (const entry of raw.commands) {
-    if (!isRecord(entry)) {
-      throw new Error("Invalid replay: each turn entry must be an object");
-    }
-    if (!isInt(entry.tick) || entry.tick < 0) {
-      throw new Error("Invalid replay: turn tick must be a non-negative integer");
-    }
-    if (entry.tick < lastTick) {
-      throw new Error(`Invalid replay: commands must be sorted by tick (${entry.tick} after ${lastTick})`);
-    }
-    if (!Array.isArray(entry.commands)) {
-      throw new Error(`Invalid replay: turn ${entry.tick} must have a commands array`);
-    }
-    commands.push({ tick: entry.tick, commands: entry.commands.slice() });
-    lastTick = entry.tick;
-  }
-
-  const checkpoints: RecordedCheckpoint[] = [];
-  let maxCheckpointTick = 0;
-  if (raw.checkpoints !== undefined) {
-    if (!Array.isArray(raw.checkpoints)) {
-      throw new Error('Invalid replay: "checkpoints" must be an array');
-    }
-    for (const cp of raw.checkpoints) {
-      if (!isRecord(cp) || !isInt(cp.tick) || cp.tick < 0 || !isInt(cp.hash)) {
-        throw new Error("Invalid replay: each checkpoint must have integer tick (>= 0) and hash");
-      }
-      checkpoints.push({ tick: cp.tick, hash: cp.hash >>> 0 });
-      if (cp.tick > maxCheckpointTick) maxCheckpointTick = cp.tick;
-    }
-  }
-
-  let versions: ClientReplayVersions = { sim: 0, protocol: 0, content: 0 };
-  if (raw.versions !== undefined) {
-    if (
-      !isRecord(raw.versions) ||
-      !isInt(raw.versions.sim) ||
-      !isInt(raw.versions.protocol) ||
-      !isInt(raw.versions.content)
-    ) {
-      throw new Error('Invalid replay: "versions" must contain integer sim, protocol, and content fields');
-    }
-    versions = { sim: raw.versions.sim, protocol: raw.versions.protocol, content: raw.versions.content };
-  }
-
-  let ticks: number;
-  if (raw.ticks !== undefined) {
-    if (!isInt(raw.ticks) || raw.ticks < 0) {
-      throw new Error('Invalid replay: "ticks" must be a non-negative integer');
-    }
-    ticks = raw.ticks;
-  } else {
-    ticks = Math.max(0, lastTick >= 0 ? lastTick + 1 : 0, maxCheckpointTick);
-  }
-
-  const hashInterval = isInt(raw.hashInterval) && raw.hashInterval > 0 ? raw.hashInterval : HASH_INTERVAL_TICKS;
-  const config: ClientReplayConfig = {
-    width: cfg.width,
-    height: cfg.height,
-    players: cfg.players,
-    ...(cfg.startingSupply !== undefined ? { startingSupply: cfg.startingSupply } : {}),
-    ...(cfg.chargeTerraform !== undefined ? { chargeTerraform: cfg.chargeTerraform } : {}),
-    ...(cfg.disasters !== undefined ? { disasters: cfg.disasters } : {}),
-  };
-
-  return {
-    format: REPLAY_FORMAT,
-    name: typeof raw.name === "string" ? raw.name : `match-${raw.seed >>> 0}`,
-    description: typeof raw.description === "string" ? raw.description : "",
-    versions,
-    seed: raw.seed >>> 0,
-    mode: typeof raw.mode === "string" ? raw.mode : modeForPlayerCount(cfg.players),
-    config,
-    ticks,
-    hashInterval,
-    commands,
-    checkpoints,
-  };
-}
-
-/** Triggers a browser file download for a serialized replay JSON document. */
-export function downloadReplayJson(filename: string, json: string): void {
-  const blob = new Blob([json], { type: "application/json" });
+/** Offers `data` as a file download. */
+export function downloadFile(filename: string, data: string | Uint8Array, type: string): void {
+  const blob = new Blob([data as BlobPart], { type });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
@@ -277,6 +72,36 @@ export function downloadReplayJson(filename: string, json: string): void {
   anchor.click();
   anchor.remove();
   setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+const NOTICE_MS = 8000;
+
+/** A short on-screen message about a replay (refused file, unsaveable match). Click to dismiss. */
+export function showReplayNotice(text: string): void {
+  if (typeof document === "undefined") return;
+  document.getElementById("replay-notice")?.remove();
+  const notice = document.createElement("div");
+  notice.id = "replay-notice";
+  notice.setAttribute("role", "alert");
+  notice.textContent = text;
+  Object.assign(notice.style, {
+    position: "fixed",
+    bottom: "24px",
+    left: "50%",
+    transform: "translateX(-50%)",
+    zIndex: "60",
+    maxWidth: "min(560px, calc(100vw - 32px))",
+    padding: "10px 14px",
+    borderRadius: "8px",
+    background: UI.panel,
+    border: `1px solid ${UI.danger}`,
+    color: UI.text,
+    font: "600 12px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif",
+    cursor: "pointer",
+  });
+  notice.addEventListener("click", () => notice.remove());
+  document.body.appendChild(notice);
+  setTimeout(() => notice.remove(), NOTICE_MS);
 }
 
 function makeButtonStyle(accentBorder: string, color: string): Partial<CSSStyleDeclaration> {
@@ -567,6 +392,19 @@ export class ReplayBar {
       const pct = this.totalTicks > 0 ? Math.min(100, (clamped / this.totalTicks) * 100) : 0;
       this.progressFill.style.width = `${pct}%`;
     }
+  }
+
+  /** Playback has stopped for good: says why and leaves only Exit and Share usable. */
+  showError(message: string): void {
+    if (this.disposed || !this.root) return;
+    for (const control of [this.seekInput, this.playBtn, ...this.speedButtons.values()]) {
+      if (control) control.disabled = true;
+    }
+    const error = document.createElement("span");
+    error.setAttribute("role", "alert");
+    error.textContent = message;
+    Object.assign(error.style, { color: UI.danger, font: "700 11px/1.3 system-ui, -apple-system, sans-serif" });
+    this.root.appendChild(error);
   }
 
   dispose(): void {

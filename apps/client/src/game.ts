@@ -53,14 +53,17 @@ import { TerraformGhost } from "./render/terraform-ghost.ts";
 import { TerraformJuice } from "./render/terraform-juice.ts";
 import { TerrainRenderer } from "./render/terrain-renderer.ts";
 import { UnitsRenderer } from "./render/units-renderer.ts";
+import { downloadFile, ReplayBar, showReplayNotice } from "./replay/client-replay.ts";
 import {
-  type ClientReplayDoc,
-  downloadReplayJson,
-  parseClientReplay,
-  REPLAY_STORAGE_KEY,
-  ReplayBar,
-  serializeClientReplay,
-} from "./replay/client-replay.ts";
+  buildReplay,
+  encodeReplayFile,
+  loadReplayMatch,
+  mismatchMessage,
+  REPLAY_CONTENT_TYPE,
+  type ReplayMatch,
+  relayEndResult,
+  storePendingReplay,
+} from "./replay/flr.ts";
 import { ReplayStore } from "./replay/replay-store.ts";
 import type { SimClient, WorldInfo } from "./sim-client.ts";
 import { TelemetryLogger } from "./telemetry/telemetry.ts";
@@ -86,7 +89,12 @@ export interface StartGameOptions {
   matchMode?: MatchMode;
   isSpectator?: boolean;
   disastersMode?: "off" | "light" | "chaos";
-  replayDoc?: ClientReplayDoc;
+  /** Playing a recorded match. `id` is set when it came from the api. */
+  replay?: ReplayMatch & { id?: string };
+  /** The match setup; needed to record it. */
+  descriptor?: MatchDescriptor;
+  /** FMAP bytes to store with recordings of a map that does not ship with the game. */
+  embedMap?: Uint8Array;
   isBench?: boolean;
   relay?: RelayClient;
   /** Set with `relay`: owns the relay ↔ sim traffic for the online match. */
@@ -140,7 +148,7 @@ export async function startGame(
   const relay = opts.relay;
   const session = opts.session;
   const apiClient = new ApiClient({ baseUrl: opts.apiUrl ?? "http://localhost:8081" });
-  const isReplay = Boolean(opts.replayDoc);
+  const isReplay = Boolean(opts.replay);
   const isBench = opts.isBench === true;
   const playerTeams = new Uint8Array(8);
   for (let i = 0; i < playerTeams.length; i++) playerTeams[i] = i;
@@ -326,6 +334,55 @@ export async function startGame(
   const juice = new TerraformJuice(scene, biomeId);
   const replayStore = new ReplayStore();
   let replayAutoSaved = false;
+  /** The match so far as a gzipped FLR2 file. Throws, with the reason, when it cannot be recorded faithfully. */
+  const recordMatch = async (): Promise<{ file: Uint8Array; ticks: number; seed: number }> => {
+    if (!opts.descriptor || isBench) throw new Error("This scene cannot be recorded.");
+    const data = await sim.exportReplay();
+    const replay = buildReplay(opts.descriptor, data, {
+      outcome: sim.matchState?.outcome ?? null,
+      endResult: relayEndResult(session?.matchEnd ?? null),
+      map: opts.embedMap,
+      startedAtUnixMs,
+    });
+    return { file: await encodeReplayFile(replay), ticks: replay.endTick, seed: data.seed };
+  };
+  const startedAtUnixMs = Date.now();
+  const saveToHistory = (): void => {
+    if (isReplay || isBench || replayAutoSaved) return;
+    replayAutoSaved = true;
+    void recordMatch()
+      .then(({ file, ticks, seed }) => {
+        const nowMs = Date.now();
+        return replayStore.save({
+          id: `local-${nowMs}-${seed}`,
+          name: `${mapId}-${matchMode}-seed-${seed}`,
+          savedAtMs: nowMs,
+          mapId,
+          mode: matchMode,
+          ticks,
+          seed,
+          bytes: file.byteLength,
+          data: file,
+        });
+      })
+      .then(() => refreshRecentReplays())
+      .catch((err: unknown) => console.warn("[replay] match not saved to history:", err));
+  };
+  /** Checks a replay file in place, so that a refusal is shown here, then reloads into playback. */
+  const openReplay = async (file: Uint8Array): Promise<void> => {
+    try {
+      await loadReplayMatch(file);
+      storePendingReplay(file);
+    } catch (err) {
+      showReplayNotice(err instanceof Error ? err.message : String(err));
+      return;
+    }
+    leaveMatch();
+    const nextUrl = new URL(location.href);
+    for (const key of ["replayId", "match", "join", "token", "spectate", "t"]) nextUrl.searchParams.delete(key);
+    nextUrl.searchParams.set("replay", "1");
+    location.href = nextUrl.toString();
+  };
   let multiplayerPanelRef: MultiplayerPanel | null = null;
   const refreshRecentReplays = (): void => {
     void replayStore
@@ -347,29 +404,7 @@ export async function startGame(
       if (ev.type === "matchEnd") {
         const myTeam = sim.matchState?.players.find((p) => p.slot === localPlayer)?.team ?? 0;
         gameSfx.play(ev.winnerTeam === myTeam ? "victory" : "defeat");
-        if (!isReplay && !isBench && !replayAutoSaved) {
-          replayAutoSaved = true;
-          void sim
-            .exportReplay()
-            .then((data) => {
-              const name = `${mapId}-${matchMode}-seed-${data.seed}`;
-              const json = serializeClientReplay(data, name);
-              const nowMs = Date.now();
-              return replayStore.save({
-                id: `local-${nowMs}-${data.seed}`,
-                name,
-                savedAtMs: nowMs,
-                mapId,
-                mode: matchMode,
-                ticks: data.ticks,
-                seed: data.seed,
-                bytes: json.length,
-                json,
-              });
-            })
-            .then(() => refreshRecentReplays())
-            .catch(() => {});
-        }
+        saveToHistory();
         continue;
       }
       if (ev.type !== "terraform") continue;
@@ -623,21 +658,8 @@ export async function startGame(
     onPlayLocalReplay: (id) => {
       void replayStore.get(id).then((rec) => {
         if (!rec) return;
-        try {
-          sessionStorage.setItem(REPLAY_STORAGE_KEY, rec.json);
-        } catch {
-          return;
-        }
-        leaveMatch();
-        const nextUrl = new URL(location.href);
-        nextUrl.searchParams.delete("replayId");
-        nextUrl.searchParams.delete("match");
-        nextUrl.searchParams.delete("join");
-        nextUrl.searchParams.delete("token");
-        nextUrl.searchParams.delete("spectate");
-        nextUrl.searchParams.delete("t");
-        nextUrl.searchParams.set("replay", "1");
-        location.href = nextUrl.toString();
+        // Records without FLR2 data are old JSON replays; let the loader word the refusal.
+        void openReplay(rec.data ?? new TextEncoder().encode(rec.json ?? "{}"));
       });
     },
     onQuickPing: (kind) => {
@@ -647,7 +669,11 @@ export async function startGame(
       // Uploaded automatically by the session; this only saves a local copy.
       const report = session?.lastReport;
       if (!report) return;
-      downloadReplayJson(`faultline-desync-${report.matchId}-${report.tick}.json`, JSON.stringify(report, null, 2));
+      downloadFile(
+        `faultline-desync-${report.matchId}-${report.tick}.json`,
+        JSON.stringify(report, null, 2),
+        "application/json",
+      );
     },
   });
   multiplayerPanelRef = multiplayerPanel;
@@ -772,38 +798,25 @@ export async function startGame(
     },
     onExportReplay: () => {
       gameSfx.play("uiClick");
-      void sim.exportReplay().then((data) => {
-        const json = serializeClientReplay(data, `${mapId}-seed-${data.seed}`);
-        downloadReplayJson(`faultline-${mapId}-${data.seed}.json`, json);
-      });
+      // While watching a replay, "save" hands back the file being watched.
+      const file = opts.replay
+        ? Promise.resolve({ file: opts.replay.file, seed: opts.replay.replay.descriptor.seed })
+        : recordMatch();
+      void file
+        .then(({ file: bytes, seed }) => downloadFile(`faultline-${mapId}-${seed}.flr`, bytes, REPLAY_CONTENT_TYPE))
+        .catch((err: unknown) => showReplayNotice(err instanceof Error ? err.message : String(err)));
     },
     onLoadReplayFile: (file) => {
       gameSfx.play("uiClick");
-      void file.text().then((text) => {
-        try {
-          parseClientReplay(text);
-          sessionStorage.setItem(REPLAY_STORAGE_KEY, text);
-          leaveMatch();
-          const nextUrl = new URL(location.href);
-          nextUrl.searchParams.delete("replayId");
-          nextUrl.searchParams.delete("match");
-          nextUrl.searchParams.delete("join");
-          nextUrl.searchParams.delete("token");
-          nextUrl.searchParams.delete("spectate");
-          nextUrl.searchParams.delete("t");
-          nextUrl.searchParams.set("replay", "1");
-          location.href = nextUrl.toString();
-        } catch (err) {
-          console.warn("Invalid replay file:", err);
-        }
-      });
+      void file.arrayBuffer().then((bytes) => openReplay(new Uint8Array(bytes)));
     },
   });
   matchHudRef = matchHud;
 
-  const replayBar = opts.replayDoc
+  const replay = opts.replay;
+  const replayBar = replay
     ? new ReplayBar({
-        totalTicks: opts.replayDoc.ticks,
+        totalTicks: replay.replay.endTick,
         onTogglePlay: (playing) => sim.setRunning(playing),
         onSpeedChange: (speed) => sim.setSpeed(speed),
         onSeek: (targetTick) => {
@@ -811,9 +824,8 @@ export async function startGame(
         },
         onShareReplay: async () => {
           try {
-            const json = JSON.stringify(opts.replayDoc, null, 2);
-            const res = await apiClient.uploadReplay(json, "application/json");
-            const shareUrl = `${location.origin}${location.pathname}?replayId=${encodeURIComponent(res.id)}&t=${sim.cur[0] ?? 0}&api=${encodeURIComponent(opts.apiUrl ?? "http://localhost:8081")}`;
+            const id = replay.id ?? (await apiClient.uploadReplay(replay.file, REPLAY_CONTENT_TYPE)).id;
+            const shareUrl = `${location.origin}${location.pathname}?replayId=${encodeURIComponent(id)}&t=${sim.cur[0] ?? 0}&api=${encodeURIComponent(opts.apiUrl ?? "http://localhost:8081")}`;
             try {
               await navigator.clipboard?.writeText(shareUrl);
             } catch {
@@ -850,6 +862,11 @@ export async function startGame(
           },
         })
       : null;
+
+  if (replay) {
+    sim.onReplayMismatch = (mismatch) => replayBar?.showError(mismatchMessage(mismatch));
+    if (sim.replayMismatch) sim.onReplayMismatch(sim.replayMismatch);
+  }
 
   // ---------------------------------------------------------------- pointer picking + power cast
   const raycaster = new Raycaster();
@@ -1030,6 +1047,8 @@ export async function startGame(
       });
     }
     replayBar?.update(cur[0] ?? 0);
+    // A match the relay ends (abandoned, time limit, ...) has no sim event.
+    if (session?.matchEnd) saveToHistory();
     minimap.render(pair.to, sim.matchState, rts.targetX, rts.targetZ, 36, now);
 
     renderer.render(scene, camera);

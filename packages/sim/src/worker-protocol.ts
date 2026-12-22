@@ -129,6 +129,8 @@ export interface ReplayDataPayload {
     chargeTerraform: boolean;
     disasters?: "off" | "light" | "chaos";
   };
+  /** False when a snapshot restore skipped turns, so `commands` cannot reproduce the match from tick 0. */
+  historyComplete: boolean;
   commands: RecordedTurn[];
   checkpoints: RecordedCheckpoint[];
 }
@@ -171,6 +173,13 @@ export type ToWorker =
       biome?: string;
       /** Optional authoritative turns for local replay playback (disables AI and local command submit). */
       replayTurns?: RecordedTurn[];
+      /**
+       * Replay playback (ADR-0027 §4): the recorded state hash at each listed tick. The host checks every one as it
+       * reaches it, also while seeking, and stops with `replayMismatch` at the first that differs.
+       */
+      replayCheckpoints?: RecordedCheckpoint[];
+      /** Replay playback stops after this many ticks. */
+      replayEndTick?: number;
     }
   /**
    * Local player input. Local mode: submitted to the loopback relay for
@@ -260,6 +269,8 @@ export type FromWorker =
   | { type: "rejected"; reason: string; commands: number }
   /** Exported replay payload emitted in response to `exportReplay`. */
   | ({ type: "replayData" } & ReplayDataPayload)
+  /** Replay playback left the recorded timeline and has stopped for good. */
+  | { type: "replayMismatch"; tick: number; expected: number; actual: number }
   /** Full `FLS1` state snapshot emitted automatically every 600 ticks or on `captureState`. */
   | { type: "stateSnapshot"; tick: number; hash: number; snapshot: ArrayBuffer; automatic: boolean }
   /** Emitted after `restoreState` completes deserialization and fast-forward. */

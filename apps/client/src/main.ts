@@ -5,11 +5,12 @@
 import type { BiomeId } from "@faultline/art-tokens";
 import { CONTENT_VERSION } from "@faultline/content";
 import { type MatchDescriptor, PROCEDURAL_MAP_ID, type WelcomeMessage } from "@faultline/protocol";
-import { type RecordedTurn, SIM_VERSION, type SimConfig } from "@faultline/sim";
+import { SIM_VERSION, type SimConfig } from "@faultline/sim";
 import { pickLoreTip } from "./lore-tips.ts";
 import type { OnlineSession } from "./net/online-session.ts";
 import type { RelayClient } from "./net/relay-client.ts";
-import { type ClientReplayDoc, parseTimeParam } from "./replay/client-replay.ts";
+import { parseTimeParam } from "./replay/client-replay.ts";
+import type { ReplayMatch } from "./replay/flr.ts";
 import { SimClient, type WorldInfo } from "./sim-client.ts";
 import { type LoadedMap, matchConfig, proposeDescriptor } from "./sim-config.ts";
 import type { MatchMode } from "./ui/match-hud.ts";
@@ -110,33 +111,31 @@ interface ResolvedBoot {
   isSpectator: boolean;
   /** Local mode: AI opponents, from the descriptor's bot slots. */
   aiPlayers?: { slot: number; bot: string; intervalTicks: number }[];
-  replayDoc?: ClientReplayDoc;
-  replayTurns?: RecordedTurn[];
+  /** Playing a recorded match. `id` is set when it came from the api. */
+  replay?: ReplayMatch & { id?: string };
+  /** The match setup, and the FMAP to store with it, for recording (ADR-0027). */
+  descriptor: MatchDescriptor;
+  embedMap?: Uint8Array;
   online?: { relay: RelayClient; session: OnlineSession; welcome: WelcomeMessage; matchId: string };
 }
 
-function replayBoot(doc: ClientReplayDoc): ResolvedBoot {
-  document.title = `Replay: ${doc.name} · Faultline`;
+/** Boots a recorded match. Throws, with a message for the player, rather than show anything else. */
+async function replayBoot(bytes: Uint8Array, id?: string): Promise<ResolvedBoot> {
+  const { loadReplayMatch } = await import("./replay/flr.ts");
+  const match = await loadReplayMatch(bytes);
+  const { descriptor } = match.replay;
+  document.title = `Replay: ${match.mapName} · Faultline`;
   return {
-    // Replays carry their own config until the canonical container lands (ADR-0027).
-    config: {
-      seed: doc.seed,
-      width: doc.config.width,
-      height: doc.config.height,
-      players: doc.config.players,
-      startingSupply: doc.config.startingSupply,
-      chargeTerraform: doc.config.chargeTerraform,
-      disasters: doc.config.disasters ?? "off",
-    },
-    mapId: doc.name,
-    biome: "canyon",
+    config: match.config,
+    mapId: descriptor.map.id,
+    biome: match.biome,
     localPlayer: DEFAULT_LOCAL_PLAYER,
-    matchMode: doc.config.players === 4 ? "2v2" : "1v1",
-    leaderId: playerLeader,
-    disasters: disastersMode,
+    matchMode: descriptor.mode === "coop" ? "coop" : descriptor.slots.length > 2 ? "2v2" : "1v1",
+    leaderId: descriptor.slots[DEFAULT_LOCAL_PLAYER].leader,
+    disasters: descriptor.rules.disasters,
     isSpectator: false,
-    replayDoc: doc,
-    replayTurns: doc.commands,
+    descriptor,
+    replay: { ...match, id },
   };
 }
 
@@ -144,6 +143,8 @@ interface RequestedMap extends LoadedMap {
   biome: BiomeId;
   name: string;
   players: number;
+  /** FMAP bytes of a map that does not ship with the game. */
+  bytes?: Uint8Array;
 }
 
 /** A starter map, or the Map Builder's playtest map (local only). Null when it cannot be had. */
@@ -266,6 +267,7 @@ async function resolveOnline(matchParamOrJoined: {
       leaderId: descriptor.slots[localPlayer]?.leader ?? playerLeader,
       disasters: descriptor.rules.disasters,
       isSpectator,
+      descriptor,
       online: { relay, session, welcome, matchId },
     };
   } catch (err) {
@@ -276,35 +278,16 @@ async function resolveOnline(matchParamOrJoined: {
 
 async function resolveBoot(): Promise<ResolvedBoot> {
   if (replayIdParam) {
-    const [{ ApiClient }, { parseClientReplay }] = await Promise.all([
-      import("./net/api-client.ts"),
-      import("./replay/client-replay.ts"),
-    ]);
-    try {
-      const api = new ApiClient({ baseUrl: apiUrlParam });
-      const bytes = await api.getReplay(replayIdParam);
-      return replayBoot(parseClientReplay(new TextDecoder().decode(bytes)));
-    } catch (err) {
-      console.warn(`?replayId=${replayIdParam} failed to load; starting normal match`, err);
-    }
+    const { ApiClient } = await import("./net/api-client.ts");
+    const api = new ApiClient({ baseUrl: apiUrlParam });
+    return replayBoot(await api.getReplay(replayIdParam), replayIdParam);
   }
 
   if (isReplayMode) {
-    const { parseClientReplay, REPLAY_STORAGE_KEY } = await import("./replay/client-replay.ts");
-    const raw = (() => {
-      try {
-        return sessionStorage.getItem(REPLAY_STORAGE_KEY);
-      } catch {
-        return null;
-      }
-    })();
-    if (raw) {
-      try {
-        return replayBoot(parseClientReplay(raw));
-      } catch (err) {
-        console.warn("?replay=1 failed to parse pending replay; starting normal match", err);
-      }
-    }
+    const { readPendingReplay } = await import("./replay/flr.ts");
+    const bytes = readPendingReplay();
+    if (!bytes) throw new Error("There is no replay to play. Open one from your history or load a file.");
+    return replayBoot(bytes);
   }
 
   if (matchParam) {
@@ -330,6 +313,8 @@ async function resolveBoot(): Promise<ResolvedBoot> {
     leaderId: playerLeader,
     disasters: disastersMode,
     isSpectator: isSpectatorParam,
+    descriptor,
+    embedMap: map?.bytes,
     aiPlayers: descriptor.slots.flatMap((s) =>
       s.bot === undefined ? [] : [{ slot: s.slot, bot: s.bot, intervalTicks: 10 }],
     ),
@@ -339,6 +324,15 @@ async function resolveBoot(): Promise<ResolvedBoot> {
 function fail(err: unknown): void {
   boot.hidden = false;
   boot.textContent = `Failed to start: ${err instanceof Error ? err.message : String(err)}`;
+  if (isReplayMode || replayIdParam) {
+    const back = document.createElement("a");
+    const url = new URL(location.href);
+    for (const key of ["replay", "replayId", "t"]) url.searchParams.delete(key);
+    back.href = url.toString();
+    back.textContent = "Back to the game";
+    back.style.color = "inherit";
+    boot.append("\n", back);
+  }
   console.error(err);
 }
 
@@ -355,7 +349,9 @@ const sim = new SimClient(resolved.config, resolved.localPlayer, {
   aiPlayers: resolved.aiPlayers,
   benchScene: isBenchUnits300 ? "units300" : undefined,
   biome: resolved.biome,
-  replayTurns: resolved.replayTurns,
+  replayTurns: resolved.replay?.replay.turns,
+  replayCheckpoints: resolved.replay?.checkpoints,
+  replayEndTick: resolved.replay?.replay.endTick,
 });
 
 if (online && onlineApi) {
@@ -376,10 +372,17 @@ const worldReady = new Promise<WorldInfo>((resolve) => {
 
 async function run(): Promise<void> {
   const [{ startGame }, info] = await Promise.all([import("./game.ts"), worldReady]);
-  if (resolved.replayDoc && timeParam) {
+  const checkReplay = async (): Promise<void> => {
+    if (!sim.replayMismatch) return;
+    const { mismatchMessage } = await import("./replay/flr.ts");
+    throw new Error(mismatchMessage(sim.replayMismatch));
+  };
+  // A wrong tick-0 hash is reported before `ready`: nothing of it gets shown.
+  await checkReplay();
+  if (resolved.replay && timeParam) {
     const parsedTick = parseTimeParam(timeParam);
     if (parsedTick !== null && parsedTick > 0) {
-      await sim.seekReplay(Math.min(parsedTick, resolved.replayDoc.ticks));
+      await sim.seekReplay(Math.min(parsedTick, resolved.replay.replay.endTick));
     }
   }
   if (online && !sim.hasSnapshot) {
@@ -388,6 +391,7 @@ async function run(): Promise<void> {
       : "FAULTLINE · waiting for opponent to join…";
   }
   while (!sim.hasSnapshot) {
+    await checkReplay();
     // The relay can still refuse the setup, or give up on the match, before the first tick.
     if (online?.session.rejectText) throw new Error(online.session.rejectText);
     if (online?.session.matchEnd) {
@@ -401,16 +405,18 @@ async function run(): Promise<void> {
     biome: resolved.biome,
     mapId: resolved.mapId,
     leaderId: resolved.leaderId,
-    aiBot: online || resolved.replayTurns ? "none" : aiBot,
+    aiBot: online || resolved.replay ? "none" : aiBot,
     matchMode: resolved.matchMode,
     isSpectator: resolved.isSpectator,
     disastersMode: resolved.disasters,
-    replayDoc: resolved.replayDoc,
+    replay: resolved.replay,
+    descriptor: resolved.descriptor,
+    embedMap: resolved.embedMap,
     isBench: isBenchUnits300,
     relay: online?.relay,
     session: online?.session,
     apiUrl: apiUrlParam,
-    joinCode: online || resolved.replayTurns ? undefined : (joinParam ?? undefined),
+    joinCode: online || resolved.replay ? undefined : (joinParam ?? undefined),
   });
   boot.hidden = true;
   canvas.focus();
