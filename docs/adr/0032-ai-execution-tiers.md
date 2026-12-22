@@ -86,8 +86,9 @@ The takeover and bot tiers need no sim change now. `botHost` is a protocol addit
 - Boundary test: bundle `@faultline/arena/bots` for the browser and fail on any `node:` import. Lint forbids other arena
   imports in `apps/*`.
 - A local match with a Hard bot replays from its command log to the same `finalHash`, with no bot code loaded.
-- Online co-op E2E on the real relay: 2 humans and 2 bots, kill the bot host at tick 2,000. Another client takes over and
-  hashes stay equal.
+- Online co-op E2E on the real relay: 2 humans and 2 bots, kill the bot host at tick 400, while the bots are still
+  building (at their population cap they go quiet). Another client takes over, both bot slots keep issuing commands,
+  and hashes stay equal up to at least tick 2,000.
 - Bot think time is ≤ 2 ms p95 per bot at 400 entities, measured in the worker.
 - CI ladder check: Hard beats Easy and Brutal beats Easy, as `difficulty.test.ts` asserts today.
 
