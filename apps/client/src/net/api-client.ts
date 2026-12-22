@@ -55,6 +55,7 @@ export interface QueueTicket {
   opponentName?: string;
   mapId?: string;
   mode?: string;
+  maxPlayers?: number;
 }
 
 export interface UploadReplayResult {

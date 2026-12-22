@@ -21,6 +21,7 @@ export type TerraformReason =
   | "bedrock"
   | "footprint"
   | "anchor_zone"
+  | "allied_anchor_zone"
   | "no_change"
   | "insufficient_supply"
   | "walls_in_hub";
@@ -50,6 +51,8 @@ export interface TerraformOptions {
   skipConnectivity?: boolean;
   /** Supply per 9 cells at 1x (content rules.terrain.dozerActionCostSupply). Default TERRAFORM_BASE_COST. */
   baseCost?: number;
+  /** Optional player→team table to distinguish allied anchor zones (review R24). */
+  teams?: Uint8Array;
 }
 
 const rejectPreview = (reason: TerraformReason, cell = -1, estimatedCost = 0): TerraformPreview => ({
@@ -102,7 +105,18 @@ function runTerraform(
     if (world.flags[c] & CellFlag.Bedrock || world.terrain[c] === TerrainType.Bedrock)
       return rejectPreview("bedrock", c);
     if (world.flags[c] & CellFlag.Footprint) return rejectPreview("footprint", c);
-    if (world.anchor[c] & otherMask) return rejectPreview("anchor_zone", c);
+    const anchorMask = world.anchor[c] & otherMask;
+    if (anchorMask) {
+      if (opts.teams && player < opts.teams.length) {
+        const myTeam = opts.teams[player];
+        for (let q = 0; q < opts.teams.length; q++) {
+          if (q !== player && (anchorMask & (1 << q)) !== 0 && opts.teams[q] === myTeam) {
+            return rejectPreview("allied_anchor_zone", c);
+          }
+        }
+      }
+      return rejectPreview("anchor_zone", c);
+    }
   }
 
   const rampMode = delta === TERRAFORM_RAMP_DELTA;

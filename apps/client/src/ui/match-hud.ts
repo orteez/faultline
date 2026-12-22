@@ -30,6 +30,8 @@ import {
 
 export type PowerDef = Power;
 export type TerraformMode = "off" | "raise" | "lower" | "ramp";
+export type MatchMode = "1v1" | "coop" | "2v2";
+export type VsAiSpeed = 0.5 | 1 | 2;
 
 export interface PowerAvailability {
   unlocked: boolean;
@@ -51,11 +53,21 @@ export interface MatchHudOptions {
   mapId: string;
   leaderId: string;
   aiBot: string;
+  mode?: MatchMode;
+  isSpectator?: boolean;
   onCommand: (cmd: Command) => void;
   onArmPower: (slot: number, targeting: PowerDef["targeting"]) => void;
   onSetTerraform: (mode: TerraformMode) => void;
   getTerraformMode: () => TerraformMode;
-  onNewMatch: (opts: { map: string; leader: string; ai: string; disasters: "off" | "light" | "chaos" }) => void;
+  onNewMatch: (opts: {
+    map: string;
+    leader: string;
+    ai: string;
+    mode: MatchMode;
+    disasters: "off" | "light" | "chaos";
+  }) => void;
+  onSetGameSpeed?: (speed: VsAiSpeed) => void;
+  onTogglePause?: (paused: boolean) => void;
   initialShowSetup?: boolean;
   initialTeamPalette?: TeamPaletteId;
   initialDisasters?: "off" | "light" | "chaos";
@@ -93,13 +105,26 @@ const MAP_OPTIONS = [
   { id: "procedural", label: "Procedural" },
 ] as const;
 
+const MODE_OPTIONS: readonly { id: MatchMode; label: string }[] = [
+  { id: "1v1", label: "1v1 Skirmish" },
+  { id: "coop", label: "2v2 Co-op vs AI" },
+  { id: "2v2", label: "2v2 Skirmish" },
+];
+
 const AI_OPTIONS = [
+  { id: "easy", label: "Easy AI" },
+  { id: "normal", label: "Normal AI" },
+  { id: "hard", label: "Hard AI" },
+  { id: "brutal", label: "Brutal AI" },
   { id: "terraformer", label: "Terraformer AI" },
   { id: "rush", label: "Rush AI" },
   { id: "boom", label: "Boom AI" },
   { id: "turtle", label: "Turtle AI" },
   { id: "none", label: "None (Sandbox)" },
 ] as const;
+
+const VS_AI_SPEED_OPTIONS: readonly VsAiSpeed[] = [0.5, 1, 2];
+const TWO_PLAYER_MAPS = new Set(["sunlit-canyon", "crystal-marsh"]);
 
 const TERRAFORM_BUTTONS: readonly { mode: TerraformMode; label: string; key: string }[] = [
   { mode: "raise", label: "Raise", key: "R" },
@@ -284,6 +309,7 @@ export class MatchHud {
 
   // Setup modal refs
   private readonly setupOverlay: HTMLDivElement;
+  private readonly modeSelect: HTMLSelectElement;
   private readonly mapSelect: HTMLSelectElement;
   private readonly leaderSelect: HTMLSelectElement;
   private readonly aiSelect: HTMLSelectElement;
@@ -296,10 +322,15 @@ export class MatchHud {
   private activePowerSlot: number | null = null;
   private teamPalette: TeamPaletteId;
   private showSetup: boolean;
+  private selectedMode: MatchMode;
   private selectedMap: string;
   private selectedLeader: string;
   private selectedAi: string;
   private selectedDisasters: "off" | "light" | "chaos";
+  private gameSpeed: VsAiSpeed = 1;
+  private gamePaused = false;
+  private readonly speedButtons = new Map<VsAiSpeed, HTMLButtonElement>();
+  private pauseBtn: HTMLButtonElement | null = null;
   private latestState: MatchStatePayload | null = null;
   private lastRenderMs = Number.NEGATIVE_INFINITY;
   private lastOutcomeKey = "";
@@ -308,6 +339,7 @@ export class MatchHud {
   constructor(opts: MatchHudOptions) {
     this.opts = opts;
     this.teamPalette = opts.initialTeamPalette ?? "default";
+    this.selectedMode = opts.mode ?? "1v1";
     this.selectedMap = opts.mapId;
     this.selectedLeader = opts.leaderId;
     this.selectedAi = opts.aiBot;
@@ -379,6 +411,43 @@ export class MatchHud {
     });
     cpWrap.append(this.cpDotsEl, this.cpHoldEl);
     centerGroup.appendChild(cpWrap);
+    if (opts.onSetGameSpeed || opts.onTogglePause) {
+      const speedGroup = makeRow("3px");
+      if (opts.onSetGameSpeed) {
+        for (const s of VS_AI_SPEED_OPTIONS) {
+          const btn = makeButton(`${s}×`, {
+            padding: "2px 6px",
+            fontSize: "10px",
+            fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+          });
+          btn.dataset.gameSpeed = String(s);
+          btn.addEventListener("click", () => {
+            if (this.gameSpeed === s) return;
+            this.gameSpeed = s;
+            this.refreshSpeedControls();
+            this.opts.onSetGameSpeed?.(s);
+          });
+          speedGroup.appendChild(btn);
+          this.speedButtons.set(s, btn);
+        }
+      }
+      if (opts.onTogglePause) {
+        const pauseBtn = makeButton("Pause", {
+          padding: "2px 7px",
+          fontSize: "10px",
+        });
+        pauseBtn.id = "hud-pause-btn";
+        pauseBtn.addEventListener("click", () => {
+          this.gamePaused = !this.gamePaused;
+          this.refreshSpeedControls();
+          this.opts.onTogglePause?.(this.gamePaused);
+        });
+        speedGroup.appendChild(pauseBtn);
+        this.pauseBtn = pauseBtn;
+      }
+      centerGroup.appendChild(speedGroup);
+      this.refreshSpeedControls();
+    }
     topBar.appendChild(centerGroup);
 
     const rightGroup = makeRow("6px");
@@ -649,6 +718,9 @@ export class MatchHud {
       this.terraformButtons.set(tb.mode, btn);
     }
     card.appendChild(terraRow);
+    if (opts.isSpectator) {
+      card.style.display = "none";
+    }
     root.appendChild(card);
 
     // ---------------------------------------------------------------- Match Setup Modal
@@ -682,6 +754,20 @@ export class MatchHud {
     Object.assign(dialogTitle.style, { fontSize: "16px", fontWeight: "800", letterSpacing: "0.03em" });
     dialog.appendChild(dialogTitle);
 
+    this.modeSelect = makeLabeledSelect(
+      dialog,
+      "Mode",
+      MODE_OPTIONS.map((m) => ({ value: m.id, label: m.label })),
+      this.selectedMode,
+      (val) => {
+        const nextMode: MatchMode = val === "coop" || val === "2v2" ? val : "1v1";
+        this.selectedMode = nextMode;
+        if ((nextMode === "coop" || nextMode === "2v2") && TWO_PLAYER_MAPS.has(this.selectedMap)) {
+          this.selectedMap = "snow-ridge";
+          this.mapSelect.value = "snow-ridge";
+        }
+      },
+    );
     this.mapSelect = makeLabeledSelect(
       dialog,
       "Map",
@@ -745,6 +831,7 @@ export class MatchHud {
         map: this.selectedMap,
         leader: this.selectedLeader,
         ai: this.selectedAi,
+        mode: this.selectedMode,
         disasters: this.selectedDisasters,
       });
     });
@@ -799,6 +886,7 @@ export class MatchHud {
         map: this.selectedMap,
         leader: this.selectedLeader,
         ai: this.selectedAi,
+        mode: this.selectedMode,
         disasters: this.selectedDisasters,
       });
     });
@@ -841,9 +929,25 @@ export class MatchHud {
     this.showSetup = force ?? !this.showSetup;
     this.setupOverlay.style.display = this.showSetup ? "grid" : "none";
     if (this.showSetup) {
+      this.modeSelect.value = this.selectedMode;
       this.mapSelect.value = this.selectedMap;
       this.leaderSelect.value = this.selectedLeader;
       this.aiSelect.value = this.selectedAi;
+    }
+  }
+
+  private refreshSpeedControls(): void {
+    for (const [speed, btn] of this.speedButtons) {
+      const active = speed === this.gameSpeed;
+      btn.style.background = active ? `${UI.accent}2b` : UI.panel;
+      btn.style.borderColor = active ? UI.accent : UI.panelBorder;
+      btn.style.color = active ? UI.accent : UI.textDim;
+    }
+    if (this.pauseBtn) {
+      this.pauseBtn.textContent = this.gamePaused ? "Resume" : "Pause";
+      this.pauseBtn.style.background = this.gamePaused ? `${UI.accent}2b` : UI.panel;
+      this.pauseBtn.style.borderColor = this.gamePaused ? UI.accent : UI.panelBorder;
+      this.pauseBtn.style.color = this.gamePaused ? UI.accent : UI.text;
     }
   }
 

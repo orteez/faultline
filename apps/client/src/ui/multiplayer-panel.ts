@@ -6,6 +6,10 @@
 import { UI } from "@faultline/art-tokens";
 import type { QuickPingKind } from "@faultline/protocol";
 import type { RelayConnectionState } from "../net/relay-client.ts";
+import { formatTickTime } from "../replay/client-replay.ts";
+import type { StoredReplayMeta } from "../replay/replay-store.ts";
+
+export type LobbyMode = "1v1" | "2v2";
 
 export interface NetworkStatusInput {
   inMultiplayer: boolean;
@@ -15,6 +19,7 @@ export interface NetworkStatusInput {
   stalled?: boolean;
   aiTakeoverPlayers?: readonly number[];
   desyncTick?: number | null;
+  spectating?: boolean;
 }
 
 export interface NetworkStatusView {
@@ -48,12 +53,14 @@ export interface QuickPingToastInput {
 
 export interface MultiplayerPanelOptions {
   defaultRelayUrl?: string;
-  onCreateMatch?: () => void;
+  onCreateMatch?: (mode: LobbyMode) => void;
   onJoinMatch?: (code: string) => void;
-  onQuickPlay?: () => void;
+  onQuickPlay?: (mode: LobbyMode) => void;
   onCancelQuickPlay?: () => void;
   onLaunchMatch?: () => void;
   onConnectDirect?: (relayUrl: string, matchId: string) => void;
+  onSpectateMatch?: (relayUrl: string, matchId: string) => void;
+  onPlayLocalReplay?: (id: string) => void;
   onDownloadDesyncReport?: () => void;
   onQuickPing?: (kind: QuickPingKind) => void;
   onUiClick?: () => void;
@@ -209,7 +216,7 @@ export function formatNetworkStatus(status: NetworkStatusInput): NetworkStatusVi
     return {
       visible: true,
       dotColor: highLatency ? "warn" : "ok",
-      dotLabel: "Connected",
+      dotLabel: status.spectating ? "Spectating" : "Connected",
       rttText,
       delayText,
       bannerKind: "none",
@@ -222,7 +229,7 @@ export function formatNetworkStatus(status: NetworkStatusInput): NetworkStatusVi
   return {
     visible: true,
     dotColor: "idle",
-    dotLabel: "Idle",
+    dotLabel: status.spectating ? "Spectating" : "Idle",
     rttText,
     delayText,
     bannerKind: "none",
@@ -230,6 +237,12 @@ export function formatNetworkStatus(status: NetworkStatusInput): NetworkStatusVi
     showDownloadReport: false,
     takeoverBadges,
   };
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
 function formatQuickPingText(ping: QuickPingToastInput | string): string {
@@ -253,11 +266,15 @@ export class MultiplayerPanel {
   private readonly queueStatusText: HTMLElement | null = null;
   private readonly lobbyMessageEl: HTMLElement | null = null;
   private readonly joinCodeInput: HTMLInputElement | null = null;
+  private readonly modeButtons = new Map<LobbyMode, HTMLButtonElement>();
+  private readonly recentReplaysList: HTMLElement | null = null;
 
   private readonly hudStrip: HTMLElement | null = null;
   private readonly dotEl: HTMLElement | null = null;
+  private readonly spectatorBadgeEl: HTMLElement | null = null;
   private readonly rttEl: HTMLElement | null = null;
   private readonly delayEl: HTMLElement | null = null;
+  private readonly pingRow: HTMLElement | null = null;
   private readonly bannerEl: HTMLElement | null = null;
   private readonly bannerTextEl: HTMLElement | null = null;
   private readonly downloadReportBtn: HTMLButtonElement | null = null;
@@ -267,6 +284,8 @@ export class MultiplayerPanel {
   private _isOpen = false;
   private _lastStatus: NetworkStatusView = formatNetworkStatus({ inMultiplayer: false, connectionState: "idle" });
   private _lobbyState: LobbyState = {};
+  private _selectedMode: LobbyMode = "1v1";
+  private _recentReplays: StoredReplayMeta[] = [];
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(opts: MultiplayerPanelOptions = {}) {
@@ -334,13 +353,30 @@ export class MultiplayerPanel {
     closeBtn.setAttribute("aria-label", "Close multiplayer lobby");
     header.append(title, closeBtn);
 
-    // Quick Play 1v1
-    const quickSection = this.makeSection("Quick Play 1v1");
+    // Mode selector (1v1 / 2v2)
+    const modeSection = this.makeSection("Mode");
+    const modeRow = document.createElement("div");
+    Object.assign(modeRow.style, { display: "flex", alignItems: "center", gap: "8px" });
+    for (const mode of ["1v1", "2v2"] as const) {
+      const btn = this.makeButton(mode, () => {
+        if (this._selectedMode === mode) return;
+        this.opts.onUiClick?.();
+        this._selectedMode = mode;
+        this.renderModeSelector();
+      });
+      btn.setAttribute("data-mode", mode);
+      modeRow.appendChild(btn);
+      this.modeButtons.set(mode, btn);
+    }
+    modeSection.appendChild(modeRow);
+
+    // Quick Play
+    const quickSection = this.makeSection("Quick Play");
     const quickRow = document.createElement("div");
     Object.assign(quickRow.style, { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" });
     const quickPlayBtn = this.makeAccentButton("Quick Play 1v1", () => {
       this.opts.onUiClick?.();
-      this.opts.onQuickPlay?.();
+      this.opts.onQuickPlay?.(this._selectedMode);
     });
     const cancelQueueBtn = this.makeButton("Cancel", () => {
       this.opts.onUiClick?.();
@@ -356,7 +392,7 @@ export class MultiplayerPanel {
     const createSection = this.makeSection("Private Match");
     const createBtn = this.makeButton("Create Private Match", () => {
       this.opts.onUiClick?.();
-      this.opts.onCreateMatch?.();
+      this.opts.onCreateMatch?.(this._selectedMode);
     });
     const createdBox = document.createElement("div");
     Object.assign(createdBox.style, {
@@ -437,15 +473,34 @@ export class MultiplayerPanel {
     const directMatchInput = this.makeInput("Match ID");
     directMatchInput.value = DEFAULT_DIRECT_MATCH_ID;
     directMatchInput.style.flex = "1";
-    const connectBtn = this.makeButton("Connect", () => {
+    const connectBtn = this.makeButton("Direct Connect", () => {
       const url = relayUrlInput.value.trim();
       const matchId = directMatchInput.value.trim() || DEFAULT_DIRECT_MATCH_ID;
       if (!url) return;
       this.opts.onUiClick?.();
       this.opts.onConnectDirect?.(url, matchId);
     });
-    directRow.append(relayUrlInput, directMatchInput, connectBtn);
+    const spectateBtn = this.makeButton("Spectate Match", () => {
+      const url = relayUrlInput.value.trim();
+      const matchId = directMatchInput.value.trim() || DEFAULT_DIRECT_MATCH_ID;
+      if (!url) return;
+      this.opts.onUiClick?.();
+      this.opts.onSpectateMatch?.(url, matchId);
+    });
+    directRow.append(relayUrlInput, directMatchInput, connectBtn, spectateBtn);
     directSection.appendChild(directRow);
+
+    // Recent Replays
+    const recentSection = this.makeSection("Recent Replays");
+    const recentReplaysList = document.createElement("div");
+    Object.assign(recentReplaysList.style, {
+      display: "flex",
+      flexDirection: "column",
+      gap: "6px",
+      maxHeight: "180px",
+      overflowY: "auto",
+    });
+    recentSection.appendChild(recentReplaysList);
 
     const lobbyMessageEl = document.createElement("div");
     Object.assign(lobbyMessageEl.style, {
@@ -457,7 +512,16 @@ export class MultiplayerPanel {
       border: `1px solid ${UI.panelBorder}`,
     });
 
-    card.append(header, quickSection, createSection, joinSection, directSection, lobbyMessageEl);
+    card.append(
+      header,
+      modeSection,
+      quickSection,
+      createSection,
+      joinSection,
+      directSection,
+      recentSection,
+      lobbyMessageEl,
+    );
     backdrop.appendChild(card);
     document.body.appendChild(backdrop);
 
@@ -496,6 +560,19 @@ export class MultiplayerPanel {
       borderRadius: "999px",
       background: UI.textDim,
     });
+    const spectatorBadgeEl = document.createElement("span");
+    spectatorBadgeEl.textContent = "Spectating";
+    Object.assign(spectatorBadgeEl.style, {
+      display: "none",
+      padding: "2px 6px",
+      borderRadius: "999px",
+      background: "rgb(255 176 32 / 18%)",
+      border: `1px solid ${UI.accent}`,
+      color: UI.accent,
+      fontSize: "10.5px",
+      fontWeight: "700",
+      letterSpacing: "0.04em",
+    });
     const rttEl = document.createElement("span");
     rttEl.style.fontVariantNumeric = "tabular-nums";
     rttEl.textContent = "—";
@@ -506,7 +583,7 @@ export class MultiplayerPanel {
     delayEl.style.fontVariantNumeric = "tabular-nums";
     delayEl.style.color = UI.textDim;
     delayEl.textContent = "—";
-    statsRow.append(dotEl, rttEl, sepEl, delayEl);
+    statsRow.append(dotEl, spectatorBadgeEl, rttEl, sepEl, delayEl);
 
     const pingRow = document.createElement("div");
     Object.assign(pingRow.style, {
@@ -582,15 +659,21 @@ export class MultiplayerPanel {
     this.queueStatusText = queueStatusText;
     this.lobbyMessageEl = lobbyMessageEl;
     this.joinCodeInput = joinCodeInput;
+    this.recentReplaysList = recentReplaysList;
     this.hudStrip = hudStrip;
     this.dotEl = dotEl;
+    this.spectatorBadgeEl = spectatorBadgeEl;
     this.rttEl = rttEl;
     this.delayEl = delayEl;
+    this.pingRow = pingRow;
     this.bannerEl = bannerEl;
     this.bannerTextEl = bannerTextEl;
     this.downloadReportBtn = downloadReportBtn;
     this.takeoverWrap = takeoverWrap;
     this.toastEl = toastEl;
+
+    this.renderModeSelector();
+    this.renderRecentReplays();
   }
 
   get isOpen(): boolean {
@@ -650,6 +733,11 @@ export class MultiplayerPanel {
     }
   }
 
+  setRecentReplays(items: readonly StoredReplayMeta[]): void {
+    this._recentReplays = items.slice();
+    this.renderRecentReplays();
+  }
+
   setNetworkStatus(status: NetworkStatusInput): NetworkStatusView {
     const view = formatNetworkStatus(status);
     this._lastStatus = view;
@@ -658,6 +746,14 @@ export class MultiplayerPanel {
     }
     this.hudStrip.style.display = view.visible ? "flex" : "none";
     if (!view.visible) return view;
+
+    const spectating = Boolean(status.spectating);
+    if (this.spectatorBadgeEl) {
+      this.spectatorBadgeEl.style.display = spectating ? "inline-flex" : "none";
+    }
+    if (this.pingRow) {
+      this.pingRow.style.display = spectating ? "none" : "flex";
+    }
 
     this.dotEl.style.background = dotHex(view.dotColor);
     this.dotEl.title = view.dotLabel;
@@ -719,6 +815,67 @@ export class MultiplayerPanel {
     }
     this.modal?.remove();
     this.hudStrip?.remove();
+  }
+
+  private renderModeSelector(): void {
+    for (const [mode, btn] of this.modeButtons) {
+      const active = mode === this._selectedMode;
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+      btn.style.borderColor = active ? UI.accent : UI.panelBorder;
+      btn.style.background = active ? "rgb(255 176 32 / 18%)" : UI.panel;
+      btn.style.color = active ? UI.accent : UI.textDim;
+    }
+    if (this.quickPlayBtn) {
+      this.quickPlayBtn.textContent = `Quick Play ${this._selectedMode}`;
+    }
+  }
+
+  private renderRecentReplays(): void {
+    if (!this.recentReplaysList) return;
+    this.recentReplaysList.replaceChildren();
+    if (this._recentReplays.length === 0) {
+      const empty = document.createElement("div");
+      empty.textContent = "No local replays yet";
+      Object.assign(empty.style, {
+        fontSize: "12px",
+        color: UI.textDim,
+        padding: "6px 2px",
+      });
+      this.recentReplaysList.appendChild(empty);
+      return;
+    }
+    for (const item of this._recentReplays) {
+      const btn = this.makeButton("", () => {
+        this.opts.onUiClick?.();
+        this.opts.onPlayLocalReplay?.(item.id);
+      });
+      btn.setAttribute("data-replay-id", item.id);
+      Object.assign(btn.style, {
+        width: "100%",
+        justifyContent: "space-between",
+        gap: "12px",
+        textAlign: "left",
+        padding: "7px 10px",
+      });
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = item.name;
+      Object.assign(nameSpan.style, {
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        whiteSpace: "nowrap",
+        color: UI.text,
+      });
+      const metaSpan = document.createElement("span");
+      metaSpan.textContent = `${item.mode} · ${formatTickTime(item.ticks)} · ${formatBytes(item.bytes)}`;
+      Object.assign(metaSpan.style, {
+        color: UI.textDim,
+        fontSize: "11px",
+        fontWeight: "500",
+        whiteSpace: "nowrap",
+      });
+      btn.append(nameSpan, metaSpan);
+      this.recentReplaysList.appendChild(btn);
+    }
   }
 
   private copyText(text: string): void {

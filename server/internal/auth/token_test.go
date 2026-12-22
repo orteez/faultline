@@ -67,9 +67,44 @@ func TestMatchTicketRoundTrip(t *testing.T) {
 		t.Fatalf("VerifyMatchTicket with empty expectedMatchID: %v", err)
 	}
 
+	// Default SignMatchTicket leaves MaxPlayers zero and omits it from JSON.
+	if claims.MaxPlayers != 0 {
+		t.Fatalf("MaxPlayers = %d, want 0", claims.MaxPlayers)
+	}
+	rawPayload, err := base64.RawURLEncoding.Strict().DecodeString(strings.Split(tok, ".")[0])
+	if err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	if strings.Contains(string(rawPayload), "maxPlayers") {
+		t.Fatalf("expected maxPlayers omitted when zero, got %s", rawPayload)
+	}
+
 	// Mismatched matchId must fail.
 	if _, err := s.VerifyMatchTicket(tok, "m_other"); !errors.Is(err, ErrMatchMismatch) {
 		t.Fatalf("expected ErrMatchMismatch, got %v", err)
+	}
+}
+
+func TestMatchTicketWithPlayersRoundTrip(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	s := NewSigner([]byte("super-secret-key"), WithClock(func() time.Time { return now }))
+
+	for _, mp := range []int{2, 4, 6} {
+		tok, _, err := s.SignMatchTicketWithPlayers("g_1234", "m_team", "ws://localhost:8080/ws", OpenSlot, mp)
+		if err != nil {
+			t.Fatalf("SignMatchTicketWithPlayers(%d): %v", mp, err)
+		}
+		claims, err := s.VerifyMatchTicket(tok, "m_team")
+		if err != nil {
+			t.Fatalf("VerifyMatchTicket(%d): %v", mp, err)
+		}
+		if claims.MaxPlayers != mp {
+			t.Fatalf("MaxPlayers = %d, want %d", claims.MaxPlayers, mp)
+		}
+	}
+
+	if _, _, err := s.SignMatchTicketWithPlayers("g_1234", "m_team", "ws://relay/ws", OpenSlot, -1); !errors.Is(err, ErrInvalidClaims) {
+		t.Fatalf("expected ErrInvalidClaims for negative maxPlayers, got %v", err)
 	}
 }
 

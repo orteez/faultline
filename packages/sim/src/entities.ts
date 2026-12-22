@@ -42,6 +42,7 @@ export const StatusSlot = {
   DamageBuff: 4,
   RangeBuff: 5,
   Heal: 6,
+  VehicleBlock: 7,
 } as const;
 
 export const RECYCLE_DELAY = 64;
@@ -100,6 +101,15 @@ export class EntityStore {
   readonly jobDelta: Int8Array;
   readonly jobRadius: Uint8Array;
   readonly jobProgress: Int32Array;
+  /** Combat veterancy XP and rank (0..3, Kade passive). */
+  readonly xp: Uint16Array;
+  readonly vetRank: Uint8Array;
+  /** 1 while burrowed (Vex infantry passive). */
+  readonly burrowed: Uint8Array;
+  /** Linked entity id (Vex paired tunnel mouths), NO_ENTITY if unlinked. */
+  readonly linkEntity: Uint16Array;
+  /** Age in ticks since completion (Sylva Seed Pod growth). */
+  readonly ageTicks: Int32Array;
   /** Status effects: until-tick and magnitude per StatusSlot. */
   readonly statusUntil: Int32Array;
   readonly statusMag: Int32Array;
@@ -149,6 +159,11 @@ export class EntityStore {
     this.jobDelta = new Int8Array(capacity);
     this.jobRadius = new Uint8Array(capacity);
     this.jobProgress = new Int32Array(capacity);
+    this.xp = new Uint16Array(capacity);
+    this.vetRank = new Uint8Array(capacity);
+    this.burrowed = new Uint8Array(capacity);
+    this.linkEntity = new Uint16Array(capacity).fill(NO_ENTITY);
+    this.ageTicks = new Int32Array(capacity);
     this.statusUntil = new Int32Array(capacity * STATUS_SLOTS);
     this.statusMag = new Int32Array(capacity * STATUS_SLOTS);
     this.freeRing = new Uint16Array(capacity);
@@ -199,6 +214,11 @@ export class EntityStore {
     this.jobDelta[id] = 0;
     this.jobRadius[id] = 0;
     this.jobProgress[id] = 0;
+    this.xp[id] = 0;
+    this.vetRank[id] = 0;
+    this.burrowed[id] = 0;
+    this.linkEntity[id] = NO_ENTITY;
+    this.ageTicks[id] = 0;
     this.statusUntil.fill(0, id * STATUS_SLOTS, (id + 1) * STATUS_SLOTS);
     this.statusMag.fill(0, id * STATUS_SLOTS, (id + 1) * STATUS_SLOTS);
     this.count++;
@@ -292,6 +312,11 @@ export class EntityStore {
       this.jobDelta,
       this.jobRadius,
       this.jobProgress,
+      this.xp,
+      this.vetRank,
+      this.burrowed,
+      this.linkEntity,
+      this.ageTicks,
     ].map((a) => a.subarray(0, n));
     cols.push(this.prodQueue.subarray(0, n * PROD_QUEUE_MAX));
     cols.push(this.statusUntil.subarray(0, n * STATUS_SLOTS));

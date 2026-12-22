@@ -16,13 +16,35 @@ import type {
 import { type RecordedTurn, SIM_VERSION, type SimConfig } from "@faultline/sim";
 import { pickLoreTip } from "./lore-tips.ts";
 import type { RelayClient } from "./net/relay-client.ts";
-import type { ClientReplayDoc } from "./replay/client-replay.ts";
+import { type ClientReplayDoc, parseTimeParam } from "./replay/client-replay.ts";
 import { SimClient, type WorldInfo } from "./sim-client.ts";
+import type { MatchMode } from "./ui/match-hud.ts";
 
 const DEFAULT_LOCAL_PLAYER = 0;
+const SPECTATOR_PLAYER_ID = 0xfe;
 const VALID_LEADERS = new Set(["terra", "rook", "kade", "sylva", "mara", "vex"]);
 const VANGUARD_LEADERS = new Set(["terra", "rook", "kade"]);
-const VALID_BOTS = new Set(["terraformer", "rush", "boom", "turtle", "none"]);
+const VANGUARD_ROSTER = ["terra", "rook", "kade"] as const;
+const VERDANT_ROSTER = ["mara", "sylva", "vex"] as const;
+const VALID_BOTS = new Set(["easy", "normal", "hard", "brutal", "terraformer", "rush", "boom", "turtle", "none"]);
+const TWO_PLAYER_MAPS = new Set(["sunlit-canyon", "crystal-marsh"]);
+
+function buildTeamPlayers(count: number, playerLeader: string): { leader: string; team: number }[] {
+  const isVanguard = VANGUARD_LEADERS.has(playerLeader);
+  const allyPool = (isVanguard ? VANGUARD_ROSTER : VERDANT_ROSTER).filter((l) => l !== playerLeader);
+  const enemyPool = isVanguard ? VERDANT_ROSTER : VANGUARD_ROSTER;
+  const team0Count = Math.ceil(count / 2);
+  let allyIdx = 0;
+  let enemyIdx = 0;
+  return Array.from({ length: count }, (_, i) => {
+    if (i < team0Count) {
+      const leader = i === 0 ? playerLeader : (allyPool[allyIdx++ % allyPool.length] ?? playerLeader);
+      return { leader, team: 0 };
+    }
+    const leader = enemyPool[enemyIdx++ % enemyPool.length] ?? (isVanguard ? "mara" : "rook");
+    return { leader, team: 1 };
+  });
+}
 
 const bootStartMs = performance.now();
 
@@ -37,20 +59,25 @@ const benchParam = params.get("bench");
 const isBenchUnits300 = benchParam === "units300";
 const isReplayMode = params.get("replay") === "1";
 const replayIdParam = params.get("replayId");
+const timeParam = params.get("t");
 const joinParam = params.get("join");
 const matchParam = params.get("match");
+const isSpectatorParam = params.get("spectate") === "1";
 const relayUrlParam = params.get("relay") ?? "ws://localhost:8080/ws";
 const tokenParam = params.get("token") ?? "";
 const apiUrlParam = params.get("api") ?? "http://localhost:8081";
 
+const rawMode = (params.get("mode") ?? "1v1").toLowerCase();
+const initialMode: MatchMode = rawMode === "coop" || rawMode === "2v2" ? rawMode : "1v1";
+
 const rawLeader = (params.get("leader") ?? "terra").toLowerCase();
 const playerLeader = VALID_LEADERS.has(rawLeader) ? rawLeader : "terra";
-const aiLeader = VANGUARD_LEADERS.has(playerLeader) ? "mara" : "rook";
 
 const rawAi = (
-  params.get("ai") ?? (isBenchUnits300 || isReplayMode || matchParam || joinParam ? "none" : "terraformer")
+  params.get("ai") ??
+  (isBenchUnits300 || isReplayMode || replayIdParam || matchParam || joinParam || isSpectatorParam ? "none" : "normal")
 ).toLowerCase();
-const aiBot = VALID_BOTS.has(rawAi) ? rawAi : "terraformer";
+const aiBot = VALID_BOTS.has(rawAi) ? rawAi : "normal";
 
 const rawDisasters = (params.get("disasters") ?? "").toLowerCase();
 const disastersMode: "off" | "light" | "chaos" =
@@ -61,7 +88,12 @@ const disastersMode: "off" | "light" | "chaos" =
       : "light";
 
 const initialRequestedMap =
-  params.get("map") ?? (isBenchUnits300 || isReplayMode || replayIdParam ? "procedural" : "sunlit-canyon");
+  params.get("map") ??
+  (isBenchUnits300 || isReplayMode || replayIdParam
+    ? "procedural"
+    : initialMode === "2v2" || initialMode === "coop"
+      ? "snow-ridge"
+      : "sunlit-canyon");
 
 boot.textContent = `FAULTLINE · loading…\n${pickLoreTip(resolvedSeed)}`;
 boot.style.whiteSpace = "pre-line";
@@ -80,6 +112,8 @@ interface ResolvedBoot {
   mapId: string;
   biome: BiomeId;
   localPlayer: number;
+  matchMode: MatchMode;
+  isSpectator: boolean;
   replayDoc?: ClientReplayDoc;
   replayTurns?: RecordedTurn[];
   relay?: RelayClient;
@@ -123,6 +157,8 @@ async function resolveBoot(): Promise<ResolvedBoot> {
         mapId: doc.name,
         biome: "canyon",
         localPlayer: DEFAULT_LOCAL_PLAYER,
+        matchMode: doc.config.players === 4 ? "2v2" : "1v1",
+        isSpectator: false,
         replayDoc: doc,
         replayTurns: doc.commands,
         earlyTurns,
@@ -160,6 +196,8 @@ async function resolveBoot(): Promise<ResolvedBoot> {
           mapId: doc.name,
           biome: "canyon",
           localPlayer: DEFAULT_LOCAL_PLAYER,
+          matchMode: doc.config.players === 4 ? "2v2" : "1v1",
+          isSpectator: false,
           replayDoc: doc,
           replayTurns: doc.commands,
           earlyTurns,
@@ -176,6 +214,7 @@ async function resolveBoot(): Promise<ResolvedBoot> {
   let resolvedRelayUrl = relayUrlParam;
   let resolvedToken = tokenParam;
   let requestedMap = initialRequestedMap;
+  let matchMode: MatchMode = initialMode;
 
   if (!resolvedMatchId && joinParam) {
     boot.textContent = `FAULTLINE · joining lobby ${joinParam}…`;
@@ -189,6 +228,10 @@ async function resolveBoot(): Promise<ResolvedBoot> {
     resolvedMatchId = joined.matchId;
     resolvedRelayUrl = joined.relayUrl;
     resolvedToken = joined.ticket;
+    if (joined.maxPlayers === 4 || joined.mode === "2v2") {
+      matchMode = "2v2";
+      if (!params.has("map")) requestedMap = "snow-ridge";
+    }
     if (joined.mapId && !params.has("map")) requestedMap = joined.mapId;
   }
 
@@ -197,6 +240,7 @@ async function resolveBoot(): Promise<ResolvedBoot> {
   let matchSeed = resolvedSeed;
   let localPlayer = DEFAULT_LOCAL_PLAYER;
   let onlinePlayerCount: number | undefined;
+  let isSpectator = isSpectatorParam;
   if (resolvedMatchId) {
     boot.textContent = `FAULTLINE · connecting to match ${resolvedMatchId}…`;
     const { RelayClient: RelayClientCtor, rejectReasonMessage } = await import("./net/relay-client.ts");
@@ -210,6 +254,7 @@ async function resolveBoot(): Promise<ResolvedBoot> {
       relayUrl: resolvedRelayUrl,
       matchId: resolvedMatchId,
       token: resolvedToken,
+      role: isSpectatorParam ? "spectator" : "player",
       simVersion: SIM_VERSION,
       contentVersion: CONTENT_VERSION,
       onWelcome: (w) => welcomeResolve?.(w),
@@ -230,16 +275,23 @@ async function resolveBoot(): Promise<ResolvedBoot> {
     relay.connect();
     welcome = await welcomePromise;
     matchSeed = welcome.seed >>> 0;
-    localPlayer = welcome.playerId;
     onlinePlayerCount = welcome.playerCount;
-    document.title = `Match ${resolvedMatchId} · Faultline`;
+    isSpectator = isSpectatorParam || welcome.playerId === SPECTATOR_PLAYER_ID;
+    localPlayer = isSpectator ? DEFAULT_LOCAL_PLAYER : welcome.playerId;
+    if (onlinePlayerCount === 4 && matchMode === "1v1") {
+      matchMode = "2v2";
+      if (!params.has("map")) requestedMap = "snow-ridge";
+    }
+    document.title = isSpectator ? `Spectating ${resolvedMatchId} · Faultline` : `Match ${resolvedMatchId} · Faultline`;
   }
 
-  const count = onlinePlayerCount ?? 2;
-  const players = Array.from({ length: count }, (_, i) => ({
-    leader: i % 2 === 0 ? playerLeader : aiLeader,
-    team: i % 2,
-  }));
+  const wantsTeam4 = matchMode === "2v2" || matchMode === "coop";
+  if (wantsTeam4 && TWO_PLAYER_MAPS.has(requestedMap)) {
+    requestedMap = "snow-ridge";
+  }
+
+  const count = onlinePlayerCount ?? (wantsTeam4 ? 4 : 2);
+  const players = buildTeamPlayers(count, playerLeader);
   const baseConfig: SimConfig = {
     seed: matchSeed,
     width: 128,
@@ -260,6 +312,8 @@ async function resolveBoot(): Promise<ResolvedBoot> {
         mapId: "procedural",
         biome: "canyon",
         localPlayer,
+        matchMode,
+        isSpectator,
         relay,
         welcome,
         resolvedMatchId,
@@ -269,15 +323,15 @@ async function resolveBoot(): Promise<ResolvedBoot> {
       };
     }
     document.title = `Playtest: ${pt.id} · Faultline`;
-    const ptPlayers = Array.from({ length: onlinePlayerCount ?? pt.players }, (_, i) => ({
-      leader: i === 0 ? playerLeader : aiLeader,
-      team: i % 2,
-    }));
+    const ptCount = onlinePlayerCount ?? pt.players;
+    const ptPlayers = buildTeamPlayers(ptCount, playerLeader);
     return {
       config: { ...baseConfig, width: pt.map.width, height: pt.map.height, players: ptPlayers, map: pt.map },
       mapId: pt.id,
       biome: "canyon",
       localPlayer,
+      matchMode,
+      isSpectator,
       relay,
       welcome,
       resolvedMatchId,
@@ -292,10 +346,8 @@ async function resolveBoot(): Promise<ResolvedBoot> {
     const loaded = await loadStarterMap(requestedMap);
     if (loaded) {
       if (!resolvedMatchId) document.title = `${loaded.name} · Faultline`;
-      const mapPlayers = Array.from({ length: onlinePlayerCount ?? loaded.players }, (_, i) => ({
-        leader: i % 2 === 0 ? playerLeader : aiLeader,
-        team: i % 2,
-      }));
+      const mapCount = onlinePlayerCount ?? (wantsTeam4 ? Math.min(loaded.players, 4) : loaded.players);
+      const mapPlayers = buildTeamPlayers(mapCount, playerLeader);
       return {
         config: {
           ...baseConfig,
@@ -308,6 +360,8 @@ async function resolveBoot(): Promise<ResolvedBoot> {
         mapId: loaded.id,
         biome: loaded.biome,
         localPlayer,
+        matchMode,
+        isSpectator,
         relay,
         welcome,
         resolvedMatchId,
@@ -323,6 +377,8 @@ async function resolveBoot(): Promise<ResolvedBoot> {
     mapId: "procedural",
     biome: "canyon",
     localPlayer,
+    matchMode,
+    isSpectator,
     relay,
     welcome,
     resolvedMatchId,
@@ -333,13 +389,21 @@ async function resolveBoot(): Promise<ResolvedBoot> {
 }
 
 const resolved = await resolveBoot();
+const totalPlayers = Array.isArray(resolved.config.players)
+  ? resolved.config.players.length
+  : (resolved.config.players ?? 2);
+const aiPlayers =
+  resolved.relay || resolved.replayTurns || aiBot === "none"
+    ? undefined
+    : Array.from({ length: Math.max(0, totalPlayers - 1) }, (_, idx) => ({
+        slot: idx + 1,
+        bot: aiBot,
+        intervalTicks: 10,
+      }));
 const sim = new SimClient(resolved.config, resolved.localPlayer, {
   mode: resolved.relay ? "lockstep" : "local",
   inputDelayTicks: resolved.earlyInputDelay?.ticks ?? resolved.welcome?.inputDelayTicks,
-  aiPlayers:
-    resolved.relay || resolved.replayTurns || aiBot === "none"
-      ? undefined
-      : [{ slot: 1, bot: aiBot, intervalTicks: 10 }],
+  aiPlayers,
   benchScene: isBenchUnits300 ? "units300" : undefined,
   biome: resolved.biome,
   replayTurns: resolved.replayTurns,
@@ -352,7 +416,9 @@ if (resolved.relay) {
     onTurn: (turn) => sim.turn(turn.tick, turn.commands),
     onInputDelay: (msg) => sim.setInputDelay(msg.ticks),
   });
-  sim.onHash = (tick, hash) => resolved.relay?.sendHash(tick, hash);
+  if (!resolved.isSpectator) {
+    sim.onHash = (tick, hash) => resolved.relay?.sendHash(tick, hash);
+  }
   sim.onHeartbeat = () => {
     resolved.relay?.sendHeartbeat();
   };
@@ -364,8 +430,16 @@ const worldReady = new Promise<WorldInfo>((resolve) => {
 
 async function run(): Promise<void> {
   const [{ startGame }, info] = await Promise.all([import("./game.ts"), worldReady]);
+  if (resolved.replayDoc && timeParam) {
+    const parsedTick = parseTimeParam(timeParam);
+    if (parsedTick !== null && parsedTick > 0) {
+      await sim.seekReplay(Math.min(parsedTick, resolved.replayDoc.ticks));
+    }
+  }
   if (resolved.relay && !sim.hasSnapshot) {
-    boot.textContent = "FAULTLINE · waiting for opponent to join…";
+    boot.textContent = resolved.isSpectator
+      ? "FAULTLINE · waiting for match state…"
+      : "FAULTLINE · waiting for opponent to join…";
   }
   while (!sim.hasSnapshot) await new Promise((r) => setTimeout(r, 10));
   await startGame(canvas, hud, sim, info, resolved.localPlayer, {
@@ -374,6 +448,8 @@ async function run(): Promise<void> {
     mapId: resolved.mapId,
     leaderId: playerLeader,
     aiBot: resolved.relay || resolved.replayTurns ? "none" : aiBot,
+    matchMode: resolved.matchMode,
+    isSpectator: resolved.isSpectator,
     disastersMode,
     replayDoc: resolved.replayDoc,
     isBench: isBenchUnits300,

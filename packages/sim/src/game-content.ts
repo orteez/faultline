@@ -38,6 +38,9 @@ export const UnitFlag = {
   AntiAirOnly: 4,
   NoAir: 8,
   Capturer: 16,
+  MakesCraters: 32,
+  FlattensForest: 64,
+  SwimsFloods: 128,
 } as const;
 
 /** Weapon target mask. */
@@ -255,6 +258,8 @@ export class CompiledContent {
   readonly lExplosiveStructurePct: Int32Array;
   readonly lForestHealPerSec: Int32Array;
   readonly lWaterImmune: Uint8Array;
+  readonly lVeterancyRatePct: Int32Array;
+  readonly lInfantryBurrow: Uint8Array;
 
   // rules
   readonly startingSupply: number;
@@ -277,6 +282,8 @@ export class CompiledContent {
   readonly cpToHold: number;
   readonly holdTicks: number;
   readonly hubDef: number;
+  readonly tunnelDef: number;
+  readonly seedPodDef: number;
   readonly anchorCells: number;
 
   constructor(src: GameContent) {
@@ -336,6 +343,9 @@ export class CompiledContent {
       if (traits.includes("antiAirOnly")) f |= UnitFlag.AntiAirOnly;
       if (u.role === "artillery" || traits.includes("groundOnly")) f |= UnitFlag.NoAir;
       if (u.role !== "terraformer" && !traits.includes("flying")) f |= UnitFlag.Capturer;
+      if (traits.includes("makesCraters")) f |= UnitFlag.MakesCraters;
+      if (traits.includes("flattensForest")) f |= UnitFlag.FlattensForest;
+      if (traits.includes("swimsFloods")) f |= UnitFlag.SwimsFloods;
       this.uFlags[i] = f;
       this.uMaxAlive[i] = u.maxAlive ?? 0;
     }
@@ -395,6 +405,8 @@ export class CompiledContent {
     this.lExplosiveStructurePct = new Int32Array(nl);
     this.lForestHealPerSec = new Int32Array(nl);
     this.lWaterImmune = new Uint8Array(nl);
+    this.lVeterancyRatePct = new Int32Array(nl);
+    this.lInfantryBurrow = new Uint8Array(nl);
     for (let i = 0; i < nl; i++) {
       const l = src.leaders[i];
       this.lFaction[i] = indexOf(FACTIONS, l.faction, "faction");
@@ -405,6 +417,8 @@ export class CompiledContent {
         else if (m.stat === "explosiveStructureDamagePct") this.lExplosiveStructurePct[i] = m.value;
         else if (m.stat === "forestHealPerSecond") this.lForestHealPerSec[i] = m.value;
         else if (m.stat === "waterSlowImmune") this.lWaterImmune[i] = m.value ? 1 : 0;
+        else if (m.stat === "veterancyRatePct") this.lVeterancyRatePct[i] = m.value;
+        else if (m.stat === "infantryBurrow") this.lInfantryBurrow[i] = m.value ? 1 : 0;
       }
     }
 
@@ -486,6 +500,8 @@ export class CompiledContent {
     const hub = this.buildingIndex.get("hub");
     if (hub === undefined) throw new Error('content: needs a building with id "hub"');
     this.hubDef = hub;
+    this.tunnelDef = this.buildingIndex.get("tunnel") ?? -1;
+    this.seedPodDef = this.buildingIndex.get("seed_pod") ?? -1;
   }
 
   /** First unit of `faction` with `role`, or -1. */

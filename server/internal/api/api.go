@@ -97,11 +97,25 @@ type queueEntry struct {
 	displayName  string
 	mapID        string
 	mode         string
+	maxPlayers   int
 	status       string // "queued" or "matched"
 	matchID      string
 	relayURL     string
 	ticket       string
 	opponentName string
+}
+
+func modePlayers(mode string) int {
+	switch mode {
+	case "1v1":
+		return 2
+	case "2v2":
+		return 4
+	case "3v3":
+		return 6
+	default:
+		return defaultMaxPlayers
+	}
 }
 
 type replayRecord struct {
@@ -340,7 +354,7 @@ func (s *Server) handleCreateMatch(w http.ResponseWriter, r *http.Request) {
 	}
 	maxPlayers := req.MaxPlayers
 	if maxPlayers == 0 {
-		maxPlayers = defaultMaxPlayers
+		maxPlayers = modePlayers(mode)
 	} else if maxPlayers < 2 || maxPlayers > maxLobbyPlayers {
 		writeError(w, http.StatusBadRequest, "invalid_max_players")
 		return
@@ -384,21 +398,22 @@ func (s *Server) handleCreateMatch(w http.ResponseWriter, r *http.Request) {
 	s.matchesCreatedTotal++
 	s.mu.Unlock()
 
-	ticket, expiresAt, err := s.signer.SignMatchTicket(accountID, matchID, s.cfg.RelayURL, auth.OpenSlot)
+	ticket, expiresAt, err := s.signer.SignMatchTicketWithPlayers(accountID, matchID, s.cfg.RelayURL, auth.OpenSlot, maxPlayers)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "signing_error")
 		return
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"matchId":   matchID,
-		"joinCode":  joinCode,
-		"mapId":     mapID,
-		"mode":      mode,
-		"relayUrl":  s.cfg.RelayURL,
-		"ticket":    ticket,
-		"expiresAt": expiresAt,
-		"versions":  req.Versions,
+		"matchId":    matchID,
+		"joinCode":   joinCode,
+		"mapId":      mapID,
+		"mode":       mode,
+		"maxPlayers": maxPlayers,
+		"relayUrl":   s.cfg.RelayURL,
+		"ticket":     ticket,
+		"expiresAt":  expiresAt,
+		"versions":   req.Versions,
 	})
 }
 
@@ -465,23 +480,25 @@ func (s *Server) handleJoinMatch(w http.ResponseWriter, r *http.Request) {
 	joinCode := lb.joinCode
 	mapID := lb.mapID
 	mode := lb.mode
+	maxPlayers := lb.maxPlayers
 	relayURL := lb.relayURL
 	s.mu.Unlock()
 
-	ticket, expiresAt, err := s.signer.SignMatchTicket(accountID, matchID, relayURL, auth.OpenSlot)
+	ticket, expiresAt, err := s.signer.SignMatchTicketWithPlayers(accountID, matchID, relayURL, auth.OpenSlot, maxPlayers)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "signing_error")
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"matchId":   matchID,
-		"joinCode":  joinCode,
-		"mapId":     mapID,
-		"mode":      mode,
-		"relayUrl":  relayURL,
-		"ticket":    ticket,
-		"expiresAt": expiresAt,
+		"matchId":    matchID,
+		"joinCode":   joinCode,
+		"mapId":      mapID,
+		"mode":       mode,
+		"maxPlayers": maxPlayers,
+		"relayUrl":   relayURL,
+		"ticket":     ticket,
+		"expiresAt":  expiresAt,
 	})
 }
 
@@ -519,53 +536,58 @@ func (s *Server) handleEnqueue(w http.ResponseWriter, r *http.Request) {
 		content:  req.Versions.Content,
 	}
 
+	needed := modePlayers(mode)
+
 	s.mu.Lock()
-	var waiter *queueEntry
-	list := s.waiters[part]
-	for len(list) > 0 {
-		headID := list[0]
-		list = list[1:]
-		if entry, ok := s.queueEntries[headID]; ok && entry.status == "queued" {
-			waiter = entry
-			break
+	var live []*queueEntry
+	for _, id := range s.waiters[part] {
+		if entry, ok := s.queueEntries[id]; ok && entry.status == "queued" {
+			live = append(live, entry)
 		}
 	}
-	if len(list) == 0 {
-		delete(s.waiters, part)
-	} else {
-		s.waiters[part] = list
-	}
 
-	if waiter != nil {
+	if len(live)+1 >= needed {
+		popped := live[:needed-1]
+		remaining := live[needed-1:]
+
 		matchID, merr := randomPrefixedHex("m_", 8)
 		if merr != nil {
-			s.waiters[part] = append([]string{waiter.queueID}, s.waiters[part]...)
+			s.setWaitersLocked(part, live)
 			s.mu.Unlock()
 			writeError(w, http.StatusInternalServerError, "entropy_error")
 			return
 		}
-		waiterTicket, _, werr := s.signer.SignMatchTicket(waiter.accountID, matchID, s.cfg.RelayURL, auth.OpenSlot)
-		if werr != nil {
-			s.waiters[part] = append([]string{waiter.queueID}, s.waiters[part]...)
-			s.mu.Unlock()
-			writeError(w, http.StatusInternalServerError, "signing_error")
-			return
+		waiterTickets := make([]string, len(popped))
+		for i, waiter := range popped {
+			tok, _, werr := s.signer.SignMatchTicketWithPlayers(waiter.accountID, matchID, s.cfg.RelayURL, auth.OpenSlot, needed)
+			if werr != nil {
+				s.setWaitersLocked(part, live)
+				s.mu.Unlock()
+				writeError(w, http.StatusInternalServerError, "signing_error")
+				return
+			}
+			waiterTickets[i] = tok
 		}
-		callerTicket, _, cerr := s.signer.SignMatchTicket(accountID, matchID, s.cfg.RelayURL, auth.OpenSlot)
+		callerTicket, _, cerr := s.signer.SignMatchTicketWithPlayers(accountID, matchID, s.cfg.RelayURL, auth.OpenSlot, needed)
 		if cerr != nil {
-			s.waiters[part] = append([]string{waiter.queueID}, s.waiters[part]...)
+			s.setWaitersLocked(part, live)
 			s.mu.Unlock()
 			writeError(w, http.StatusInternalServerError, "signing_error")
 			return
 		}
-		chosenMap := waiter.mapID
-		waiter.status = "matched"
-		waiter.matchID = matchID
-		waiter.relayURL = s.cfg.RelayURL
-		waiter.ticket = waiterTicket
-		waiter.opponentName = displayName
+
+		chosenMap := popped[0].mapID
+		opponentName := popped[0].displayName
+		for i, waiter := range popped {
+			waiter.status = "matched"
+			waiter.matchID = matchID
+			waiter.relayURL = s.cfg.RelayURL
+			waiter.ticket = waiterTickets[i]
+			waiter.opponentName = displayName
+			waiter.maxPlayers = needed
+		}
+		s.setWaitersLocked(part, remaining)
 		s.matchesCreatedTotal++
-		opponentName := waiter.displayName
 		s.mu.Unlock()
 
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -576,32 +598,48 @@ func (s *Server) handleEnqueue(w http.ResponseWriter, r *http.Request) {
 			"opponentName": opponentName,
 			"mapId":        chosenMap,
 			"mode":         mode,
+			"maxPlayers":   needed,
 		})
 		return
 	}
 
 	queueID, qerr := randomPrefixedHex("q_", 8)
 	if qerr != nil {
+		s.setWaitersLocked(part, live)
 		s.mu.Unlock()
 		writeError(w, http.StatusInternalServerError, "entropy_error")
 		return
 	}
-	s.queueEntries[queueID] = &queueEntry{
+	entry := &queueEntry{
 		queueID:     queueID,
 		partition:   part,
 		accountID:   accountID,
 		displayName: displayName,
 		mapID:       mapID,
 		mode:        mode,
+		maxPlayers:  needed,
 		status:      "queued",
 	}
-	s.waiters[part] = append(s.waiters[part], queueID)
+	s.queueEntries[queueID] = entry
+	s.setWaitersLocked(part, append(live, entry))
 	s.mu.Unlock()
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"status":  "queued",
 		"queueId": queueID,
 	})
+}
+
+func (s *Server) setWaitersLocked(part queuePartition, entries []*queueEntry) {
+	if len(entries) == 0 {
+		delete(s.waiters, part)
+		return
+	}
+	ids := make([]string, len(entries))
+	for i, e := range entries {
+		ids[i] = e.queueID
+	}
+	s.waiters[part] = ids
 }
 
 func (s *Server) handleGetQueue(w http.ResponseWriter, r *http.Request) {
@@ -622,6 +660,7 @@ func (s *Server) handleGetQueue(w http.ResponseWriter, r *http.Request) {
 			"opponentName": entry.opponentName,
 			"mapId":        entry.mapID,
 			"mode":         entry.mode,
+			"maxPlayers":   entry.maxPlayers,
 		}
 		s.mu.Unlock()
 		writeJSON(w, http.StatusOK, resp)

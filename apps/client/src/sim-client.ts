@@ -164,9 +164,17 @@ export class SimClient {
     this.post({ type: "setRunning", running });
   }
 
-  /** Scales local-mode loopback clock speed (1, 2, or 4) for replay playback. */
+  /** Scales local-mode loopback clock speed (0.5..4) for vs-AI and replay playback. */
   setSpeed(multiplier: number): void {
     this.post({ type: "setSpeed", multiplier });
+  }
+
+  /** Seeks a running local replay to `targetTick` via indexed `FLS1` snapshots (ADR-0014 §4). */
+  seekReplay(targetTick: number): Promise<{ tick: number; hash: number; fastForwardTicks: number }> {
+    return new Promise((resolve) => {
+      this.restoreResolvers.push(resolve);
+      this.post({ type: "seekReplay", targetTick });
+    });
   }
 
   /** Requests a snapshot of recorded turns and checkpoints from the sim worker. */

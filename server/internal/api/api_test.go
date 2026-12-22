@@ -401,6 +401,110 @@ func TestQueuePartitioningPairingAndCancel(t *testing.T) {
 	}
 }
 
+func TestMultiModeLobbyDefaultsAndQueuePairing(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	srv := newTestServer(t, func(cfg *Config) {
+		cfg.Now = func() time.Time { return now }
+	})
+	signer := auth.NewSigner([]byte("test-api-secret"), auth.WithClock(func() time.Time { return now }))
+	versions := map[string]any{"sim": 1, "protocol": 2, "content": 42}
+
+	// Lobby maxPlayers defaults from mode when omitted.
+	for _, tc := range []struct {
+		mode string
+		want int
+	}{
+		{"1v1", 2},
+		{"2v2", 4},
+		{"3v3", 6},
+		{"custom", 2},
+	} {
+		rec := doJSON(t, srv, http.MethodPost, "/v1/matches", map[string]any{
+			"mode":     tc.mode,
+			"versions": versions,
+		}, nil)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create %s status = %d, body = %s", tc.mode, rec.Code, rec.Body.String())
+		}
+		created := decodeMap(t, rec)
+		joinCode := created["joinCode"].(string)
+		meta := decodeMap(t, doJSON(t, srv, http.MethodGet, "/v1/matches/"+joinCode, nil, nil))
+		if int(meta["maxPlayers"].(float64)) != tc.want {
+			t.Fatalf("mode %s maxPlayers = %v, want %d", tc.mode, meta["maxPlayers"], tc.want)
+		}
+		claims, err := signer.VerifyMatchTicket(created["ticket"].(string), created["matchId"].(string))
+		if err != nil {
+			t.Fatalf("verify ticket for %s: %v", tc.mode, err)
+		}
+		if claims.MaxPlayers != tc.want {
+			t.Fatalf("ticket MaxPlayers for %s = %d, want %d", tc.mode, claims.MaxPlayers, tc.want)
+		}
+	}
+
+	// 2v2 queue holds 3 waiters and pairs all 4 atomically on the 4th join.
+	var queueIDs []string
+	var guestTokens []string
+	for i := range 3 {
+		g := decodeMap(t, doJSON(t, srv, http.MethodPost, "/v1/guests", map[string]string{
+			"displayName": fmt.Sprintf("P%d", i),
+		}, nil))
+		tok := g["token"].(string)
+		guestTokens = append(guestTokens, tok)
+		rec := doJSON(t, srv, http.MethodPost, "/v1/queue", map[string]any{
+			"mode":     "2v2",
+			"versions": versions,
+		}, map[string]string{"Authorization": "Bearer " + tok})
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("2v2 waiter %d status = %d, want 202 (%s)", i, rec.Code, rec.Body.String())
+		}
+		queueIDs = append(queueIDs, decodeMap(t, rec)["queueId"].(string))
+	}
+	metrics := parseMetrics(t, doJSON(t, srv, http.MethodGet, "/metrics", nil, nil).Body.String())
+	if metrics["faultline_api_queue_depth"] != 3 {
+		t.Fatalf("2v2 queue depth = %v, want 3", metrics["faultline_api_queue_depth"])
+	}
+
+	// 4th player triggers match creation for all 4.
+	g4 := decodeMap(t, doJSON(t, srv, http.MethodPost, "/v1/guests", map[string]string{"displayName": "P3"}, nil))
+	rec4 := doJSON(t, srv, http.MethodPost, "/v1/queue", map[string]any{
+		"mode":     "2v2",
+		"versions": versions,
+	}, map[string]string{"Authorization": "Bearer " + g4["token"].(string)})
+	if rec4.Code != http.StatusOK {
+		t.Fatalf("2v2 4th join status = %d, want 200 (%s)", rec4.Code, rec4.Body.String())
+	}
+	m4 := decodeMap(t, rec4)
+	matchID := m4["matchId"].(string)
+	if m4["status"] != "matched" || int(m4["maxPlayers"].(float64)) != 4 || m4["mode"] != "2v2" {
+		t.Fatalf("unexpected 4th player match response: %+v", m4)
+	}
+	c4, err := signer.VerifyMatchTicket(m4["ticket"].(string), matchID)
+	if err != nil || c4.MaxPlayers != 4 {
+		t.Fatalf("4th player ticket: claims=%+v err=%v", c4, err)
+	}
+
+	for i, qid := range queueIDs {
+		poll := doJSON(t, srv, http.MethodGet, "/v1/queue/"+qid, nil, nil)
+		if poll.Code != http.StatusOK {
+			t.Fatalf("poll waiter %d status = %d", i, poll.Code)
+		}
+		pm := decodeMap(t, poll)
+		if pm["status"] != "matched" || pm["matchId"] != matchID || int(pm["maxPlayers"].(float64)) != 4 {
+			t.Fatalf("waiter %d match = %+v, want matchId=%s maxPlayers=4", i, pm, matchID)
+		}
+		claims, err := signer.VerifyMatchTicket(pm["ticket"].(string), matchID)
+		if err != nil || claims.MaxPlayers != 4 {
+			t.Fatalf("waiter %d ticket: claims=%+v err=%v", i, claims, err)
+		}
+		_ = guestTokens[i]
+	}
+
+	metrics = parseMetrics(t, doJSON(t, srv, http.MethodGet, "/metrics", nil, nil).Body.String())
+	if metrics["faultline_api_queue_depth"] != 0 {
+		t.Fatalf("2v2 queue depth after match = %v, want 0", metrics["faultline_api_queue_depth"])
+	}
+}
+
 func TestReplaysMemoryDiskLimitsAndValidation(t *testing.T) {
 	// Memory-backed server with small limit.
 	memSrv := newTestServer(t, func(cfg *Config) {

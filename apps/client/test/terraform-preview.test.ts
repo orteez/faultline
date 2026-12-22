@@ -104,4 +104,57 @@ describe("FL-031 TerraformPreviewer (100% sim parity)", () => {
       formatPreviewTooltip({ ok: false, reason: "bedrock", cost: 0, estimatedCost: 0, changed: 0, cell: 10 }, 1),
     ).toBe("✕ Protected bedrock");
   });
+
+  it("distinguishes allied_anchor_zone from enemy anchor_zone when teams are provided", () => {
+    const sim = new Sim({
+      seed: 20261218,
+      width: 64,
+      height: 64,
+      players: [
+        { leader: "terra", team: 0 },
+        { leader: "kade", team: 0 },
+        { leader: "sylva", team: 1 },
+        { leader: "vex", team: 1 },
+      ],
+      startingSupply: 1000,
+      chargeTerraform: true,
+    });
+    const w = sim.world;
+    const previewer = new TerraformPreviewer({
+      width: w.width,
+      height: w.height,
+      players: 4,
+      heights: w.heights.slice(),
+      baseHeights: w.baseHeights.slice(),
+      terrain: w.terrain.slice(),
+      flags: w.flags.slice(),
+      anchor: w.anchor.slice(),
+      dozerCost: sim.content.dozerCost,
+    });
+    const snap = new Int32Array(SNAPSHOT_INTS);
+    writeSnapshot(sim, snap);
+    previewer.syncSnapshot(snap);
+
+    const findAnchorCell = (bit: number): [number, number] => {
+      for (let i = 0; i < w.anchor.length; i++) {
+        if ((w.anchor[i] & bit) !== 0 && (w.anchor[i] & 1) === 0) {
+          return [i % w.width, Math.floor(i / w.width)];
+        }
+      }
+      throw new Error(`missing anchor cell for bit ${bit}`);
+    };
+
+    const teams = new Uint8Array([0, 0, 1, 1]);
+    const [ax, ay] = findAnchorCell(1 << 1);
+    const allyPreview = previewer.preview(ax, ay, 0, 1, 0, true, teams);
+    expect(allyPreview.ok).toBe(false);
+    expect(allyPreview.reason).toBe("allied_anchor_zone");
+    expect(allyPreview.tooltip).toBe("✕ Ally base zone");
+
+    const [ex, ey] = findAnchorCell(1 << 2);
+    const enemyPreview = previewer.preview(ex, ey, 0, 1, 0, true, teams);
+    expect(enemyPreview.ok).toBe(false);
+    expect(enemyPreview.reason).toBe("anchor_zone");
+    expect(enemyPreview.tooltip).toBe("✕ Protected anchor zone");
+  });
 });
