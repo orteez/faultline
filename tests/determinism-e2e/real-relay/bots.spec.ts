@@ -9,7 +9,13 @@ import { decodeReplay } from "@faultline/protocol";
 import { expect, test } from "@playwright/test";
 import { Client, launchLobby, metric, storedReplay, TICK_MS } from "./harness.ts";
 
-const KILL_TICK = 2000;
+/**
+ * The host is killed while both bots are still building, so a fresh bot for either slot has orders to give. A settled
+ * easy bot (at its population cap, army already under way) may rightly stay silent for minutes: around tick 2000 both do.
+ */
+const KILL_TICK = 400;
+/** The two clients stay compared up to here at least. */
+const LAST_TICK = 2000;
 const BOT_SLOTS = [2, 3];
 
 test("2 humans and 2 bots: the bot host is killed, the other player takes over", async ({ browser }) => {
@@ -49,7 +55,7 @@ test("2 humans and 2 bots: the bot host is killed, the other player takes over",
   await expect.poll(async () => (await guest.state())?.players[0].aiControlled).toBe(false);
   const liveTick = await guest.tick();
   await host.waitForMatchTick(liveTick);
-  const to = Math.ceil((liveTick + 300) / 50) * 50;
+  const to = Math.max(LAST_TICK, Math.ceil((liveTick + 300) / 50) * 50);
   expect(await host.hashes(to - 200, to)).toEqual(await guest.hashes(to - 200, to));
   expect(host.botHosts.length).toBe(BOT_SLOTS.length);
   expect(await metric("relay", "desyncs_total")).toBe(desyncs);
@@ -61,6 +67,8 @@ test("2 humans and 2 bots: the bot host is killed, the other player takes over",
   }
   const replay = decodeReplay(gunzipSync(await storedReplay(matchId, 90_000)));
   expect(replay.endTick).toBeGreaterThanOrEqual(to);
-  expect(replay.turns.some((t) => t.commands.some((c) => c.player === 3 && t.tick > takeover))).toBe(true);
+  for (const slot of BOT_SLOTS) {
+    expect(replay.turns.some((t) => t.tick > takeover + 20 && t.commands.some((c) => c.player === slot))).toBe(true);
+  }
   expect(verifyReplay(replay)).toMatchObject({ ok: true });
 });
