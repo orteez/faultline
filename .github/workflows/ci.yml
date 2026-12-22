@@ -185,7 +185,9 @@ jobs:
       - name: Install Playwright browser
         run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
       - name: Lobby, spectate, resume, desync and match end (ADR-0026, 0028, 0029, 0030)
-        run: pnpm --filter @faultline/determinism-e2e test:real-relay --project=${{ matrix.browser }}
+        env:
+          FIREFOX_HEADED: ${{ matrix.browser == 'firefox' && '1' || '' }}
+        run: xvfb-run -a pnpm --filter @faultline/determinism-e2e test:real-relay --project=${{ matrix.browser }}
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
