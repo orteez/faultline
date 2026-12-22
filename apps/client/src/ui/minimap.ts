@@ -11,6 +11,7 @@ import {
   SNAPSHOT_STRIDE,
   SnapField,
 } from "@faultline/sim";
+import type { FogView } from "../render/fog-view.ts";
 import { CELL_SIZE } from "../terrain-mesh.ts";
 
 export const DEFAULT_MINIMAP_SIZE_PX = 188;
@@ -91,6 +92,8 @@ export class Minimap {
   private readonly terrainCanvas: HTMLCanvasElement;
   private readonly terrainCtx: CanvasRenderingContext2D | null;
   private readonly terrainImage: ImageData | null;
+  private readonly fogCanvas: HTMLCanvasElement;
+  private fogged = false;
   private readonly events = new AbortController();
 
   private heights: Uint8Array;
@@ -157,12 +160,29 @@ export class Minimap {
         ? this.terrainCtx.createImageData(this.width, this.height)
         : null;
 
+    this.fogCanvas = document.createElement("canvas");
+    this.fogCanvas.width = this.terrainCanvas.width;
+    this.fogCanvas.height = this.terrainCanvas.height;
+
     this.refreshTerrain(opts.heights, opts.terrain, opts.flags);
     this.bindEvents();
   }
 
   setTeamPalette(palette: TeamPaletteId): void {
     this.teamPaletteId = palette;
+  }
+
+  /** Darkens the cells the local team cannot see. */
+  setFog(fog: FogView): void {
+    this.fogged = fog.active;
+    const ctx = this.fogCanvas.getContext("2d");
+    if (!fog.active || !ctx || this.width <= 0 || this.height <= 0) return;
+    const shade = new Uint8Array(this.width * this.height);
+    fog.shade(shade);
+    const img = ctx.createImageData(this.width, this.height);
+    for (let i = 0; i < shade.length; i++) img.data[i * 4 + 3] = 255 - (shade[i] as number);
+    ctx.putImageData(img, 0, 0);
+    this.lastRenderMs = Number.NEGATIVE_INFINITY;
   }
 
   /** Rebuilds the offscreen terrain texture after chunk edits. */
@@ -225,6 +245,7 @@ export class Minimap {
     ctx.clearRect(0, 0, size, size);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(this.terrainCanvas, 0, 0, size, size);
+    if (this.fogged) ctx.drawImage(this.fogCanvas, 0, 0, size, size);
 
     const teamPalette = TEAM_COLORS[this.teamPaletteId];
     const scaleX = this.worldW > 0 ? size / this.worldW : 1;

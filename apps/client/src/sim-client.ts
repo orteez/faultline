@@ -16,7 +16,9 @@ import {
   type FromWorker,
   type HostOptions,
   initShared,
+  type MatchEndReason,
   type MatchStatePayload,
+  type RecordedCheckpoint,
   type RecordedTurn,
   type ReplayDataPayload,
   SHARED_SNAPSHOT_BYTES,
@@ -28,8 +30,18 @@ import {
   type ToWorker,
   type WorkerMode,
 } from "@faultline/sim";
+import { FogView } from "./render/fog-view.ts";
 
 const DEFAULT_INPUT_DELAY_TICKS = 3;
+
+export interface DesyncDump {
+  desyncTick: number;
+  tick: number;
+  hash: number;
+  sectionHashes: Record<string, number>;
+  state: Uint8Array;
+  lastSnapshot: Uint8Array | null;
+}
 
 export interface WorldInfo {
   width: number;
@@ -57,15 +69,29 @@ export interface SimClientOptions {
   aiPlayers?: AiPlayerSpec[];
   /** Optional benchmark scene setup (worker host only; zero SIM_VERSION change). */
   benchScene?: "units300";
+  /** Spectator or replay viewer: see everything in a fog match. */
+  viewAll?: boolean;
   /** Optional biome metadata passed through to the worker init message. */
   biome?: string;
   /** Optional recorded replay turns for deterministic in-browser playback (ADR-0014). */
   replayTurns?: RecordedTurn[];
+  /** Recorded state hashes the worker checks during playback (ADR-0027 §4). */
+  replayCheckpoints?: RecordedCheckpoint[];
+  /** Playback stops here. */
+  replayEndTick?: number;
+}
+
+export interface ReplayMismatch {
+  tick: number;
+  expected: number;
+  actual: number;
 }
 
 export class SimClient {
   readonly worker: Worker;
   info: WorldInfo | null = null;
+  /** The local team's fog of war; sees everything until the worker says otherwise. */
+  readonly fog = new FogView();
   heights: Uint8Array = new Uint8Array(0);
   /** Heights at match start; cells that differ are "freshly dug" in the renderer. */
   baseHeights: Uint8Array = new Uint8Array(0);
@@ -93,6 +119,9 @@ export class SimClient {
   /** Latest structured match state (resources, sockets, control points, powers, outcome). */
   matchState: MatchStatePayload | null = null;
 
+  /** Set when replay playback left the recorded timeline and stopped. */
+  replayMismatch: ReplayMismatch | null = null;
+  onReplayMismatch: (mismatch: ReplayMismatch) => void = () => {};
   onTerrain: (chunks: number[]) => void = () => {};
   onEvents: (events: SimEvent[]) => void = () => {};
   onReady: (info: WorldInfo) => void = () => {};
@@ -102,6 +131,20 @@ export class SimClient {
   onHeartbeat: (beat: { tick: number; away: boolean; behind: number }) => void = () => {};
   /** Emitted when a full `FLS1` snapshot is captured (automatic every 600 ticks or requested). */
   onStateSnapshot: (snap: { tick: number; hash: number; snapshot: Uint8Array; automatic: boolean }) => void = () => {};
+
+  /** A `restore` was applied. */
+  onRestored: (res: { tick: number; hash: number }) => void = () => {};
+  /** A `restore` snapshot failed verification; the running sim was kept. */
+  onRestoreRejected: (res: { tick: number; hash: number }) => void = () => {};
+  /** The sim reached a `restore`'s `catchUpTick`. */
+  onCaughtUp: (res: { tick: number; hash: number }) => void = () => {};
+  /** Answer to `requestSnapshot`. */
+  onCheckpointSnapshot: (snap: { tick: number; hash: number; snapshot: Uint8Array }) => void = () => {};
+  /** Answer to `requestDesyncDump`. */
+  onDesyncDump: (dump: DesyncDump) => void = () => {};
+  /** The match outcome, once, as the sim first reaches it. */
+  onMatchResult: (result: { tick: number; winnerTeam: number; reason: MatchEndReason; hash: number }) => void =
+    () => {};
 
   private readonly sab: SharedArrayBuffer | undefined;
   private prevBuf: ArrayBuffer | null = null;
@@ -130,7 +173,10 @@ export class SimClient {
       aiPlayers: opts.aiPlayers,
       benchScene: opts.benchScene,
       biome: opts.biome,
+      viewAll: opts.viewAll,
       replayTurns: opts.replayTurns,
+      replayCheckpoints: opts.replayCheckpoints,
+      replayEndTick: opts.replayEndTick,
     });
     if (typeof document !== "undefined") {
       const sync = () => this.post({ type: "visibility", hidden: document.visibilityState === "hidden" });
@@ -206,6 +252,32 @@ export class SimClient {
   }
 
   /**
+   * Replaces the simulation with a verified snapshot, or with tick 0 when `snapshot` is null. Turns handed to
+   * `turn` afterwards apply on top. See the `restoreState` worker message.
+   */
+  restore(opts: {
+    snapshot: Uint8Array | null;
+    expected?: { tick: number; hash: number };
+    catchUpTick?: number;
+  }): void {
+    const copy = opts.snapshot ? (opts.snapshot.slice().buffer as ArrayBuffer) : null;
+    this.post(
+      { type: "restoreState", snapshot: copy, expected: opts.expected, catchUpTick: opts.catchUpTick },
+      copy ? [copy] : [],
+    );
+  }
+
+  /** Asks for the snapshot after exactly `tick` ticks (answered via `onCheckpointSnapshot`). */
+  requestSnapshot(tick: number): void {
+    this.post({ type: "captureCheckpoint", tick });
+  }
+
+  /** Asks for desync diagnostics (answered via `onDesyncDump`). */
+  requestDesyncDump(tick: number): void {
+    this.post({ type: "desyncDump", tick });
+  }
+
+  /**
    * Polls the lock-free triple-buffered SAB for a newly published snapshot without waiting
    * for a `postMessage` notification. Returns true when a fresh snapshot was claimed.
    */
@@ -250,6 +322,7 @@ export class SimClient {
   private handle(msg: FromWorker): void {
     switch (msg.type) {
       case "ready":
+        this.fog.resize(msg.width, msg.height);
         this.info = {
           width: msg.width,
           height: msg.height,
@@ -266,6 +339,9 @@ export class SimClient {
         this.flags = msg.flags;
         this.anchor = msg.anchor;
         this.onReady(this.info);
+        return;
+      case "fog":
+        this.fog.apply(msg);
         return;
       case "snapshot": {
         this.lastStepMs = msg.stepMs;
@@ -335,6 +411,12 @@ export class SimClient {
         for (const resolve of this.replayResolvers.splice(0)) resolve(payload);
         return;
       }
+      case "replayMismatch": {
+        const { type: _type, ...mismatch } = msg;
+        this.replayMismatch = mismatch;
+        this.onReplayMismatch(mismatch);
+        return;
+      }
       case "stateSnapshot": {
         const bytes = new Uint8Array(msg.snapshot);
         this.onStateSnapshot({ tick: msg.tick, hash: msg.hash, snapshot: bytes, automatic: msg.automatic });
@@ -344,7 +426,31 @@ export class SimClient {
         }
         return;
       }
+      case "restoreRejected":
+        this.onRestoreRejected({ tick: msg.tick, hash: msg.hash });
+        return;
+      case "caughtUp":
+        this.onCaughtUp({ tick: msg.tick, hash: msg.hash });
+        return;
+      case "checkpointSnapshot":
+        this.onCheckpointSnapshot({ tick: msg.tick, hash: msg.hash, snapshot: new Uint8Array(msg.snapshot) });
+        return;
+      case "desyncDump": {
+        const { type: _type, state, lastSnapshot, ...rest } = msg;
+        this.onDesyncDump({
+          ...rest,
+          state: new Uint8Array(state),
+          lastSnapshot: lastSnapshot ? new Uint8Array(lastSnapshot) : null,
+        });
+        return;
+      }
+      case "matchResult": {
+        const { type: _type, ...result } = msg;
+        this.onMatchResult(result);
+        return;
+      }
       case "restored": {
+        this.onRestored({ tick: msg.tick, hash: msg.hash });
         for (const resolve of this.restoreResolvers.splice(0)) {
           resolve({ tick: msg.tick, hash: msg.hash, fastForwardTicks: msg.fastForwardTicks });
         }

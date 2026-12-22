@@ -7,7 +7,7 @@ import {
   MsgType,
   PROTOCOL_VERSION,
   type QuickPingControlMessage,
-  type ResumeSnapshotControlMessage,
+  type ResumeStateControlMessage,
   type TurnPacket,
   type WelcomeMessage,
 } from "@faultline/protocol";
@@ -117,8 +117,20 @@ function createFakeTimers() {
 const WELCOME_MSG: WelcomeMessage = {
   type: "welcome",
   playerId: 1,
-  playerCount: 2,
-  seed: 42,
+  descriptor: {
+    v: 1,
+    matchId: "m1",
+    versions: { sim: 5, protocol: PROTOCOL_VERSION, content: 1 },
+    seed: 42,
+    mode: "1v1",
+    map: { id: "procedural", hash: 0 },
+    slots: [
+      { slot: 0, team: 0, leader: "terra", controller: "human" },
+      { slot: 1, team: 1, leader: "mara", controller: "human" },
+    ],
+    rules: { disasters: "off", startingSupply: 600, allowUnitlessTerraform: true, fog: false },
+  },
+  resumeToken: "",
   tickHz: 20,
   inputDelayTicks: 4,
   hashIntervalTicks: 50,
@@ -239,6 +251,7 @@ describe("RelayClient", () => {
       playerId: 1,
       simVersion: 5,
       contentVersion: 0xdeadbeef,
+      resumeToken: "",
     });
   });
 
@@ -398,11 +411,11 @@ describe("RelayClient", () => {
     expect(client.checkStall(clock + 100)).toBe(false);
   });
 
-  it("reconnects with backoff, resumes, buffers turns until resumeSnapshot, flushes and sends caughtUp", () => {
+  it("reconnects with backoff, resumes, buffers turns until resumeState, flushes and sends caughtUp", () => {
     const sockets: FakeSocket[] = [];
     const timers = createFakeTimers();
     const directTurns: TurnPacket[] = [];
-    const resumed: { bytes: Uint8Array; turns: TurnPacket[]; meta: ResumeSnapshotControlMessage }[] = [];
+    const resumed: { bytes: Uint8Array | null; meta: ResumeStateControlMessage }[] = [];
 
     const client = new RelayClient({
       relayUrl: "ws://localhost:8080/ws",
@@ -419,7 +432,7 @@ describe("RelayClient", () => {
         return s;
       },
       onTurn: (t) => directTurns.push(t),
-      onResume: (bytes, turns, meta) => resumed.push({ bytes, turns, meta }),
+      onResume: (bytes, meta) => resumed.push({ bytes, meta }),
     });
 
     client.connect();
@@ -436,7 +449,7 @@ describe("RelayClient", () => {
     expect(delay1).toBe(RECONNECT_BACKOFF_MS[0]);
     expect(sockets).toHaveLength(2);
 
-    // Drop again before resumeSnapshot -> backoff advances to RECONNECT_BACKOFF_MS[1]
+    // Drop again before resumeState -> backoff advances to RECONNECT_BACKOFF_MS[1]
     sockets[1].emitOpen();
     const resumeHello1 = JSON.parse(sockets[1].sent[0] as string) as HelloMessage;
     expect(resumeHello1.resume).toBe(true);
@@ -450,7 +463,7 @@ describe("RelayClient", () => {
     sockets[2].emitOpen();
     sockets[2].emitJson(WELCOME_MSG);
 
-    // Turns arriving before resumeSnapshot must be buffered (out-of-order ticks sorted on flush)
+    // Turns arriving before resumeState must be buffered (out-of-order ticks sorted on flush)
     sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 12, commands: [] }));
     sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 11, commands: [MOVE_CMD] }));
     expect(directTurns).toHaveLength(1);
@@ -458,23 +471,23 @@ describe("RelayClient", () => {
 
     const snapBytes = new Uint8Array([0x46, 0x4c, 0x53, 0x31, 1, 2, 3, 4]);
     sockets[2].emitJson({
-      type: "resumeSnapshot",
+      type: "resumeState",
       tick: 10,
       hash: 0x11223344,
-      dataBase64: bytesToBase64(snapBytes),
+      data: bytesToBase64(snapBytes),
       currentTurn: 12,
     });
 
     expect(resumed).toHaveLength(1);
     expect(resumed[0].bytes).toEqual(snapBytes);
-    expect(resumed[0].turns.map((t) => t.tick)).toEqual([11, 12]);
+    expect(directTurns.map((t) => t.tick)).toEqual([1, 11, 12]);
     expect(resumed[0].meta.currentTurn).toBe(12);
     expect(client.bufferedTurnCount).toBe(0);
     expect(client.reconnectAttempts).toBe(0);
 
     // Subsequent turns stream directly to onTurn
     sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 13, commands: [] }));
-    expect(directTurns.map((t) => t.tick)).toEqual([1, 13]);
+    expect(directTurns.map((t) => t.tick)).toEqual([1, 11, 12, 13]);
 
     // sendCaughtUp emits JSON control frame
     expect(client.sendCaughtUp(13, 0x55667788)).toBe(true);
@@ -705,5 +718,71 @@ describe("ApiClient", () => {
     expect(await api.submitDesync(report)).toEqual({ id: "des-1", received: true });
 
     await expect(api.getMatch("MISSING")).rejects.toBeInstanceOf(ApiError);
+  });
+});
+
+describe("spectator reconnect tickets", () => {
+  function spectator(refreshTicket: () => Promise<string>) {
+    const sockets: FakeSocket[] = [];
+    const timers = createFakeTimers();
+    const client = new RelayClient({
+      relayUrl: "ws://relay/ws",
+      matchId: "m1",
+      token: "stale",
+      role: "spectator",
+      simVersion: 5,
+      contentVersion: 1,
+      refreshTicket,
+      createSocket: (url) => {
+        const s = new FakeSocket(url);
+        sockets.push(s);
+        return s;
+      },
+      setTimer: timers.setTimer,
+      clearTimer: timers.clearTimer,
+      sessionStorage: null,
+    });
+    client.connect();
+    sockets[0]?.emitOpen();
+    sockets[0]?.emitJson(WELCOME_MSG);
+    sockets[0]?.emitClose();
+    return { client, sockets, timers };
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const helloToken = (socket: FakeSocket) => (JSON.parse(socket.sent[0] as string) as HelloMessage).token;
+
+  it("fetches a fresh ticket before each reconnect", async () => {
+    let issued = 0;
+    const { sockets, timers } = spectator(async () => `fresh-${++issued}`);
+    for (let i = 1; i <= 2; i++) {
+      timers.runNext();
+      await settle();
+      expect(sockets).toHaveLength(i + 1);
+      sockets[i]?.emitOpen();
+      expect(helloToken(sockets[i] as FakeSocket)).toBe(`fresh-${i}`);
+      sockets[i]?.emitClose();
+    }
+  });
+
+  it("retries a failed refresh, then lets the relay decide", async () => {
+    const { sockets, timers } = spectator(async () => {
+      throw new Error("api down");
+    });
+    for (let i = 0; i < 20 && sockets.length === 1; i++) {
+      timers.runNext();
+      await settle();
+      if (i === 0) expect(sockets).toHaveLength(1);
+    }
+    expect(sockets).toHaveLength(2);
+    sockets[1]?.emitOpen();
+    expect(helloToken(sockets[1] as FakeSocket)).toBe("stale");
+  });
+
+  it("does not reconnect when closed during the refresh", async () => {
+    const { client, sockets, timers } = spectator(async () => "fresh");
+    timers.runNext();
+    client.close();
+    await settle();
+    expect(sockets).toHaveLength(1);
   });
 });

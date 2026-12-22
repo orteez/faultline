@@ -1,0 +1,311 @@
+/** Drives the client's real lobby UI and reads match state through its `?e2e` hook. */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  type Command,
+  CommandKind,
+  decodeMessage,
+  type MatchDescriptor,
+  MsgType,
+  NO_UNIT,
+  PlayerControlMode,
+} from "@faultline/protocol";
+import { type Browser, type BrowserContext, expect, type Page } from "@playwright/test";
+import { API_DATA_DIR, API_URL, CLIENT_URL, RELAY_HTTP_URL } from "./env.ts";
+
+export interface ClientHook {
+  sim: {
+    cur: Int32Array;
+    heights: Uint8Array;
+    hashes: Map<number, number>;
+    matchState: {
+      tick: number;
+      outcome: { winnerTeam: number; reason: string; tick: number } | null;
+      players: { slot: number; leader: string; aiControlled: boolean }[];
+      hubs: { id: number; owner: number; x: number; y: number }[];
+      activeDisaster: { disasterId: string } | null;
+    } | null;
+    send: (commands: Command[]) => void;
+    captureState: () => Promise<{ snapshot: Uint8Array }>;
+    info: { width: number; height: number } | null;
+  };
+  matchHud: { opts: { localPlayer: number } };
+}
+
+/** Wide enough for the whole top bar. */
+const VIEWPORT = { width: 1280, height: 600 };
+
+/**
+ * Draws at most 10 frames a second. CI and headless Chromium render in software, and four clients at full rate starve
+ * each other's sockets and sim workers. The sim runs in a worker and is not affected.
+ */
+function throttleRendering(): void {
+  const raf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (callback) => window.setTimeout(() => raf(callback), 100);
+  const cancel = window.cancelAnimationFrame.bind(window);
+  window.cancelAnimationFrame = (handle) => {
+    window.clearTimeout(handle);
+    cancel(handle);
+  };
+}
+
+export type Disasters = "off" | "light" | "chaos";
+export const HASH_INTERVAL = 50;
+export const TICK_MS = 50;
+
+export class Client {
+  readonly context: BrowserContext;
+  readonly page: Page;
+  readonly label: string;
+  /** Uncaught exceptions; every test expects none. */
+  readonly errors: string[] = [];
+  /** `resumeState` control frames received, newest last. */
+  readonly resumeStates: { tick: number; data: string | null }[] = [];
+  /** Slot handovers in the turns received, newest last. */
+  readonly controls: { slot: number; ai: boolean }[] = [];
+
+  private constructor(label: string, context: BrowserContext, page: Page) {
+    this.label = label;
+    this.context = context;
+    this.page = page;
+    page.on("pageerror", (err) => this.errors.push(`[${label}] ${err.message}`));
+    page.on("websocket", (ws) =>
+      ws.on("framereceived", ({ payload }) => {
+        if (typeof payload !== "string") {
+          const frame = decodeMessage(new Uint8Array(payload));
+          if (frame.type !== MsgType.Turn) return;
+          for (const cmd of frame.commands) {
+            if (cmd.kind !== CommandKind.PlayerControl) continue;
+            this.controls.push({ slot: cmd.slot, ai: cmd.mode === PlayerControlMode.Ai });
+          }
+          return;
+        }
+        const msg = JSON.parse(payload) as { type: string; tick: number; data: string | null };
+        if (msg.type === "resumeState") this.resumeStates.push(msg);
+      }),
+    );
+  }
+
+  /** A fresh browser context (its own guest account) on a local game with the multiplayer panel open. */
+  static async open(
+    browser: Browser,
+    label: string,
+    opts: { leader?: string; disasters?: Disasters; initScript?: () => void } = {},
+  ): Promise<Client> {
+    const context = await browser.newContext({ viewport: VIEWPORT });
+    await context.addInitScript(throttleRendering);
+    if (opts.initScript) await context.addInitScript(opts.initScript);
+    const client = new Client(label, context, await context.newPage());
+    const query = new URLSearchParams({
+      ai: "none",
+      api: API_URL,
+      leader: opts.leader ?? "terra",
+      disasters: opts.disasters ?? "off",
+    });
+    await client.page.goto(`${CLIENT_URL}/?webgl&e2e&${query}`);
+    await client.waitForHook();
+    await client.page.locator("#hud-online-btn").click();
+    await expect(client.modal).toBeVisible();
+    return client;
+  }
+
+  get modal() {
+    return this.page.locator("#multiplayer-modal");
+  }
+
+  async waitForHook(): Promise<void> {
+    await this.page.waitForFunction(
+      () => Boolean((window as unknown as { __faultline?: ClientHook }).__faultline?.sim.matchState),
+      undefined,
+      { timeout: 90_000 },
+    );
+  }
+
+  /** Waits for the page to have left the lobby for the match and simulated `tick` ticks of it. */
+  async waitForMatchTick(tick: number, timeout = 90_000 + tick * TICK_MS): Promise<void> {
+    await this.page.waitForURL(/[?&]match=/, { timeout: 60_000 });
+    await this.page.waitForFunction(
+      (t) => ((window as unknown as { __faultline?: ClientHook }).__faultline?.sim.matchState?.tick ?? -1) >= t,
+      tick,
+      { timeout },
+    );
+  }
+
+  tick(): Promise<number> {
+    return this.page.evaluate(() => (window as unknown as { __faultline: ClientHook }).__faultline.sim.cur[0]);
+  }
+
+  state() {
+    return this.page.evaluate(() => (window as unknown as { __faultline: ClientHook }).__faultline.sim.matchState);
+  }
+
+  slot(): Promise<number> {
+    return this.page.evaluate(
+      () => (window as unknown as { __faultline: ClientHook }).__faultline.matchHud.opts.localPlayer,
+    );
+  }
+
+  send(commands: Command[]): Promise<void> {
+    return this.page.evaluate(
+      (cmds) => (window as unknown as { __faultline: ClientHook }).__faultline.sim.send(cmds),
+      commands,
+    );
+  }
+
+  /** Checkpoint hashes `[tick, hash]` for every checkpoint in `[from, to]`, once the page has all of them. */
+  async hashes(from: number, to: number): Promise<[number, number][]> {
+    const first = Math.ceil(from / HASH_INTERVAL) * HASH_INTERVAL;
+    const ticks: number[] = [];
+    for (let t = first; t <= to; t += HASH_INTERVAL) ticks.push(t);
+    const handle = await this.page.waitForFunction(
+      (wanted) => {
+        const hashes = (window as unknown as { __faultline?: ClientHook }).__faultline?.sim.hashes;
+        if (!hashes || !wanted.every((t) => hashes.has(t))) return null;
+        return wanted.map((t) => [t, hashes.get(t) as number]);
+      },
+      ticks,
+      { timeout: 90_000 + to * TICK_MS },
+    );
+    return (await handle.jsonValue()) as [number, number][];
+  }
+
+  /**
+   * Terraforms next to this player's hub and returns the cell, so that another client can confirm that the command
+   * went through the relay.
+   */
+  async terraformByHub(offset: number): Promise<number> {
+    const cell = await this.page.evaluate((dx) => {
+      const fl = (window as unknown as { __faultline: ClientHook }).__faultline;
+      const player = fl.matchHud.opts.localPlayer;
+      const hub = fl.sim.matchState?.hubs.find((h) => h.owner === player);
+      if (!hub || !fl.sim.info) throw new Error("no hub");
+      const { width, height } = fl.sim.info;
+      // Cells are 2 m; step from the hub toward the middle of the map.
+      const hx = Math.floor(hub.x / 2);
+      const hy = Math.floor(hub.y / 2);
+      const cx = hx + (hx < width / 2 ? dx : -dx);
+      return { player, cx, cy: hy, index: hy * width + cx, height: fl.sim.heights[hy * width + cx], h: height };
+    }, offset);
+    await this.send([
+      {
+        kind: CommandKind.Terraform,
+        player: cell.player,
+        unit: NO_UNIT,
+        cx: cell.cx,
+        cy: cell.cy,
+        radius: 1,
+        delta: 1,
+      },
+    ]);
+    await this.waitForHeight(cell.index, cell.height + 1);
+    return cell.index;
+  }
+
+  heightAt(index: number): Promise<number> {
+    return this.page.evaluate(
+      (i) => (window as unknown as { __faultline: ClientHook }).__faultline.sim.heights[i],
+      index,
+    );
+  }
+
+  async waitForHeight(index: number, height: number): Promise<void> {
+    await expect.poll(() => this.heightAt(index), { message: `${this.label}: terraform` }).toBe(height);
+  }
+
+  async close(): Promise<void> {
+    await this.context.close();
+  }
+}
+
+export interface Lobby {
+  matchId: string;
+  descriptor: MatchDescriptor;
+}
+
+/**
+ * Create, join by code, pick a leader, ready and launch, all through the multiplayer panel. `clients[0]` hosts and
+ * slots follow join order. Each entry of `leaders` is picked in the lobby.
+ */
+export async function launchLobby(clients: Client[], mode: "1v1" | "2v2", leaders: string[]): Promise<Lobby> {
+  const [host, ...guests] = clients;
+  // The host navigates to the match as soon as it has this reply, so read it on the way through.
+  let reply: { matchId: string; descriptor: MatchDescriptor } | null = null;
+  await host.page.route("**/v1/matches/*/launch", async (route) => {
+    const response = await route.fetch();
+    if (route.request().method() === "POST") reply = await response.json();
+    await route.fulfill({ response });
+  });
+  await host.modal.locator(`button[data-mode="${mode}"]`).click();
+  await host.modal.getByRole("button", { name: "Create Private Match" }).click();
+  const code = host.modal.locator("code");
+  await expect(code).toHaveText(/^[A-Z0-9]{6}$/);
+  const joinCode = (await code.textContent()) as string;
+
+  for (const [i, guest] of guests.entries()) {
+    await guest.modal.getByPlaceholder("Enter join code").fill(joinCode);
+    await guest.modal.getByRole("button", { name: "Join", exact: true }).click();
+    await expect(guest.modal.getByText(`${i + 2} · Team`)).toContainText("(you)");
+  }
+  for (const [i, client] of clients.entries()) {
+    await client.modal.getByLabel("Leader").selectOption(leaders[i]);
+  }
+  // A pick clears `ready`, so everyone picks before anyone readies.
+  const leaderName = (id: string) => new RegExp(`· ${id} ·`, "i");
+  for (const leader of leaders) await expect(host.modal.getByText(leaderName(leader)).first()).toBeVisible();
+  for (const client of clients) {
+    await client.modal.getByRole("button", { name: "Ready", exact: true }).click();
+    await expect(client.modal.getByRole("button", { name: "Not ready" })).toBeVisible();
+  }
+  const launch = host.modal.getByRole("button", { name: "Launch", exact: true });
+  await expect(launch).toBeEnabled();
+  await launch.click();
+  await expect.poll(() => reply?.descriptor, { message: "launch reply" }).toBeTruthy();
+  return reply as unknown as Lobby;
+}
+
+/** Value of an unlabelled Prometheus counter of the relay or the api. */
+export async function metric(service: "relay" | "api", name: string): Promise<number> {
+  const res = await fetch(`${service === "relay" ? RELAY_HTTP_URL : API_URL}/metrics`);
+  const line = (await res.text()).split("\n").find((l) => l.startsWith(`faultline_${service}_${name} `));
+  if (!line) throw new Error(`no metric ${name}`);
+  return Number(line.split(" ")[1]);
+}
+
+export interface StoredResult {
+  reason: string;
+  winReason?: string;
+  winnerTeam: number;
+  tick: number;
+  hash: number;
+  started: boolean;
+  desyncs?: { tick: number; slots: number[] }[];
+  lockedSlots?: number[];
+}
+
+/** The result the api wrote to its match log, once the relay has delivered it. */
+export async function storedResult(matchId: string): Promise<StoredResult> {
+  const read = () =>
+    readFileSync(join(API_DATA_DIR, "matches.ndjson"), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { id?: string; result?: StoredResult })
+      .find((l) => l.id === matchId)?.result;
+  await expect.poll(() => read() !== undefined, { message: "stored result", timeout: 30_000 }).toBe(true);
+  return read() as StoredResult;
+}
+
+/** The official replay, once the relay has delivered it. */
+export async function storedReplay(matchId: string): Promise<Uint8Array> {
+  let body: Uint8Array | null = null;
+  await expect
+    .poll(
+      async () => {
+        const res = await fetch(`${API_URL}/v1/replays/${matchId}`);
+        if (res.ok) body = new Uint8Array(await res.arrayBuffer());
+        return res.status;
+      },
+      { message: "stored replay", timeout: 30_000 },
+    )
+    .toBe(200);
+  return body as unknown as Uint8Array;
+}

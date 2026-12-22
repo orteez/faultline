@@ -275,7 +275,7 @@ function inspectEnemy(view: BotView): EnemyProfile {
   let turrets = 0;
   let hubs = 0;
   for (let id = 0; id < e.highWater; id++) {
-    if (!e.alive[id] || e.team[id] === view.team) continue;
+    if (!e.alive[id] || e.team[id] === view.team || !view.canSee(id)) continue;
     if (e.type[id] === EntityType.Hub) {
       hubs++;
       continue;
@@ -438,6 +438,7 @@ function castPowersSmart(view: BotView, plan: Plan, aggressive: boolean): void {
       target = front;
     }
     if (!target) continue;
+    if (pw.targeting === "pointWithVision" && !view.isCellVisible(target.x, target.y)) continue;
     const aim = baseTarget ?? { x: view.width >> 1, y: view.height >> 1 };
     plan.cmds.push({
       kind: CommandKind.CastPower,

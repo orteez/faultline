@@ -41,7 +41,7 @@ test("render bridge SAB vs transfer conformance in worker harness (FL-024)", asy
   expect(nonIso.transport).toBe("transfer");
   expect(iso.crossOriginIsolated).toBe(true);
   expect(iso.transport).toBe("SharedArrayBuffer");
-  expect(iso.hashes.map((h) => h.tick)).toEqual([50, 100]);
+  expect(iso.hashes.map((h) => h.tick)).toEqual([0, 50, 100]); // 0 is the setup check (ADR-0026)
   expect(iso.hashes).toEqual(nonIso.hashes);
   expect(iso.entityCount).toBe(nonIso.entityCount);
   expect(iso.maxBridgeMs).toBeLessThan(2);

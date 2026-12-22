@@ -153,6 +153,8 @@ export function dumpState(sim: Sim): StateDump {
     "entities.burrowed",
     "entities.linkEntity",
     "entities.ageTicks",
+    "entities.seenX",
+    "entities.seenY",
     "entities.prodQueue",
     "entities.statusUntil",
     "entities.statusMag",
@@ -262,6 +264,15 @@ export function dumpState(sim: Sim): StateDump {
   sections.push(intSection("disasters.cy", sim.disasters.cy));
   sections.push(intSection("disasters.cx2", sim.disasters.cx2));
   sections.push(intSection("disasters.cy2", sim.disasters.cy2));
+
+  sections.push(viewSection("fog.visible", sim.vis.visible));
+  sections.push(viewSection("fog.explored", sim.vis.explored));
+  for (let i = 0; i < sim.vis.reveals.length; i++) {
+    const r = sim.vis.reveals[i];
+    sections.push(intSection(`fog.reveals[${i}].until`, r.until));
+    sections.push(intSection(`fog.reveals[${i}].team`, r.team));
+    sections.push(viewSection(`fog.reveals[${i}].cells`, r.cells));
+  }
 
   const rngStreams: readonly { readonly name: string; readonly rng: RngLike }[] = [
     { name: "rng", rng: simInt.rng },

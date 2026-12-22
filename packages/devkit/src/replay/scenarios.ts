@@ -198,7 +198,52 @@ function rebuildStorm(): Script {
   };
 }
 
+/**
+ * Fog of war on (ADR-0033). Player 1 is run by the in-sim takeover AI while player 0 probes its
+ * base: Attack commands on the enemy hub (id 7) before and after it is seen, unitless terraform on
+ * hidden and visible cells, a march there and back so targets are gained and lost, and Dozer jobs.
+ */
+function fogOfWar(): Script {
+  const attack = (tick: number) => turn(tick, { kind: "attack", player: 0, units: "p0", target: 7 });
+  const march = (tick: number, x: string, y: string) =>
+    turn(tick, { kind: "move", player: 0, flags: 2, units: "p0", x, y });
+  const edit = (cx: string, cy: string, delta: number) => ({
+    kind: "terraform",
+    player: 0,
+    unit: "none",
+    cx,
+    cy,
+    radius: 1,
+    delta,
+  });
+  return {
+    name: "fog-of-war",
+    description:
+      "Fog on: hidden Attack and unitless-terraform rejections, targets gained and lost, takeover AI under fog.",
+    seed: 7007,
+    ticks: 2400,
+    mode: "1v1",
+    config: { width: 128, height: 128, players: 2, startingSupply: 1500, fog: true },
+    commands: [
+      turn(1, { kind: "playercontrol", mode: "ai", slot: 1 }, { kind: "build", hub: 0, socket: 0, buildingType: 3 }),
+      attack(2),
+      turn(3, edit("hub1.x-12", "hub1.y+10", 1), edit("hub0.x+10", "hub0.y-8", 1)),
+      march(5, "hub1.x-30m", "hub1.y+0m"),
+      turn(200, { kind: "terraform", player: 0, unit: "p0.dozer", cx: "hub0.x+14", cy: "hub0.y+8", delta: 1 }),
+      march(420, "hub1.x+0m", "hub1.y+0m"),
+      attack(520),
+      attack(640),
+      turn(700, edit("hub1.x-12", "hub1.y+10", -1)),
+      march(760, "hub0.x+20m", "hub0.y+0m"),
+      march(1100, "hub1.x+0m", "hub1.y+0m"),
+      attack(1400),
+      march(1700, "hub0.x+20m", "hub0.y+0m"),
+    ],
+  };
+}
+
 export const SCENARIOS: Record<string, () => Script> = {
+  "fog-of-war": fogOfWar,
   "terraform-spam": terraformSpam,
   "mass-move": massMove,
   "ffa-4p": ffa4,

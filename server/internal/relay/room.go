@@ -1,12 +1,19 @@
 // Package relay implements the server-ordered lockstep match room.
 //
 // Room is pure logic: no sockets, no goroutines, no timers. The transport
-// (cmd/relay) feeds it inputs and calls Tick every TickInterval; Room returns
-// Events describing what to send. Time comes from an injected Clock so tests
-// drive it deterministically.
+// (wsserver) feeds it inputs and calls Tick every TickInterval from creation
+// to release; Room returns Events describing what to send. Time comes from an
+// injected Clock so tests drive it deterministically.
+//
+// Lifecycle (ADR-0030): forming -> running -> ended.
 package relay
 
 import (
+	"cmp"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -23,32 +30,51 @@ type PlayerID uint8
 // SpectatorPlayerID is the reserved playerId sent in Welcome frames to read-only spectators.
 const SpectatorPlayerID uint8 = 0xFE
 
+// AnySlot lets Join pick the next unclaimed human slot (unverified dev only).
+const AnySlot = -1
+
 // Config tunes a Room. Zero values are replaced by DefaultConfig values.
 type Config struct {
-	Players            int           // players required before the match starts
+	// Descriptor is the match setup (ADR-0026). Nil builds a stand-in for
+	// Players humans (unverified dev relay whose first joiner sent none).
+	Descriptor *protocol.MatchDescriptor
+	// Verified marks a descriptor that came from a signed ticket.
+	Verified bool
+
+	Players            int           // slot count when Descriptor is nil
 	TickInterval       time.Duration // 50 ms = 20 Hz
 	MinInputDelay      int           // ticks; floor of the adaptive delay (3)
 	MaxInputDelay      int           // ticks; ceiling of the adaptive delay
 	HashInterval       uint32        // checkpoint every N ticks (50)
 	HashWindow         uint32        // ticks to wait for all hash reports before judging with what arrived
+	CatchUpWindow      uint32        // a returning slot's checkpoint may trail the live turn by this much
 	SilenceTimeout     time.Duration // silent longer than this -> AI takeover (10 s)
+	FormingTimeout     time.Duration // release a room that never starts (60 s)
+	AbandonTimeout     time.Duration // end when no human is connected (30 s; < 0 at once)
+	ResultTimeout      time.Duration // from the first matchResult to "unresolved" (10 s)
+	MaxTicks           uint32        // time cap (72000 = 60 min)
 	CommandsPerSecond  float64       // sustained per-player command rate
 	CommandBurst       int           // token bucket size
 	MaxCommandsPerTurn int           // per player per turn
 	MaxFutureTicks     uint32        // reject targetTick further ahead than this
-	MaxHistoryTurns    int           // emitted turns kept for reconnect fast-forward (24000)
-	SnapshotInterval   uint32        // request snapshot every N turns (1200)
-	Seed               uint32
+	MaxLogBytes        int           // command log budget per player (8 MiB, capped to fit the replay)
+	SnapshotInterval   uint32        // request a snapshot every N ticks (1200)
+	SnapshotRing       int           // verified snapshots kept (4)
+	Seed               uint32        // stand-in descriptor only
 }
 
 // maxSnapshotBytes is the maximum accepted snapshot payload size (2 MiB).
-const maxSnapshotBytes = 2 << 20
+const maxSnapshotBytes = protocol.MaxSnapshotBytes
 
-// Snapshot is a cached simulation snapshot used to resume reconnecting players.
+// replayHeadroom is the part of the replay cap kept for everything but player
+// commands: descriptor, turn framing, system commands and checkpoints.
+const replayHeadroom = 1 << 20
+
+// Snapshot is a simulation snapshot used to resume players.
 type Snapshot struct {
 	Tick uint32
 	Hash uint32
-	Data []byte
+	Data []byte // immutable once stored
 }
 
 // DefaultConfig returns production defaults (see docs/adr netcode ADR).
@@ -60,57 +86,53 @@ func DefaultConfig() Config {
 		MaxInputDelay:      12,
 		HashInterval:       50,
 		HashWindow:         200,
+		CatchUpWindow:      100,
 		SilenceTimeout:     10 * time.Second,
+		FormingTimeout:     60 * time.Second,
+		AbandonTimeout:     30 * time.Second,
+		ResultTimeout:      10 * time.Second,
+		MaxTicks:           72000,
 		CommandsPerSecond:  20, // 1200 APM sustained
 		CommandBurst:       40,
 		MaxCommandsPerTurn: 16,
 		MaxFutureTicks:     40,
-		MaxHistoryTurns:    24000,
+		MaxLogBytes:        8 << 20,
 		SnapshotInterval:   1200,
+		SnapshotRing:       4,
 	}
+}
+
+func orDefault[T comparable](v, d T) T {
+	var zero T
+	if v == zero {
+		return d
+	}
+	return v
 }
 
 func (c Config) withDefaults() Config {
 	d := DefaultConfig()
-	if c.Players <= 0 {
-		c.Players = d.Players
-	}
-	if c.TickInterval <= 0 {
-		c.TickInterval = d.TickInterval
-	}
-	if c.MinInputDelay <= 0 {
-		c.MinInputDelay = d.MinInputDelay
-	}
+	c.Players = min(orDefault(max(c.Players, 0), d.Players), protocol.MaxSlots)
+	c.TickInterval = orDefault(max(c.TickInterval, 0), d.TickInterval)
+	c.MinInputDelay = orDefault(max(c.MinInputDelay, 0), d.MinInputDelay)
 	if c.MaxInputDelay < c.MinInputDelay {
 		c.MaxInputDelay = max(d.MaxInputDelay, c.MinInputDelay)
 	}
-	if c.HashInterval == 0 {
-		c.HashInterval = d.HashInterval
-	}
-	if c.HashWindow == 0 {
-		c.HashWindow = d.HashWindow
-	}
-	if c.SilenceTimeout <= 0 {
-		c.SilenceTimeout = d.SilenceTimeout
-	}
-	if c.CommandsPerSecond <= 0 {
-		c.CommandsPerSecond = d.CommandsPerSecond
-	}
-	if c.CommandBurst <= 0 {
-		c.CommandBurst = d.CommandBurst
-	}
-	if c.MaxCommandsPerTurn <= 0 {
-		c.MaxCommandsPerTurn = d.MaxCommandsPerTurn
-	}
-	if c.MaxFutureTicks == 0 {
-		c.MaxFutureTicks = d.MaxFutureTicks
-	}
-	if c.MaxHistoryTurns <= 0 {
-		c.MaxHistoryTurns = d.MaxHistoryTurns
-	}
-	if c.SnapshotInterval == 0 {
-		c.SnapshotInterval = d.SnapshotInterval
-	}
+	c.HashInterval = orDefault(c.HashInterval, d.HashInterval)
+	c.HashWindow = orDefault(c.HashWindow, d.HashWindow)
+	c.CatchUpWindow = orDefault(c.CatchUpWindow, max(d.CatchUpWindow, 2*c.HashInterval))
+	c.SilenceTimeout = orDefault(max(c.SilenceTimeout, 0), d.SilenceTimeout)
+	c.FormingTimeout = orDefault(max(c.FormingTimeout, 0), d.FormingTimeout)
+	c.AbandonTimeout = orDefault(c.AbandonTimeout, d.AbandonTimeout)
+	c.ResultTimeout = orDefault(max(c.ResultTimeout, 0), d.ResultTimeout)
+	c.MaxTicks = orDefault(c.MaxTicks, d.MaxTicks)
+	c.CommandsPerSecond = orDefault(max(c.CommandsPerSecond, 0), d.CommandsPerSecond)
+	c.CommandBurst = orDefault(max(c.CommandBurst, 0), d.CommandBurst)
+	c.MaxCommandsPerTurn = orDefault(max(c.MaxCommandsPerTurn, 0), d.MaxCommandsPerTurn)
+	c.MaxFutureTicks = orDefault(c.MaxFutureTicks, d.MaxFutureTicks)
+	c.MaxLogBytes = orDefault(max(c.MaxLogBytes, 0), d.MaxLogBytes)
+	c.SnapshotInterval = orDefault(c.SnapshotInterval, d.SnapshotInterval)
+	c.SnapshotRing = orDefault(max(c.SnapshotRing, 0), d.SnapshotRing)
 	return c
 }
 
@@ -122,113 +144,183 @@ var (
 	ErrTooFarAhead      = errors.New("relay: targetTick too far ahead")
 	ErrAIControlled     = errors.New("relay: player is AI-controlled")
 	ErrBadHashTick      = errors.New("relay: hash tick is not a checkpoint or not yet simulated")
-	ErrAlreadyStarted   = errors.New("relay: match already started")
 	ErrTurnFull         = errors.New("relay: too many commands for one turn")
+	ErrLogFull          = errors.New("relay: player command log budget exhausted")
 	ErrCommandTooLarge  = errors.New("relay: command body too large")
+	ErrMalformedCommand = errors.New("relay: malformed command")
 	ErrForbiddenCommand = errors.New("relay: forbidden command kind")
 	ErrSnapshotInvalid  = errors.New("relay: invalid snapshot")
 	ErrSnapshotConflict = errors.New("relay: snapshot hash conflicts with checkpoint")
+	ErrBadResult        = errors.New("relay: invalid match result")
+	ErrNotCaughtUp      = errors.New("relay: caughtUp does not match a recent checkpoint")
 )
 
-// Event is something the transport must deliver. Target nil = broadcast.
-type Event interface{ isEvent() }
+// Phase is a room's lifecycle state.
+type Phase int
 
-// StartEvent: all players present; turns begin at StartTick.
-type StartEvent struct {
-	StartTick uint32
-	Players   []PlayerID
-}
+// Phases in order.
+const (
+	PhaseForming Phase = iota
+	PhaseRunning
+	PhaseEnded
+)
 
-// TurnEvent: broadcast this TURN (always emitted, possibly empty).
-type TurnEvent struct{ Turn protocol.Turn }
+func (p Phase) String() string { return [...]string{"forming", "running", "ended"}[p] }
 
-// InputDelayEvent: adaptive input-delay hint changed.
-type InputDelayEvent struct{ Ticks int }
-
-// TakeoverEvent: Player is AI-controlled from Tick on. Emitted before the
-// TurnEvent for Tick in the same Tick() batch so clients switch in lockstep.
-type TakeoverEvent struct {
-	Player PlayerID
-	Tick   uint32
-	Reason string
-}
-
-// DesyncEvent: state hashes disagree at Tick.
-type DesyncEvent struct {
-	Tick   uint32
-	Hashes []protocol.PlayerHash // ordered by player id
-}
-
-// SnapshotRequestEvent asks one connected human player to upload a snapshot for Tick.
-type SnapshotRequestEvent struct {
-	Player PlayerID
-	Tick   uint32
-}
-
-func (StartEvent) isEvent()           {}
-func (TurnEvent) isEvent()            {}
-func (InputDelayEvent) isEvent()      {}
-func (TakeoverEvent) isEvent()        {}
-func (DesyncEvent) isEvent()          {}
-func (SnapshotRequestEvent) isEvent() {}
-
-type player struct {
-	id        PlayerID
-	lastSeen  time.Time
-	ai        bool
+type slot struct {
+	bot       bool // simulated by the clients; no connection
+	claimed   bool
 	connected bool
+	ai        bool
+	diverged  bool // was resynced once
+	locked    bool // stays with the AI
+	lastSeen  time.Time
 	bucket    *tokenBucket
 	srtt      time.Duration // smoothed RTT (RFC 6298 style)
 	rttvar    time.Duration
 	hasRTT    bool
+	logBytes  int
+
+	token     [32]byte // SHA-256 of the current resume token
+	prevToken [32]byte // valid until the client speaks on its new connection
+	hasPrev   bool
+
+	hash0      *uint32
+	minCatchUp uint32    // earliest checkpoint that can hand control back
+	claim      *Snapshot // caughtUp claim awaiting judgement (no data)
+	pending    *Snapshot // uploaded snapshot awaiting judgement
+	sentSnap   uint32    // tick of the snapshot last sent to this slot
+	result     *resultKey
+	resultAt   time.Time
+	lastHash   uint32 // newest checkpoint tick this slot reported
+	askedSnap  uint32 // tick of the snapshot requested from this slot; 0 = none
+}
+
+type checkpoint struct {
+	reports map[PlayerID]uint32
+	judged  bool
+	hash    uint32
+}
+
+type resultKey struct {
+	tick   uint32
+	winner int8
+	reason string
+	hash   uint32
 }
 
 // Stats are cheap counters for logging/metrics.
 type Stats struct {
-	Turns        uint64
-	Commands     uint64
-	LateCommands uint64 // rescheduled because targetTick had already been sent
-	RateLimited  uint64
-	Desyncs      uint64
+	Turns            uint64
+	Commands         uint64
+	LateCommands     uint64 // rescheduled because targetTick had already been sent
+	RateLimited      uint64
+	Desyncs          uint64
+	RejectedHashes   uint64
+	ShortCheckpoints uint64 // judged with fewer reports than connected humans
 }
 
 // Room is one match. All methods are safe for concurrent use.
 type Room struct {
-	mu          sync.Mutex
-	id          string
-	cfg         Config
-	clock       Clock
-	versions    *protocol.Versions // set by first joiner
-	players     []*player
-	started     bool
-	nextTurn    uint32 // next TURN to broadcast
-	pending     map[uint32][]protocol.Command
-	perTurn     map[uint32][]int // per-player command counts for a pending turn
-	hashes      map[uint32]map[PlayerID]uint32
-	checkpoints map[uint32]uint32 // judged checkpoint hashes for snapshot validation
-	history     []protocol.Turn   // bounded ring buffer of emitted turns
-	histHead    int               // index of oldest turn once len(history) == MaxHistoryTurns
-	snapshot    *Snapshot         // latest accepted snapshot (nil if none)
-	lastSnapRR  int               // round-robin cursor for SnapshotRequestEvent
-	delay       int
-	lastDrop    uint32 // turn of last input-delay decrease (hysteresis)
-	desynced    bool
-	stats       Stats
+	mu         sync.Mutex
+	id         string
+	cfg        Config
+	clock      Clock
+	desc       protocol.MatchDescriptor
+	standIn    bool // desc is invented; its versions come from the first joiner
+	versions   *protocol.Versions
+	slots      []*slot
+	phase      Phase
+	createdAt  time.Time
+	startedAt  time.Time
+	endedAt    time.Time
+	emptySince time.Time // zero while a human is connected
+
+	nextTurn uint32 // next TURN to broadcast
+	system   []protocol.Command
+	pending  map[uint32][]protocol.Command
+	perTurn  map[uint32][]int // per-slot command counts for a pending turn
+	log      []protocol.Turn  // append-only, non-empty turns only
+
+	checkpoints map[uint32]*checkpoint
+	snapshots   []*Snapshot // verified, ascending, at most SnapshotRing
+
+	judged    uint32    // newest judged checkpoint tick
+	resultBy  time.Time // zero while no matchResult stands
+	end       EndEvent
+	winReason string
+	finalHash uint32
+	desyncs   []replayDesync
+
+	lastSnapRR int // round-robin cursor for SnapshotRequestEvent
+	delay      int
+	lastDrop   uint32 // turn of last input-delay decrease (hysteresis)
+	stats      Stats
 }
 
-// NewRoom creates an empty room.
+// NewRoom creates a forming room. cfg.Descriptor, when set, must be valid.
 func NewRoom(id string, cfg Config, clock Clock) *Room {
 	cfg = cfg.withDefaults()
-	return &Room{
+	r := &Room{
 		id:          id,
 		cfg:         cfg,
 		clock:       clock,
+		createdAt:   clock.Now(),
 		pending:     map[uint32][]protocol.Command{},
 		perTurn:     map[uint32][]int{},
-		hashes:      map[uint32]map[PlayerID]uint32{},
-		checkpoints: map[uint32]uint32{},
+		checkpoints: map[uint32]*checkpoint{},
 		delay:       cfg.MinInputDelay,
 	}
+	if cfg.Descriptor != nil {
+		r.desc = *cfg.Descriptor
+		r.desc.Slots = slices.Clone(cfg.Descriptor.Slots)
+		v := r.desc.Versions
+		r.versions = &protocol.Versions{Protocol: int(v.Protocol), Sim: int(v.Sim), Content: v.Content}
+	} else {
+		r.desc = standInDescriptor(id, cfg)
+		r.standIn = true
+	}
+	for _, s := range r.desc.Slots {
+		r.slots = append(r.slots, &slot{bot: s.Controller == protocol.ControllerBot})
+	}
+	// Every slot spending its whole budget must still fit one replay.
+	r.cfg.MaxLogBytes = min(r.cfg.MaxLogBytes, (protocol.MaxReplayBytes-replayHeadroom)/max(len(r.slots), 1))
+	return r
+}
+
+// standInDescriptor describes what an unverified relay knows when the joiner
+// sent no descriptor: seed, player count and versions.
+func standInDescriptor(matchID string, cfg Config) protocol.MatchDescriptor {
+	n := cfg.Players
+	mode := map[int]string{2: protocol.Mode1v1, 4: protocol.Mode2v2, 6: protocol.Mode3v3}[n]
+	if mode == "" {
+		mode = protocol.ModeCoop
+	}
+	id := []byte(matchID[:min(len(matchID), 64)])
+	for i := range id {
+		if !protocol.DescriptorIDPattern.Match(id[i : i+1]) {
+			id[i] = '-'
+		}
+	}
+	if len(id) == 0 {
+		id = []byte("dev")
+	}
+	d := protocol.MatchDescriptor{
+		V:       1,
+		MatchID: string(id),
+		Seed:    cfg.Seed,
+		Mode:    mode,
+		Map:     protocol.MatchMap{ID: "procedural"},
+		Rules:   protocol.MatchRules{Disasters: "off", StartingSupply: 600, AllowUnitlessTerraform: true},
+	}
+	for i := range n {
+		team, leader := uint8(0), "terra"
+		if i >= (n+1)/2 {
+			team, leader = 1, "mara"
+		}
+		d.Slots = append(d.Slots, protocol.MatchSlot{Slot: uint8(i), Team: team, Leader: leader, Controller: protocol.ControllerHuman})
+	}
+	return d
 }
 
 // ID returns the match id.
@@ -237,81 +329,36 @@ func (r *Room) ID() string { return r.id }
 // Config returns the effective configuration.
 func (r *Room) Config() Config { return r.cfg }
 
-// Join validates the handshake and assigns a slot. On rejection it returns
-// the reason (also usable as an error). When the last expected player joins,
-// the returned events contain a StartEvent.
-func (r *Room) Join(h protocol.Hello) (protocol.Welcome, []Event, error) {
+// Verified reports whether the room was built from a signed ticket.
+func (r *Room) Verified() bool { return r.cfg.Verified }
+
+// DescriptorHash identifies the match setup; later tickets must agree.
+func (r *Room) DescriptorHash() uint32 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if reason := protocol.CheckVersions(h.Versions(), r.versions); reason != "" {
-		return protocol.Welcome{}, nil, reason
-	}
-	if r.started || len(r.players) >= r.cfg.Players {
-		return protocol.Welcome{}, nil, protocol.RejectMatchFull
-	}
-	if r.versions == nil {
-		v := h.Versions()
-		r.versions = &v
-	}
-	now := r.clock.Now()
-	p := &player{
-		id:        PlayerID(len(r.players)),
-		lastSeen:  now,
-		connected: true,
-		bucket:    newTokenBucket(r.cfg.CommandsPerSecond, r.cfg.CommandBurst, now),
-	}
-	r.players = append(r.players, p)
-	w := protocol.Welcome{
-		Type:              "welcome",
-		PlayerID:          uint8(p.id),
-		PlayerCount:       r.cfg.Players,
-		Seed:              r.cfg.Seed,
-		TickHz:            int(time.Second / r.cfg.TickInterval),
-		InputDelayTicks:   r.delay,
-		HashIntervalTicks: int(r.cfg.HashInterval),
-		StartTick:         0,
-	}
-	var evs []Event
-	if len(r.players) == r.cfg.Players {
-		evs = append(evs, r.startLocked())
-	}
-	return w, evs, nil
+	h, _ := r.desc.Hash()
+	return h
 }
 
-// Start begins the match early (e.g. lobby host pressed start with fewer
-// players). Idempotent errors if already started.
-func (r *Room) Start() (StartEvent, error) {
+// Phase returns the lifecycle state.
+func (r *Room) Phase() Phase {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.started {
-		return StartEvent{}, ErrAlreadyStarted
-	}
-	return r.startLocked(), nil
+	return r.phase
 }
 
-func (r *Room) startLocked() StartEvent {
-	r.started = true
-	now := r.clock.Now()
-	ids := make([]PlayerID, len(r.players))
-	for i, p := range r.players {
-		ids[i] = p.id
-		p.lastSeen = now // silence timer starts with the match
-	}
-	return StartEvent{StartTick: r.nextTurn, Players: ids}
-}
-
-// Started reports whether turns are flowing.
+// Started reports whether the tick-0 gate opened.
 func (r *Room) Started() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.started
+	return !r.startedAt.IsZero()
 }
 
-// Desynced reports whether any checkpoint mismatched.
-func (r *Room) Desynced() bool {
+// Claimed reports whether any slot was ever taken.
+func (r *Room) Claimed() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.desynced
+	return slices.ContainsFunc(r.slots, func(s *slot) bool { return s.claimed })
 }
 
 // Stats returns a snapshot of counters.
@@ -335,343 +382,309 @@ func (r *Room) NextTurn() uint32 {
 	return r.nextTurn
 }
 
-// Versions returns a copy of the match version triple if set.
-func (r *Room) Versions() protocol.Versions {
+// CheckVersions validates a handshake against the match versions.
+func (r *Room) CheckVersions(v protocol.Versions) protocol.RejectReason {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.versions == nil {
-		return protocol.Versions{}
+	return protocol.CheckVersions(v, r.versions)
+}
+
+func (r *Room) get(id PlayerID) (*slot, error) {
+	if int(id) >= len(r.slots) || !r.slots[id].claimed {
+		return nil, ErrUnknownPlayer
 	}
-	return *r.versions
+	return r.slots[id], nil
 }
 
-// TurnLog returns a copy of recorded non-empty turns in chronological order.
-func (r *Room) TurnLog() []protocol.Turn {
+// Join claims a slot for a first connection; each slot can be claimed once.
+// index is the ticket's slot, or AnySlot. The match starts later, when every
+// human slot has reported a matching HASH{tick: 0}.
+func (r *Room) Join(h protocol.Hello, index int) (protocol.Welcome, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var out []protocol.Turn
-	r.forEachHistoryLocked(func(t protocol.Turn) {
-		if len(t.Commands) > 0 {
-			out = append(out, cloneTurn(t))
+	if reason := protocol.CheckVersions(h.Versions(), r.versions); reason != "" {
+		return protocol.Welcome{}, reason
+	}
+	if r.phase == PhaseEnded {
+		return protocol.Welcome{}, protocol.RejectMatchEnded
+	}
+	if index == AnySlot {
+		index = slices.IndexFunc(r.slots, func(s *slot) bool { return !s.bot && !s.claimed })
+		if index < 0 {
+			return protocol.Welcome{}, protocol.RejectMatchFull
 		}
-	})
-	return out
+	} else if index < 0 || index >= len(r.slots) || r.slots[index].bot {
+		return protocol.Welcome{}, protocol.RejectBadToken
+	} else if r.slots[index].claimed {
+		return protocol.Welcome{}, protocol.RejectSlotClaimed
+	}
+	if r.versions == nil {
+		v := h.Versions()
+		r.versions = &v
+		if r.standIn {
+			r.desc.Versions = protocol.MatchVersions{Sim: uint32(v.Sim), Protocol: uint32(v.Protocol), Content: v.Content}
+		}
+	}
+	token, sum, err := newResumeToken()
+	if err != nil {
+		return protocol.Welcome{}, err
+	}
+	now := r.clock.Now()
+	s := r.slots[index]
+	s.claimed, s.connected, s.lastSeen, s.token = true, true, now, sum
+	s.bucket = newTokenBucket(r.cfg.CommandsPerSecond, r.cfg.CommandBurst, now)
+	r.emptySince = time.Time{}
+	return r.welcomeLocked(uint8(index), token, 0), nil
 }
 
-// TurnAt returns a cloned turn for tick if it is still retained in history.
+func (r *Room) welcomeLocked(id uint8, token string, startTick uint32) protocol.Welcome {
+	return protocol.Welcome{
+		Type:              "welcome",
+		PlayerID:          id,
+		Descriptor:        r.desc,
+		ResumeToken:       token,
+		TickHz:            int(time.Second / r.cfg.TickInterval),
+		InputDelayTicks:   r.delay,
+		HashIntervalTicks: int(r.cfg.HashInterval),
+		StartTick:         startTick,
+	}
+}
+
+func newResumeToken() (string, [32]byte, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", [32]byte{}, err
+	}
+	t := hex.EncodeToString(b[:])
+	return t, sha256.Sum256([]byte(t)), nil
+}
+
+// CatchUp is what a resumed, resynced or spectating client needs: a welcome,
+// the resumeState contents and the turns [Snapshot tick or 0, CurrentTurn).
+type CatchUp struct {
+	Welcome     protocol.Welcome
+	Snapshot    *Snapshot // nil: build tick 0 from the descriptor
+	Turns       []protocol.Turn
+	CurrentTurn uint32
+}
+
+// snapshotBeforeLocked returns the newest verified snapshot with Tick < limit.
+func (r *Room) snapshotBeforeLocked(limit uint64) *Snapshot {
+	for i := len(r.snapshots) - 1; i >= 0; i-- {
+		if uint64(r.snapshots[i].Tick) < limit {
+			return r.snapshots[i]
+		}
+	}
+	return nil
+}
+
+func (r *Room) catchUpLocked(snap *Snapshot, upTo uint32) CatchUp {
+	var from uint32
+	if snap != nil {
+		from = snap.Tick
+	}
+	turns := make([]protocol.Turn, 0, upTo-min(from, upTo))
+	for t := from; t < upTo; t++ {
+		turns = append(turns, r.turnAtLocked(t))
+	}
+	return CatchUp{Snapshot: snap, Turns: turns, CurrentTurn: upTo}
+}
+
+// turnAtLocked rebuilds any sent turn from the log. Commands are never mutated
+// after they are logged, so callers share them.
+func (r *Room) turnAtLocked(tick uint32) protocol.Turn {
+	i, ok := slices.BinarySearchFunc(r.log, tick, func(t protocol.Turn, tick uint32) int {
+		return cmp.Compare(t.Tick, tick)
+	})
+	if ok {
+		return r.log[i]
+	}
+	return protocol.Turn{Tick: tick, Commands: []protocol.Command{}}
+}
+
+// TurnAt returns the turn for tick if it has been sent.
 func (r *Room) TurnAt(tick uint32) (protocol.Turn, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	n := len(r.history)
-	if n == 0 {
+	if tick >= r.nextTurn {
 		return protocol.Turn{}, false
 	}
-	oldest := r.history[r.histHead].Tick
-	if tick < oldest {
-		return protocol.Turn{}, false
-	}
-	offset := uint64(tick - oldest)
-	if offset >= uint64(n) {
-		return protocol.Turn{}, false
-	}
-	t := r.history[(r.histHead+int(offset))%n]
-	if t.Tick != tick {
-		return protocol.Turn{}, false
-	}
-	return cloneTurn(t), true
+	return r.turnAtLocked(tick), true
 }
 
-// SpectatorCatchUp returns a spectator Welcome, the latest cached snapshot at
-// or before cutoff (nil if none or newer than cutoff), buffered turns in
-// [startTick, cutoff), and cutoff = max(0, nextTurn - delayTicks).
-func (r *Room) SpectatorCatchUp(delayTicks uint32) (protocol.Welcome, *Snapshot, []protocol.Turn, uint32, error) {
+// Rejoin seats a returning player. The resume token names the slot;
+// hello.PlayerID is ignored. A new token is issued, and the presented one
+// stays valid until Confirm.
+func (r *Room) Rejoin(h protocol.Hello) (CatchUp, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.started {
-		return protocol.Welcome{}, nil, nil, 0, ErrNotStarted
+	if reason := protocol.CheckVersions(h.Versions(), r.versions); reason != "" {
+		return CatchUp{}, reason
+	}
+	if r.phase == PhaseEnded {
+		return CatchUp{}, protocol.RejectMatchEnded
+	}
+	if h.ResumeToken == "" {
+		return CatchUp{}, protocol.RejectBadResumeToken
+	}
+	sum := sha256.Sum256([]byte(h.ResumeToken))
+	id := slices.IndexFunc(r.slots, func(s *slot) bool {
+		return s.claimed && (subtle.ConstantTimeCompare(s.token[:], sum[:]) == 1 ||
+			s.hasPrev && subtle.ConstantTimeCompare(s.prevToken[:], sum[:]) == 1)
+	})
+	if id < 0 {
+		return CatchUp{}, protocol.RejectBadResumeToken
+	}
+	token, next, err := newResumeToken()
+	if err != nil {
+		return CatchUp{}, err
+	}
+	s := r.slots[id]
+	s.prevToken, s.hasPrev, s.token = sum, true, next
+	s.connected, s.lastSeen, s.claim = true, r.clock.Now(), nil
+	r.emptySince = time.Time{}
+
+	snap := r.snapshotBeforeLocked(math.MaxUint64)
+	c := r.catchUpLocked(snap, r.nextTurn)
+	s.sentSnap = 0
+	if snap != nil {
+		s.sentSnap = snap.Tick
+	}
+	c.Welcome = r.welcomeLocked(uint8(id), token, c.CurrentTurn-uint32(len(c.Turns)))
+	return c, nil
+}
+
+// Confirm retires the previous resume token once the client has spoken on its
+// new connection.
+func (r *Room) Confirm(id PlayerID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s, err := r.get(id); err == nil {
+		s.hasPrev = false
+	}
+}
+
+// SpectatorCatchUp returns the view delayTicks behind the live turn, from the
+// newest verified snapshot at or before that point and older than skipFrom
+// (0 = no limit; used after a spectator rejected a snapshot).
+func (r *Room) SpectatorCatchUp(delayTicks, skipFrom uint32) (CatchUp, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch r.phase {
+	case PhaseForming:
+		return CatchUp{}, ErrNotStarted
+	case PhaseEnded:
+		return CatchUp{}, protocol.RejectMatchEnded
 	}
 	var cutoff uint32
 	if r.nextTurn > delayTicks {
 		cutoff = r.nextTurn - delayTicks
 	}
-	var snapCopy *Snapshot
-	var fromTick uint32
-	if r.snapshot != nil && r.snapshot.Tick <= cutoff {
-		snapCopy = &Snapshot{
-			Tick: r.snapshot.Tick,
-			Hash: r.snapshot.Hash,
-			Data: append([]byte(nil), r.snapshot.Data...),
-		}
-		fromTick = r.snapshot.Tick
+	limit := uint64(cutoff) + 1
+	if skipFrom > 0 {
+		limit = min(limit, uint64(skipFrom))
 	}
-	var buffered []protocol.Turn
-	r.forEachHistoryLocked(func(t protocol.Turn) {
-		if t.Tick >= fromTick && t.Tick < cutoff {
-			buffered = append(buffered, cloneTurn(t))
-		}
-	})
-	w := protocol.Welcome{
-		Type:              "welcome",
-		PlayerID:          SpectatorPlayerID,
-		PlayerCount:       r.cfg.Players,
-		Seed:              r.cfg.Seed,
-		TickHz:            int(time.Second / r.cfg.TickInterval),
-		InputDelayTicks:   r.delay,
-		HashIntervalTicks: int(r.cfg.HashInterval),
-		StartTick:         fromTick,
-	}
-	return w, snapCopy, buffered, cutoff, nil
-}
-
-func cloneTurn(t protocol.Turn) protocol.Turn {
-	cmds := make([]protocol.Command, len(t.Commands))
-	for i, c := range t.Commands {
-		cmds[i] = protocol.Command{
-			Kind:   c.Kind,
-			Player: c.Player,
-			Body:   append([]byte(nil), c.Body...),
-		}
-	}
-	return protocol.Turn{Tick: t.Tick, Commands: cmds}
-}
-
-func (r *Room) appendHistoryLocked(t protocol.Turn) {
-	if r.cfg.MaxHistoryTurns <= 0 {
-		return
-	}
-	if len(r.history) < r.cfg.MaxHistoryTurns {
-		r.history = append(r.history, t)
-		return
-	}
-	evicted := r.history[r.histHead]
-	delete(r.checkpoints, evicted.Tick)
-	r.history[r.histHead] = t
-	r.histHead = (r.histHead + 1) % r.cfg.MaxHistoryTurns
-}
-
-func (r *Room) forEachHistoryLocked(fn func(protocol.Turn)) {
-	n := len(r.history)
-	for i := 0; i < n; i++ {
-		fn(r.history[(r.histHead+i)%n])
-	}
-}
-
-func (r *Room) prependSystemCommandLocked(turn uint32, c protocol.Command) {
-	r.pending[turn] = append([]protocol.Command{c}, r.pending[turn]...)
-}
-
-func (r *Room) pickSnapshotPlayerLocked() (PlayerID, bool) {
-	n := len(r.players)
-	if n == 0 {
-		return 0, false
-	}
-	start := r.lastSnapRR % n
-	for i := 0; i < n; i++ {
-		idx := (start + i) % n
-		p := r.players[idx]
-		if p.connected && !p.ai {
-			r.lastSnapRR = (idx + 1) % n
-			return p.id, true
-		}
-	}
-	return 0, false
-}
-
-// StoreSnapshot caches a snapshot uploaded by a human player for reconnects.
-func (r *Room) StoreSnapshot(id PlayerID, tick, hash uint32, data []byte) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	p, err := r.get(id)
-	if err != nil {
-		return err
-	}
-	p.lastSeen = r.clock.Now()
-	if p.ai {
-		return ErrAIControlled
-	}
-	if !r.started {
-		return ErrNotStarted
-	}
-	if tick >= r.nextTurn {
-		return ErrSnapshotInvalid
-	}
-	if len(data) > maxSnapshotBytes {
-		return ErrSnapshotInvalid
-	}
-	if cp, ok := r.checkpoints[tick]; ok && cp != hash {
-		return ErrSnapshotConflict
-	}
-	if pending, ok := r.hashes[tick]; ok {
-		for _, h := range pending {
-			if h != hash {
-				return ErrSnapshotConflict
-			}
-		}
-	}
-	if r.snapshot != nil && tick < r.snapshot.Tick {
-		return nil
-	}
-	r.snapshot = &Snapshot{
-		Tick: tick,
-		Hash: hash,
-		Data: append([]byte(nil), data...),
-	}
-	return nil
-}
-
-// Rejoin validates a reconnecting player's handshake, marks the player
-// connected, and returns a Welcome (StartTick set to the snapshot tick, or 0
-// when no snapshot is cached), a copy of the latest snapshot (nil if none),
-// and buffered turns from snapTick..nextTurn-1.
-func (r *Room) Rejoin(h protocol.Hello) (protocol.Welcome, *Snapshot, []protocol.Turn, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if reason := protocol.CheckVersions(h.Versions(), r.versions); reason != "" {
-		return protocol.Welcome{}, nil, nil, reason
-	}
-	if !r.started {
-		return protocol.Welcome{}, nil, nil, ErrNotStarted
-	}
-	if int(h.PlayerID) >= len(r.players) {
-		return protocol.Welcome{}, nil, nil, ErrUnknownPlayer
-	}
-	p := r.players[h.PlayerID]
-	p.connected = true
-	p.lastSeen = r.clock.Now()
-
-	var snapCopy *Snapshot
-	var fromTick uint32
-	if r.snapshot != nil {
-		snapCopy = &Snapshot{
-			Tick: r.snapshot.Tick,
-			Hash: r.snapshot.Hash,
-			Data: append([]byte(nil), r.snapshot.Data...),
-		}
-		fromTick = r.snapshot.Tick
-	}
-	var buffered []protocol.Turn
-	r.forEachHistoryLocked(func(t protocol.Turn) {
-		if t.Tick >= fromTick && t.Tick < r.nextTurn {
-			buffered = append(buffered, cloneTurn(t))
-		}
-	})
-	w := protocol.Welcome{
-		Type:              "welcome",
-		PlayerID:          uint8(p.id),
-		PlayerCount:       r.cfg.Players,
-		Seed:              r.cfg.Seed,
-		TickHz:            int(time.Second / r.cfg.TickInterval),
-		InputDelayTicks:   r.delay,
-		HashIntervalTicks: int(r.cfg.HashInterval),
-		StartTick:         fromTick,
-	}
-	return w, snapCopy, buffered, nil
-}
-
-// MarkCaughtUp refreshes liveness for a player who finished fast-forwarding.
-// If the player is currently AI-controlled, control returns to human via an
-// in-TURN PlayerControl command prepended into nextTurn.
-func (r *Room) MarkCaughtUp(id PlayerID, tick, hash uint32) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	p, err := r.get(id)
-	if err != nil {
-		return err
-	}
-	p.lastSeen = r.clock.Now()
-	if p.ai {
-		p.ai = false
-		r.prependSystemCommandLocked(r.nextTurn, protocol.Command{
-			Kind:   protocol.KindPlayerControl,
-			Player: protocol.SystemPlayer,
-			Body:   []byte{uint8(id), protocol.ControlHuman},
-		})
-	}
-	return nil
-}
-
-func (r *Room) get(id PlayerID) (*player, error) {
-	if int(id) >= len(r.players) {
-		return nil, ErrUnknownPlayer
-	}
-	return r.players[id], nil
+	c := r.catchUpLocked(r.snapshotBeforeLocked(limit), cutoff)
+	c.Welcome = r.welcomeLocked(SpectatorPlayerID, "", c.CurrentTurn-uint32(len(c.Turns)))
+	return c, nil
 }
 
 // Touch records liveness for any inbound message (ping, hash, submit, ...).
 func (r *Room) Touch(id PlayerID) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if p, err := r.get(id); err == nil {
-		p.lastSeen = r.clock.Now()
+	if s, err := r.get(id); err == nil {
+		s.lastSeen = r.clock.Now()
 	}
 }
 
 // Disconnect marks the socket gone. The player keeps their slot; if they stay
-// silent past SilenceTimeout the AI takes over (reconnect lands later).
-func (r *Room) Disconnect(id PlayerID) {
+// silent past SilenceTimeout the AI takes over, and a room with no human
+// connected for AbandonTimeout ends.
+func (r *Room) Disconnect(id PlayerID) []Event {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if p, err := r.get(id); err == nil {
-		p.connected = false
+	s, err := r.get(id)
+	if err != nil || r.phase == PhaseEnded {
+		return nil
 	}
+	s.connected = false
+	if !slices.ContainsFunc(r.slots, func(s *slot) bool { return s.connected }) {
+		r.emptySince = r.clock.Now()
+		if r.cfg.AbandonTimeout < 0 {
+			return r.endLocked(protocol.EndAbandoned, -1, r.nextTurn)
+		}
+	}
+	return r.evaluateResultLocked()
 }
 
 // Submit schedules a player's commands. The relay is the ordering authority:
 // commands land in turn max(targetTick, nextTurn) in arrival order, and the
 // player byte is overwritten with the authenticated id. Bodies are copied.
 // It returns the turn the batch was scheduled into.
-func (r *Room) Submit(id PlayerID, s protocol.Submit) (uint32, error) {
+func (r *Room) Submit(id PlayerID, sub protocol.Submit) (uint32, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	p, err := r.get(id)
+	s, err := r.get(id)
 	if err != nil {
 		return 0, err
 	}
 	now := r.clock.Now()
-	p.lastSeen = now
-	if !r.started {
+	s.lastSeen = now
+	if r.phase != PhaseRunning {
 		return 0, ErrNotStarted
 	}
-	if p.ai {
+	if s.ai {
 		return 0, ErrAIControlled
 	}
-	if s.TargetTick > r.nextTurn+r.cfg.MaxFutureTicks {
+	if sub.TargetTick > r.nextTurn+r.cfg.MaxFutureTicks {
 		return 0, ErrTooFarAhead
 	}
-	for _, c := range s.Commands {
+	size := 0
+	for _, c := range sub.Commands {
 		if c.Kind == protocol.KindPlayerControl {
 			return 0, ErrForbiddenCommand
 		}
 		if len(c.Body) > protocol.MaxBodyLen {
 			return 0, ErrCommandTooLarge
 		}
+		// A command the replay codec cannot write would lose the whole replay.
+		if protocol.ValidReplayCommand(c) != nil {
+			return 0, ErrMalformedCommand
+		}
+		size += c.Size()
 	}
-	if len(s.Commands) == 0 {
+	if len(sub.Commands) == 0 {
 		return 0, nil
 	}
-	turn := max(s.TargetTick, r.nextTurn)
+	n := len(sub.Commands)
+	turn := max(sub.TargetTick, r.nextTurn)
 	counts := r.perTurn[turn]
 	if counts == nil {
-		counts = make([]int, r.cfg.Players)
+		counts = make([]int, len(r.slots))
 		r.perTurn[turn] = counts
 	}
-	if counts[id]+len(s.Commands) > r.cfg.MaxCommandsPerTurn {
-		r.stats.RateLimited += uint64(len(s.Commands))
+	if counts[id]+n > r.cfg.MaxCommandsPerTurn {
+		r.stats.RateLimited += uint64(n)
 		return 0, ErrTurnFull
 	}
-	if !p.bucket.take(len(s.Commands), now) {
-		r.stats.RateLimited += uint64(len(s.Commands))
+	if s.logBytes+size > r.cfg.MaxLogBytes {
+		return 0, ErrLogFull
+	}
+	if !s.bucket.take(n, now) {
+		r.stats.RateLimited += uint64(n)
 		return 0, ErrRateLimited
 	}
-	if s.TargetTick < r.nextTurn {
-		r.stats.LateCommands += uint64(len(s.Commands))
+	if sub.TargetTick < r.nextTurn {
+		r.stats.LateCommands += uint64(n)
 	}
-	counts[id] += len(s.Commands)
-	for _, c := range s.Commands {
+	counts[id] += n
+	s.logBytes += size
+	for _, c := range sub.Commands {
 		body := append([]byte(nil), c.Body...)
 		r.pending[turn] = append(r.pending[turn], protocol.Command{Kind: c.Kind, Player: uint8(id), Body: body})
 	}
-	r.stats.Commands += uint64(len(s.Commands))
+	r.stats.Commands += uint64(n)
 	return turn, nil
 }
 
@@ -679,21 +692,21 @@ func (r *Room) Submit(id PlayerID, s protocol.Submit) (uint32, error) {
 func (r *Room) ObserveRTT(id PlayerID, rtt time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	p, err := r.get(id)
+	s, err := r.get(id)
 	if err != nil {
 		return
 	}
-	p.lastSeen = r.clock.Now()
-	if !p.hasRTT {
-		p.srtt, p.rttvar, p.hasRTT = rtt, rtt/2, true
+	s.lastSeen = r.clock.Now()
+	if !s.hasRTT {
+		s.srtt, s.rttvar, s.hasRTT = rtt, rtt/2, true
 		return
 	}
-	diff := p.srtt - rtt
+	diff := s.srtt - rtt
 	if diff < 0 {
 		diff = -diff
 	}
-	p.rttvar = (3*p.rttvar + diff) / 4
-	p.srtt = (7*p.srtt + rtt) / 8
+	s.rttvar = (3*s.rttvar + diff) / 4
+	s.srtt = (7*s.srtt + rtt) / 8
 }
 
 // targetDelay: commands need one uplink + one downlink before the client
@@ -701,11 +714,11 @@ func (r *Room) ObserveRTT(id PlayerID, rtt time.Duration) {
 // slack for relay batching. Uses the worst human player.
 func (r *Room) targetDelay() int {
 	var worst time.Duration
-	for _, p := range r.players {
-		if p.ai || !p.hasRTT {
+	for _, s := range r.slots {
+		if s.ai || !s.hasRTT {
 			continue
 		}
-		if v := p.srtt + 2*p.rttvar; v > worst {
+		if v := s.srtt + 2*s.rttvar; v > worst {
 			worst = v
 		}
 	}
@@ -713,93 +726,38 @@ func (r *Room) targetDelay() int {
 	return min(max(ticks, r.cfg.MinInputDelay), r.cfg.MaxInputDelay)
 }
 
-// ReportHash records a checkpoint hash. Once every human player has reported
-// (or the window expires in Tick), hashes are compared.
-func (r *Room) ReportHash(id PlayerID, h protocol.Hash) ([]Event, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	p, err := r.get(id)
-	if err != nil {
-		return nil, err
-	}
-	p.lastSeen = r.clock.Now()
-	if h.Tick%r.cfg.HashInterval != 0 || h.Tick >= r.nextTurn {
-		return nil, ErrBadHashTick
-	}
-	if p.ai {
-		return nil, nil
-	}
-	m := r.hashes[h.Tick]
-	if m == nil {
-		m = map[PlayerID]uint32{}
-		r.hashes[h.Tick] = m
-	}
-	m[id] = h.StateHash
-	for _, q := range r.players {
-		if q.ai {
-			continue
-		}
-		if _, ok := m[q.id]; !ok {
-			return nil, nil
-		}
-	}
-	return r.judgeLocked(h.Tick), nil
-}
-
-func (r *Room) judgeLocked(tick uint32) []Event {
-	m := r.hashes[tick]
-	delete(r.hashes, tick)
-	if len(m) == 0 {
-		return nil
-	}
-	if len(m) == 1 {
-		for _, h := range m {
-			r.checkpoints[tick] = h
-		}
-		return nil
-	}
-	hs := make([]protocol.PlayerHash, 0, len(m))
-	for pid, h := range m {
-		hs = append(hs, protocol.PlayerHash{PlayerID: uint8(pid), Hash: h})
-	}
-	slices.SortFunc(hs, func(a, b protocol.PlayerHash) int { return int(a.PlayerID) - int(b.PlayerID) })
-	for _, h := range hs[1:] {
-		if h.Hash != hs[0].Hash {
-			r.desynced = true
-			r.stats.Desyncs++
-			return []Event{DesyncEvent{Tick: tick, Hashes: hs}}
-		}
-	}
-	r.checkpoints[tick] = hs[0].Hash
-	return nil
-}
-
-// Tick advances the relay by one turn: applies the silence policy, updates
-// the input-delay hint, flushes stale hash checkpoints and emits the TURN for
-// nextTurn. Call it every TickInterval once started.
+// Tick enforces deadlines and, while running, emits the TURN for nextTurn.
 func (r *Room) Tick() []Event {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.started {
+	if r.phase == PhaseEnded {
 		return nil
 	}
 	now := r.clock.Now()
+	if !r.emptySince.IsZero() && now.Sub(r.emptySince) >= r.cfg.AbandonTimeout {
+		return r.endLocked(protocol.EndAbandoned, -1, r.nextTurn)
+	}
+	if r.phase == PhaseForming {
+		if now.Sub(r.createdAt) >= r.cfg.FormingTimeout {
+			return r.endLocked(protocol.EndAbandoned, -1, 0)
+		}
+		return nil
+	}
 	var evs []Event
-
-	var sysCmds []protocol.Command
-	for _, p := range r.players {
-		if !p.ai && now.Sub(p.lastSeen) > r.cfg.SilenceTimeout {
-			p.ai = true
-			sysCmds = append(sysCmds, protocol.Command{
-				Kind:   protocol.KindPlayerControl,
-				Player: protocol.SystemPlayer,
-				Body:   []byte{uint8(p.id), protocol.ControlAI},
-			})
-			evs = append(evs, TakeoverEvent{Player: p.id, Tick: r.nextTurn, Reason: "silence"})
+	for i, s := range r.slots {
+		if s.claimed && !s.ai && now.Sub(s.lastSeen) > r.cfg.SilenceTimeout {
+			evs = append(evs, r.takeoverLocked(PlayerID(i), "silence"))
 		}
 	}
-	if len(sysCmds) > 0 {
-		r.pending[r.nextTurn] = append(sysCmds, r.pending[r.nextTurn]...)
+	// A takeover shrinks the result quorum, so count again before the deadline.
+	if end := r.evaluateResultLocked(); end != nil {
+		return append(evs, end...)
+	}
+	if r.resultExpiredLocked(now) {
+		return append(evs, r.endLocked(protocol.EndUnresolved, -1, r.nextTurn)...)
+	}
+	if r.nextTurn >= r.cfg.MaxTicks {
+		return append(evs, r.endLocked(protocol.EndTimeLimit, -1, r.nextTurn)...)
 	}
 
 	// Adaptive delay: grow immediately, shrink one tick per 5 s at most (ADR-0010 §3).
@@ -815,38 +773,68 @@ func (r *Room) Tick() []Event {
 
 	// Judge checkpoints whose reporting window expired (sorted for determinism).
 	var stale []uint32
-	for tick := range r.hashes {
-		if r.nextTurn >= tick+r.cfg.HashWindow {
+	for tick, cp := range r.checkpoints {
+		if !cp.judged && r.nextTurn >= tick+r.cfg.HashWindow {
 			stale = append(stale, tick)
 		}
 	}
 	slices.Sort(stale)
 	for _, tick := range stale {
 		evs = append(evs, r.judgeLocked(tick)...)
+		if r.phase == PhaseEnded {
+			return evs
+		}
 	}
-
-	if r.cfg.SnapshotInterval > 0 && r.nextTurn > 0 && r.nextTurn%r.cfg.SnapshotInterval == 0 {
-		if target, ok := r.pickSnapshotPlayerLocked(); ok {
-			evs = append(evs, SnapshotRequestEvent{Player: target, Tick: r.nextTurn})
+	for _, s := range r.slots {
+		if s.pending != nil && r.nextTurn >= s.pending.Tick+r.cfg.HashWindow {
+			s.pending = nil // never judged
 		}
 	}
 
-	turn := protocol.Turn{Tick: r.nextTurn, Commands: r.pending[r.nextTurn]}
-	if turn.Commands == nil {
+	if ev, ok := r.snapshotRequestLocked(); ok {
+		evs = append(evs, ev)
+	}
+
+	// System commands travel before player commands of the same turn.
+	turn := protocol.Turn{Tick: r.nextTurn, Commands: append(r.system, r.pending[r.nextTurn]...)}
+	r.system = nil
+	if len(turn.Commands) > 0 {
+		r.log = append(r.log, turn)
+	} else {
 		turn.Commands = []protocol.Command{}
 	}
 	delete(r.pending, r.nextTurn)
 	delete(r.perTurn, r.nextTurn)
-	r.appendHistoryLocked(cloneTurn(turn))
 	evs = append(evs, TurnEvent{Turn: turn})
 	r.nextTurn++
 	r.stats.Turns++
 	return evs
 }
 
+// snapshotRequestLocked names the next checkpoint one interval before every
+// SnapshotInterval ticks and asks one connected human for it.
+func (r *Room) snapshotRequestLocked() (Event, bool) {
+	step := r.cfg.HashInterval
+	every := (r.cfg.SnapshotInterval + step - 1) / step * step
+	target := r.nextTurn + step
+	if target%every != 0 {
+		return nil, false
+	}
+	n := len(r.slots)
+	for i := range n {
+		idx := (r.lastSnapRR + i) % n
+		if s := r.slots[idx]; s.connected && !s.ai {
+			r.lastSnapRR = (idx + 1) % n
+			s.askedSnap = target
+			return SnapshotRequestEvent{Player: PlayerID(idx), Tick: target}, true
+		}
+	}
+	return nil, false
+}
+
 // String is for logs.
 func (r *Room) String() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return fmt.Sprintf("room(%s players=%d/%d turn=%d delay=%d)", r.id, len(r.players), r.cfg.Players, r.nextTurn, r.delay)
+	return fmt.Sprintf("room(%s %s slots=%d turn=%d delay=%d)", r.id, r.phase, len(r.slots), r.nextTurn, r.delay)
 }

@@ -1,6 +1,6 @@
 # ADR-0020: Verify determinism across browser engines with Playwright golden-replay runs
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-17
 - **Deciders:** WS-OPS, WS-SIM
 - **Related:** [ADR-0003](0003-deterministic-lockstep-simulation.md), [ADR-0004](0004-fixed-point-math-and-prng.md),

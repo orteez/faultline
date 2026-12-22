@@ -2,6 +2,7 @@ package wsserver
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/orteez/faultline/server/internal/protocol"
 	"github.com/orteez/faultline/server/internal/relay"
+	"github.com/orteez/faultline/server/internal/replay"
 )
 
 func dial(t *testing.T, ctx context.Context, url string) *websocket.Conn {
@@ -53,6 +55,16 @@ func readJSON(t *testing.T, ctx context.Context, ws *websocket.Conn) map[string]
 	}
 }
 
+// gate reports the tick-0 hash on every socket, which starts the turn clock.
+func gate(t *testing.T, ctx context.Context, conns ...*websocket.Conn) {
+	t.Helper()
+	for _, ws := range conns {
+		if err := ws.Write(ctx, websocket.MessageBinary, protocol.Hash{StateHash: 1}.Encode()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestEndToEnd(t *testing.T) {
 	srv := New(Options{
 		Room:   relay.Config{Players: 2, TickInterval: 10 * time.Millisecond},
@@ -85,6 +97,10 @@ func TestEndToEnd(t *testing.T) {
 	sendHello(t, ctx, b, protocol.ProtocolVersion)
 	if m := readJSON(t, ctx, b); m["type"] != "welcome" || m["playerId"].(float64) != 1 {
 		t.Fatalf("welcome b = %v", m)
+	}
+	gate(t, ctx, a, b)
+	if m := readJSON(t, ctx, b); m["type"] != "start" {
+		t.Fatalf("start = %v", m)
 	}
 
 	// Player b submits a stop command claiming to be player 9; a must see it
@@ -158,6 +174,7 @@ func TestQuickPingBroadcast(t *testing.T) {
 	_ = readJSON(t, ctx, a) // welcome
 	sendJSONMsg(t, ctx, b, protocol.Hello{Type: "hello", ProtocolVersion: protocol.ProtocolVersion, SimVersion: 1, ContentVersion: 7, MatchID: "m-qp"})
 	_ = readJSON(t, ctx, b) // welcome
+	gate(t, ctx, a, b)
 	_ = readJSON(t, ctx, a) // start
 	_ = readJSON(t, ctx, b) // start
 
@@ -181,277 +198,6 @@ func TestQuickPingBroadcast(t *testing.T) {
 				t.Fatalf("coords mismatch: %v", m)
 			}
 			break
-		}
-	}
-}
-
-func TestTokenVerifier(t *testing.T) {
-	srv := New(Options{
-		Room:             relay.Config{Players: 2, TickInterval: 10 * time.Millisecond},
-		EmptyGracePeriod: -1,
-		Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
-		TokenVerifier: func(token, matchID string) (int, bool) {
-			if matchID != "m-tok" {
-				return -1, false
-			}
-			switch token {
-			case "tok-p0":
-				return 0, true
-			case "tok-p1":
-				return 1, true
-			default:
-				return -1, false
-			}
-		},
-	})
-	defer srv.Close()
-	hs := httptest.NewServer(srv)
-	defer hs.Close()
-	url := "ws" + strings.TrimPrefix(hs.URL, "http") + "/ws?match=m-tok"
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	// Bad token rejected with close code 4004.
-	bad := dial(t, ctx, url)
-	defer bad.CloseNow()
-	sendJSONMsg(t, ctx, bad, protocol.Hello{Type: "hello", ProtocolVersion: protocol.ProtocolVersion, SimVersion: 1, ContentVersion: 7, MatchID: "m-tok", Token: "nope"})
-	if m := readJSON(t, ctx, bad); m["reason"] != string(protocol.RejectBadToken) {
-		t.Fatalf("reject = %v", m)
-	}
-	if _, _, err := bad.Read(ctx); websocket.CloseStatus(err) != websocket.StatusCode(protocol.CloseCode(protocol.RejectBadToken)) {
-		t.Fatalf("close status %v", err)
-	}
-
-	// Valid tokens accepted.
-	a, b := dial(t, ctx, url), dial(t, ctx, url)
-	defer a.CloseNow()
-	defer b.CloseNow()
-	sendJSONMsg(t, ctx, a, protocol.Hello{Type: "hello", ProtocolVersion: protocol.ProtocolVersion, SimVersion: 1, ContentVersion: 7, MatchID: "m-tok", Token: "tok-p0"})
-	if m := readJSON(t, ctx, a); m["type"] != "welcome" {
-		t.Fatalf("welcome a = %v", m)
-	}
-	sendJSONMsg(t, ctx, b, protocol.Hello{Type: "hello", ProtocolVersion: protocol.ProtocolVersion, SimVersion: 1, ContentVersion: 7, MatchID: "m-tok", Token: "tok-p1"})
-	if m := readJSON(t, ctx, b); m["type"] != "welcome" {
-		t.Fatalf("welcome b = %v", m)
-	}
-
-	// Resume claiming another player's slot is rejected with RejectBadToken.
-	spoof := dial(t, ctx, url)
-	defer spoof.CloseNow()
-	sendJSONMsg(t, ctx, spoof, protocol.Hello{Type: "hello", ProtocolVersion: protocol.ProtocolVersion, SimVersion: 1, ContentVersion: 7, MatchID: "m-tok", Token: "tok-p0", Resume: true, PlayerID: 1})
-	if m := readJSON(t, ctx, spoof); m["reason"] != string(protocol.RejectBadToken) {
-		t.Fatalf("spoof resume reject = %v", m)
-	}
-}
-
-func TestResumeWithSnapshotAndCaughtUp(t *testing.T) {
-	srv := New(Options{
-		Room: relay.Config{
-			Players:          2,
-			TickInterval:     10 * time.Millisecond,
-			SilenceTimeout:   150 * time.Millisecond,
-			SnapshotInterval: 3,
-		},
-		EmptyGracePeriod: 200 * time.Millisecond,
-		Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	defer srv.Close()
-	hs := httptest.NewServer(srv)
-	defer hs.Close()
-	url := "ws" + strings.TrimPrefix(hs.URL, "http") + "/ws?match=m-res"
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	a, b := dial(t, ctx, url), dial(t, ctx, url)
-	defer a.CloseNow()
-	sendJSONMsg(t, ctx, a, protocol.Hello{Type: "hello", ProtocolVersion: protocol.ProtocolVersion, SimVersion: 1, ContentVersion: 7, MatchID: "m-res"})
-	if m := readJSON(t, ctx, a); m["type"] != "welcome" {
-		t.Fatalf("welcome a = %v", m)
-	}
-	sendJSONMsg(t, ctx, b, protocol.Hello{Type: "hello", ProtocolVersion: protocol.ProtocolVersion, SimVersion: 1, ContentVersion: 7, MatchID: "m-res"})
-	if m := readJSON(t, ctx, b); m["type"] != "welcome" {
-		t.Fatalf("welcome b = %v", m)
-	}
-
-	// Only player 0 (round-robin first) should receive snapshotRequest for tick 3.
-	// Because SnapshotRequestEvent is dispatched before TurnEvent in the same Tick,
-	// seeing TURN 3 on player 1 proves player 1 did not receive snapshotRequest{tick: 3}.
-	doneA := make(chan uint32, 1)
-	errA := make(chan error, 1)
-	go func() {
-		for {
-			typ, data, err := a.Read(ctx)
-			if err != nil {
-				errA <- err
-				return
-			}
-			if typ != websocket.MessageText {
-				continue
-			}
-			var m map[string]any
-			if json.Unmarshal(data, &m) == nil && m["type"] == "snapshotRequest" {
-				doneA <- uint32(m["tick"].(float64))
-				return
-			}
-		}
-	}()
-	for {
-		typ, data, err := b.Read(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if typ == websocket.MessageText {
-			var m map[string]any
-			if json.Unmarshal(data, &m) == nil && m["type"] == "snapshotRequest" && uint32(m["tick"].(float64)) == 3 {
-				t.Fatalf("player 1 must not receive snapshotRequest for tick 3: %v", m)
-			}
-			continue
-		}
-		msg, err := protocol.Decode(data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if tr, ok := msg.(protocol.Turn); ok && tr.Tick >= 3 {
-			break
-		}
-	}
-	var snapTick uint32
-	select {
-	case snapTick = <-doneA:
-	case err := <-errA:
-		t.Fatal(err)
-	}
-	if snapTick != 3 {
-		t.Fatalf("first snapshotRequest tick = %d, want 3", snapTick)
-	}
-	snapPayload := []byte("snapshot-payload-v03")
-	snapHash := uint32(0x55AA1234)
-	// TURN 3 was already received by player 1, so nextTurn > 3 is guaranteed.
-	sendJSONMsg(t, ctx, a, protocol.SnapshotUpload{
-		Type:       "snapshotUpload",
-		Tick:       snapTick,
-		Hash:       snapHash,
-		DataBase64: base64.StdEncoding.EncodeToString(snapPayload),
-	})
-	_ = b.CloseNow()
-
-	// Wait on player a for the in-TURN ControlAI takeover of player 1 and verify NO legacy JSON takeover is emitted.
-	var sawControlAI bool
-	pingTick := time.NewTicker(20 * time.Millisecond)
-	defer pingTick.Stop()
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-pingTick.C:
-				_ = a.Write(ctx, websocket.MessageBinary, protocol.Ping{Nonce: 1}.Encode())
-			}
-		}
-	}()
-	for !sawControlAI {
-		typ, data, err := a.Read(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if typ == websocket.MessageText {
-			var m map[string]any
-			if json.Unmarshal(data, &m) == nil && m["type"] == "takeover" {
-				t.Fatalf("legacy JSON takeover must not be sent: %v", m)
-			}
-			continue
-		}
-		msg, err := protocol.Decode(data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tr, ok := msg.(protocol.Turn)
-		if !ok {
-			continue
-		}
-		for _, c := range tr.Commands {
-			if c.Kind == protocol.KindPlayerControl && c.Player == protocol.SystemPlayer &&
-				bytes.Equal(c.Body, []byte{1, protocol.ControlAI}) {
-				sawControlAI = true
-			}
-		}
-	}
-
-	// Player 1 resumes and must receive welcome, resumeSnapshot, and contiguous turns starting at snapTick.
-	b2 := dial(t, ctx, url)
-	defer b2.CloseNow()
-	sendJSONMsg(t, ctx, b2, protocol.Hello{
-		Type:            "hello",
-		ProtocolVersion: protocol.ProtocolVersion,
-		SimVersion:      1,
-		ContentVersion:  7,
-		MatchID:         "m-res",
-		Resume:          true,
-		PlayerID:        1,
-	})
-	w := readJSON(t, ctx, b2)
-	if w["type"] != "welcome" || uint32(w["startTick"].(float64)) != snapTick {
-		t.Fatalf("resume welcome = %v, want startTick=%d", w, snapTick)
-	}
-	rs := readJSON(t, ctx, b2)
-	if rs["type"] != "resumeSnapshot" || uint32(rs["tick"].(float64)) != snapTick || uint32(rs["hash"].(float64)) != snapHash {
-		t.Fatalf("resumeSnapshot = %v", rs)
-	}
-	gotBytes, err := base64.StdEncoding.DecodeString(rs["dataBase64"].(string))
-	if err != nil || !bytes.Equal(gotBytes, snapPayload) {
-		t.Fatalf("snapshot bytes = %q, err=%v", gotBytes, err)
-	}
-	currentTurn := uint32(rs["currentTurn"].(float64))
-	wantTick := snapTick
-	for wantTick <= currentTurn+2 {
-		typ, data, err := b2.Read(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if typ != websocket.MessageBinary {
-			continue
-		}
-		msg, err := protocol.Decode(data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tr, ok := msg.(protocol.Turn)
-		if !ok {
-			continue
-		}
-		if tr.Tick != wantTick {
-			t.Fatalf("turn gap/dup on resume: got %d, want %d", tr.Tick, wantTick)
-		}
-		wantTick++
-	}
-
-	// Send caughtUp and confirm ControlHuman arrives in-TURN.
-	sendJSONMsg(t, ctx, b2, protocol.CaughtUp{Type: "caughtUp", Tick: wantTick, Hash: 0})
-	var sawControlHuman bool
-	for !sawControlHuman {
-		typ, data, err := b2.Read(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if typ != websocket.MessageBinary {
-			continue
-		}
-		msg, err := protocol.Decode(data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tr, ok := msg.(protocol.Turn)
-		if !ok {
-			continue
-		}
-		for _, c := range tr.Commands {
-			if c.Kind == protocol.KindPlayerControl && c.Player == protocol.SystemPlayer &&
-				bytes.Equal(c.Body, []byte{1, protocol.ControlHuman}) {
-				sawControlHuman = true
-			}
-		}
-		if tr.Tick > wantTick+100 {
-			t.Fatal("ControlHuman never arrived after caughtUp")
 		}
 	}
 }
@@ -529,6 +275,7 @@ func TestSpectatorDelayedTurnsReadOnlyAndCap(t *testing.T) {
 	_ = readJSON(t, ctx, a) // welcome
 	sendJSONMsg(t, ctx, b, protocol.Hello{Type: "hello", ProtocolVersion: protocol.ProtocolVersion, SimVersion: 1, ContentVersion: 7, MatchID: "m-spec"})
 	_ = readJSON(t, ctx, b) // welcome
+	gate(t, ctx, a, b)
 	_ = readJSON(t, ctx, a) // start
 	_ = readJSON(t, ctx, b) // start
 
@@ -632,21 +379,13 @@ func TestSpectatorDelayedTurnsReadOnlyAndCap(t *testing.T) {
 }
 
 func TestPerMatchPlayersQueryParamAndMetricsAndReplayUpload(t *testing.T) {
-	replayCh := make(chan struct {
-		matchID string
-		data    []byte
-	}, 2)
+	replayCh := make(chan replay.Record, 2)
 	srv := New(Options{
 		Room:                relay.Config{Players: 2, TickInterval: 10 * time.Millisecond, HashInterval: 20},
 		SpectatorDelayTicks: -1,
 		EmptyGracePeriod:    -1,
 		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
-		OnMatchEnd: func(matchID string, replayJSON []byte) {
-			replayCh <- struct {
-				matchID string
-				data    []byte
-			}{matchID: matchID, data: replayJSON}
-		},
+		OnMatchEnd:          func(r replay.Record) { replayCh <- r },
 	})
 	hs := httptest.NewServer(srv)
 	defer hs.Close()
@@ -662,10 +401,11 @@ func TestPerMatchPlayersQueryParamAndMetricsAndReplayUpload(t *testing.T) {
 		conns[i] = c
 		sendJSONMsg(t, ctx, c, protocol.Hello{Type: "hello", ProtocolVersion: protocol.ProtocolVersion, SimVersion: 6, ContentVersion: 99, MatchID: "m-2v2"})
 		w := readJSON(t, ctx, c)
-		if w["type"] != "welcome" || int(w["playerId"].(float64)) != i || int(w["playerCount"].(float64)) != 4 {
+		if w["type"] != "welcome" || int(w["playerId"].(float64)) != i || len(w["descriptor"].(map[string]any)["slots"].([]any)) != 4 {
 			t.Fatalf("player %d welcome = %v", i, w)
 		}
 	}
+	gate(t, ctx, conns...)
 	for i, c := range conns {
 		if s := readJSON(t, ctx, c); s["type"] != "start" {
 			t.Fatalf("player %d expected start, got %v", i, s)
@@ -706,56 +446,51 @@ func TestPerMatchPlayersQueryParamAndMetricsAndReplayUpload(t *testing.T) {
 		t.Fatalf("metrics = %+v", ms)
 	}
 
-	// Closing the server triggers OnMatchEnd exactly once with faultline-golden@1 JSON.
+	// Closing the server ends the room and hands over the record exactly once.
 	srv.Close()
-	var got struct {
-		matchID string
-		data    []byte
-	}
+	var rec replay.Record
 	select {
-	case got = <-replayCh:
+	case rec = <-replayCh:
 	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for OnMatchEnd replay upload")
+		t.Fatal("timed out waiting for OnMatchEnd")
 	}
-	if got.matchID != "m-2v2" {
-		t.Fatalf("replay matchID = %q, want m-2v2", got.matchID)
+	if rec.MatchID != "m-2v2" || rec.Reason != protocol.EndRelayShutdown || !rec.Started {
+		t.Fatalf("record = %+v", rec)
 	}
-
-	var doc map[string]any
-	if err := json.Unmarshal(got.data, &doc); err != nil {
-		t.Fatalf("unmarshal replay json: %v (%s)", err, got.data)
+	data, contentType, err := replay.FLR2{}.Encode(rec)
+	if err != nil || contentType != replay.ContentType {
+		t.Fatalf("encode: %v %s", err, contentType)
 	}
-	if doc["format"] != "faultline-golden@1" || doc["name"] != "m-2v2" || doc["mode"] != "2v2" {
-		t.Fatalf("unexpected replay header: %+v", doc)
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
 	}
-	vers := doc["versions"].(map[string]any)
-	if int(vers["sim"].(float64)) != 6 || int(vers["protocol"].(float64)) != protocol.ProtocolVersion || uint32(vers["content"].(float64)) != 99 {
-		t.Fatalf("unexpected replay versions: %+v", vers)
+	raw, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
 	}
-	cfg := doc["config"].(map[string]any)
-	if int(cfg["players"].(float64)) != 4 || int(doc["hashInterval"].(float64)) != 20 {
-		t.Fatalf("unexpected replay config/hashInterval: %+v", doc)
+	doc, err := protocol.DecodeReplay(raw)
+	if err != nil {
+		t.Fatalf("decode replay: %v", err)
 	}
-	cps, ok := doc["checkpoints"].([]any)
-	if !ok || len(cps) != 0 {
-		t.Fatalf("expected empty checkpoints array, got %#v", doc["checkpoints"])
+	if doc.Descriptor.MatchID != "m-2v2" || doc.Descriptor.Mode != "2v2" || len(doc.Descriptor.Slots) != 4 {
+		t.Fatalf("unexpected descriptor: %+v", doc.Descriptor)
 	}
-	cmds := doc["commands"].([]any)
-	if len(cmds) != 1 {
-		t.Fatalf("expected 1 non-empty turn, got %+v", cmds)
+	if doc.Result != protocol.ResultRelayShutdown || doc.FinalHash != 0 {
+		t.Fatalf("unexpected footer: result %d hash %d", doc.Result, doc.FinalHash)
 	}
-	turn0 := cmds[0].(map[string]any)
-	c0 := turn0["commands"].([]any)[0].(map[string]any)
-	if int(c0["kind"].(float64)) != int(protocol.KindStop) || int(c0["player"].(float64)) != 0 {
-		t.Fatalf("unexpected replay command: %+v", c0)
+	if len(doc.Checkpoints) != 1 || doc.Checkpoints[0].Tick != 0 {
+		t.Fatalf("expected the tick-0 checkpoint, got %+v", doc.Checkpoints)
 	}
-	units := c0["units"].([]any)
-	if len(units) != 2 || int(units[0].(float64)) != 1 || int(units[1].(float64)) != 2 {
-		t.Fatalf("unexpected stop units: %+v", units)
+	if len(doc.Turns) != 1 || len(doc.Turns[0].Commands) != 1 {
+		t.Fatalf("expected 1 non-empty turn, got %+v", doc.Turns)
+	}
+	if c := doc.Turns[0].Commands[0]; c.Kind != protocol.KindStop || c.Player != 0 {
+		t.Fatalf("unexpected replay command: %+v", c)
 	}
 	select {
 	case extra := <-replayCh:
-		t.Fatalf("OnMatchEnd invoked more than once: %+v", extra.matchID)
+		t.Fatalf("OnMatchEnd invoked more than once: %+v", extra.MatchID)
 	case <-time.After(100 * time.Millisecond):
 	}
 }

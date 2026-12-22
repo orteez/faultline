@@ -40,6 +40,8 @@ Each package's public API is its `src/index.ts`. Import other packages by name (
 pnpm install                     # Node 22, pnpm 10 (corepack enable)
 pnpm typecheck                   # tsc -b (project references)
 pnpm test                        # vitest run (every package is a Vitest project)
+pnpm test:perf                   # wall-clock budgets, serial (skipped by `pnpm test`)
+pnpm adr:lint                    # docs/adr format, README index and links (ADR-0001)
 pnpm vitest run --project @faultline/sim   # one package
 pnpm lint                        # biome check .
 npx biome check --write <paths>  # format + fix only the files you touched

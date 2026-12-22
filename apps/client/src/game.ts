@@ -3,13 +3,14 @@
  * and the sim worker starts generating the map while three downloads.
  */
 import { BIOMES, type BiomeId } from "@faultline/art-tokens";
-import { CommandKind, type WelcomeMessage } from "@faultline/protocol";
+import { CommandKind, type MatchDescriptor } from "@faultline/protocol";
 import {
   CHUNK,
   EntityType,
   FLAG_ATTACK_MOVE,
   NO_ENTITY,
   SNAPSHOT_HEADER,
+  SNAPSHOT_INTS,
   SNAPSHOT_STRIDE,
   SnapEntityFlag,
   SnapField,
@@ -31,7 +32,19 @@ import { RtsCamera } from "./camera.ts";
 import { InputController } from "./input/controller.ts";
 import { loadKeybinds, saveKeybinds } from "./input/keybinds.ts";
 import { TerraformPreviewer } from "./input/terraform-preview.ts";
-import { ApiClient, buildDesyncReport, type RelayClient } from "./net/index.ts";
+import {
+  ApiClient,
+  apiErrorMessage,
+  clearActiveMatch,
+  type Grant,
+  LobbyController,
+  loadActiveMatch,
+  matchEndMessage,
+  type OnlineSession,
+  QueueController,
+  type RelayClient,
+  saveActiveMatch,
+} from "./net/index.ts";
 import { FrameStats } from "./perf/frame-stats.ts";
 import { PerfHud } from "./perf/perf-hud.ts";
 import { CombatVfx } from "./render/combat-vfx.ts";
@@ -41,14 +54,17 @@ import { TerraformGhost } from "./render/terraform-ghost.ts";
 import { TerraformJuice } from "./render/terraform-juice.ts";
 import { TerrainRenderer } from "./render/terrain-renderer.ts";
 import { UnitsRenderer } from "./render/units-renderer.ts";
+import { downloadFile, ReplayBar, showReplayNotice } from "./replay/client-replay.ts";
 import {
-  type ClientReplayDoc,
-  downloadReplayJson,
-  parseClientReplay,
-  REPLAY_STORAGE_KEY,
-  ReplayBar,
-  serializeClientReplay,
-} from "./replay/client-replay.ts";
+  buildReplay,
+  encodeReplayFile,
+  loadReplayMatch,
+  mismatchMessage,
+  REPLAY_CONTENT_TYPE,
+  type ReplayMatch,
+  relayEndResult,
+  storePendingReplay,
+} from "./replay/flr.ts";
 import { ReplayStore } from "./replay/replay-store.ts";
 import type { SimClient, WorldInfo } from "./sim-client.ts";
 import { TelemetryLogger } from "./telemetry/telemetry.ts";
@@ -63,20 +79,7 @@ import { TutorialGuide } from "./ui/tutorial.ts";
 
 const BRUSH_RADIUS = 1;
 
-import type {
-  DesyncControlMessage,
-  QuickPingControlMessage,
-  ResumeSnapshotControlMessage,
-  SnapshotRequestControlMessage,
-  TurnPacket,
-} from "@faultline/protocol";
-
-export interface EarlyRelayEvents {
-  desync: DesyncControlMessage | null;
-  quickPings: QuickPingControlMessage[];
-  snapshotRequests: SnapshotRequestControlMessage[];
-  resume: { snapshotBytes: Uint8Array; bufferedTurns: TurnPacket[]; meta: ResumeSnapshotControlMessage } | null;
-}
+const SHIPPED_ONLINE_MAPS = new Set(["sunlit-canyon", "crystal-marsh", "snow-ridge", "overgrown-city"]);
 
 export interface StartGameOptions {
   bootStartMs?: number;
@@ -87,13 +90,21 @@ export interface StartGameOptions {
   matchMode?: MatchMode;
   isSpectator?: boolean;
   disastersMode?: "off" | "light" | "chaos";
-  replayDoc?: ClientReplayDoc;
+  /** This match has fog of war: the setup dialog and the lobby start from it. */
+  fog?: boolean;
+  /** Playing a recorded match. `id` is set when it came from the api. */
+  replay?: ReplayMatch & { id?: string };
+  /** The match setup; needed to record it. */
+  descriptor?: MatchDescriptor;
+  /** FMAP bytes to store with recordings of a map that does not ship with the game. */
+  embedMap?: Uint8Array;
   isBench?: boolean;
   relay?: RelayClient;
-  welcome?: WelcomeMessage;
+  /** Set with `relay`: owns the relay ↔ sim traffic for the online match. */
+  session?: OnlineSession;
   apiUrl?: string;
-  matchId?: string;
-  earlyRelayEvents?: EarlyRelayEvents;
+  /** `?join=CODE`: open the lobby panel and join. */
+  joinCode?: string;
 }
 
 export interface GameHandle {
@@ -137,9 +148,11 @@ export async function startGame(
   const matchMode: MatchMode = opts.matchMode ?? "1v1";
   const isSpectator = opts.isSpectator === true;
   const disastersMode = opts.disastersMode ?? "light";
+  const fogRule = opts.fog === true;
   const relay = opts.relay;
+  const session = opts.session;
   const apiClient = new ApiClient({ baseUrl: opts.apiUrl ?? "http://localhost:8081" });
-  const isReplay = Boolean(opts.replayDoc);
+  const isReplay = Boolean(opts.replay);
   const isBench = opts.isBench === true;
   const playerTeams = new Uint8Array(8);
   for (let i = 0; i < playerTeams.length; i++) playerTeams[i] = i;
@@ -154,7 +167,6 @@ export async function startGame(
   // Spectators are strictly read-only; active lockstep players route commands through the relay.
   if (isSpectator) {
     sim.send = () => {};
-    sim.onHash = () => {};
   } else if (relay) {
     sim.send = (cmds) => {
       const targetTick = (sim.cur[0] ?? 0) + sim.inputDelayTicks;
@@ -238,6 +250,11 @@ export async function startGame(
     flags: sim.flags,
   };
   const terrainPalette = makeTerrainPalette(biomeId);
+  // Fog of war (ADR-0033): everything drawn, heard or picked goes through `sim.fog`.
+  const fog = sim.fog;
+  const shownBuffer = new Int32Array(SNAPSHOT_INTS);
+  const previewBuffer = new Int32Array(SNAPSHOT_INTS);
+  let fogShown = -1;
   const terrain = new TerrainRenderer(scene, view, {
     chunk: CHUNK,
     chunksX: info.chunksX,
@@ -326,6 +343,55 @@ export async function startGame(
   const juice = new TerraformJuice(scene, biomeId);
   const replayStore = new ReplayStore();
   let replayAutoSaved = false;
+  /** The match so far as a gzipped FLR2 file. Throws, with the reason, when it cannot be recorded faithfully. */
+  const recordMatch = async (): Promise<{ file: Uint8Array; ticks: number; seed: number }> => {
+    if (!opts.descriptor || isBench) throw new Error("This scene cannot be recorded.");
+    const data = await sim.exportReplay();
+    const replay = buildReplay(opts.descriptor, data, {
+      outcome: sim.matchState?.outcome ?? null,
+      endResult: relayEndResult(session?.matchEnd ?? null),
+      map: opts.embedMap,
+      startedAtUnixMs,
+    });
+    return { file: await encodeReplayFile(replay), ticks: replay.endTick, seed: data.seed };
+  };
+  const startedAtUnixMs = Date.now();
+  const saveToHistory = (): void => {
+    if (isReplay || isBench || replayAutoSaved) return;
+    replayAutoSaved = true;
+    void recordMatch()
+      .then(({ file, ticks, seed }) => {
+        const nowMs = Date.now();
+        return replayStore.save({
+          id: `local-${nowMs}-${seed}`,
+          name: `${mapId}-${matchMode}-seed-${seed}`,
+          savedAtMs: nowMs,
+          mapId,
+          mode: matchMode,
+          ticks,
+          seed,
+          bytes: file.byteLength,
+          data: file,
+        });
+      })
+      .then(() => refreshRecentReplays())
+      .catch((err: unknown) => console.warn("[replay] match not saved to history:", err));
+  };
+  /** Checks a replay file in place, so that a refusal is shown here, then reloads into playback. */
+  const openReplay = async (file: Uint8Array): Promise<void> => {
+    try {
+      await loadReplayMatch(file);
+      storePendingReplay(file);
+    } catch (err) {
+      showReplayNotice(err instanceof Error ? err.message : String(err));
+      return;
+    }
+    leaveMatch();
+    const nextUrl = new URL(location.href);
+    for (const key of ["replayId", "match", "join", "token", "spectate", "t"]) nextUrl.searchParams.delete(key);
+    nextUrl.searchParams.set("replay", "1");
+    location.href = nextUrl.toString();
+  };
   let multiplayerPanelRef: MultiplayerPanel | null = null;
   const refreshRecentReplays = (): void => {
     void replayStore
@@ -337,7 +403,9 @@ export async function startGame(
   sim.onEvents = (events) => {
     for (const ev of events) {
       if (ev.type === "power") {
-        gameSfx.play("telegraphWarning");
+        const x = (ev.cx + 0.5) * CELL_SIZE;
+        const z = (ev.cy + 0.5) * CELL_SIZE;
+        if (fog.isAlly(ev.player) || fog.seesPoint(x, z)) gameSfx.play("telegraphWarning");
         continue;
       }
       if (ev.type === "disaster") {
@@ -347,36 +415,16 @@ export async function startGame(
       if (ev.type === "matchEnd") {
         const myTeam = sim.matchState?.players.find((p) => p.slot === localPlayer)?.team ?? 0;
         gameSfx.play(ev.winnerTeam === myTeam ? "victory" : "defeat");
-        if (!isReplay && !isBench && !replayAutoSaved) {
-          replayAutoSaved = true;
-          void sim
-            .exportReplay()
-            .then((data) => {
-              const name = `${mapId}-${matchMode}-seed-${data.seed}`;
-              const json = serializeClientReplay(data, name);
-              const nowMs = Date.now();
-              return replayStore.save({
-                id: `local-${nowMs}-${data.seed}`,
-                name,
-                savedAtMs: nowMs,
-                mapId,
-                mode: matchMode,
-                ticks: data.ticks,
-                seed: data.seed,
-                bytes: json.length,
-                json,
-              });
-            })
-            .then(() => refreshRecentReplays())
-            .catch(() => {});
-        }
+        saveToHistory();
         continue;
       }
       if (ev.type !== "terraform") continue;
       const wx = (ev.cx + 0.5) * CELL_SIZE;
       const wz = (ev.cy + 0.5) * CELL_SIZE;
       const wy = groundAt(wx, wz);
-      if (ev.ok || ev.player === localPlayer) juice.onTerraform(wx, wy, wz, ev.radius, ev.delta, ev.ok);
+      // Enemy edits in fog are not announced.
+      if (ev.player === localPlayer || (ev.ok && (fog.isAlly(ev.player) || fog.seesPoint(wx, wz))))
+        juice.onTerraform(wx, wy, wz, ev.radius, ev.delta, ev.ok);
       if (ev.player === localPlayer) {
         sfx.play(sfxKindForEvent(ev.ok, ev.delta));
         if (ev.ok) rts.nudge(ev.delta === 0 ? 0.35 : 0.65, wx, wz);
@@ -422,30 +470,11 @@ export async function startGame(
   // ---------------------------------------------------------------- settings, multiplayer, disaster banner, replay bar & match HUD
   let armedPowerSlot: number | null = null;
   let matchHudRef: MatchHud | null = null;
-  let pendingOnlineLaunch: {
-    matchId: string;
-    relayUrl: string;
-    token: string;
-    mode?: string;
-    mapId?: string;
-  } | null = null;
-  let activeQueueId: string | null = null;
-  let queuePollTimer: ReturnType<typeof setInterval> | null = null;
-  let desyncTick: number | null = null;
-  let desyncHashes: { playerId: number; hash: number }[] = [];
 
-  const stopQueuePolling = () => {
-    if (queuePollTimer !== null) {
-      clearInterval(queuePollTimer);
-      queuePollTimer = null;
-    }
-  };
-
-  const resolveOnlineMap = (mode: "1v1" | "2v2"): string => {
-    if (mode === "2v2" && (mapId === "sunlit-canyon" || mapId === "crystal-marsh")) {
-      return "snow-ridge";
-    }
-    return mapId;
+  /** The API takes shipped maps only; anything else leaves the choice to it. */
+  const resolveOnlineMap = (mode: "1v1" | "2v2"): string | undefined => {
+    if (mode === "2v2" && (mapId === "sunlit-canyon" || mapId === "crystal-marsh")) return "snow-ridge";
+    return SHIPPED_ONLINE_MAPS.has(mapId) ? mapId : undefined;
   };
 
   const navigateToOnlineMatch = (
@@ -454,266 +483,226 @@ export async function startGame(
     token: string,
     overrideMapId?: string,
     overrideMode?: string,
+    descriptor?: MatchDescriptor,
   ) => {
     const nextUrl = new URL(location.href);
+    nextUrl.searchParams.delete("join");
     nextUrl.searchParams.delete("replay");
     nextUrl.searchParams.delete("replayId");
     nextUrl.searchParams.delete("spectate");
     nextUrl.searchParams.delete("t");
     nextUrl.searchParams.set("match", matchId);
     nextUrl.searchParams.set("relay", relayUrl);
-    if (token) nextUrl.searchParams.set("token", token);
-    else nextUrl.searchParams.delete("token");
+    // The ticket goes to sessionStorage, never into the URL. A direct connect keeps a resumable session.
+    const stored = loadActiveMatch();
+    if (token || stored?.matchId !== matchId || stored.relayUrl !== relayUrl) {
+      saveActiveMatch({
+        matchId,
+        relayUrl,
+        token,
+        playerId: -1,
+        simVersion: info.simVersion,
+        contentVersion: info.contentVersion,
+        resumeToken: "",
+        ...(descriptor ? { descriptor } : {}),
+      });
+    }
     nextUrl.searchParams.set("api", opts.apiUrl ?? "http://localhost:8081");
     nextUrl.searchParams.set("map", overrideMapId ?? mapId);
     if (overrideMode) nextUrl.searchParams.set("mode", overrideMode);
     nextUrl.searchParams.set("leader", leaderId);
     nextUrl.searchParams.set("disasters", disastersMode);
+    // Only a development relay reads this: otherwise the descriptor decides.
+    if (descriptor) nextUrl.searchParams.delete("fog");
     location.href = nextUrl.toString();
   };
+
+  const connectWithGrant = (matchId: string, grant: Grant): void => {
+    const { descriptor, relayUrl, ticket } = grant;
+    navigateToOnlineMatch(matchId, relayUrl, ticket, descriptor.map.id, descriptor.mode, descriptor);
+  };
+
+  /** Keep `?join=CODE` in the URL while in a lobby, so that a reload comes back to the same seat. */
+  const setJoinParam = (code: string | null): void => {
+    const url = new URL(location.href);
+    if ((url.searchParams.get("join") ?? null) === code) return;
+    if (code) url.searchParams.set("join", code);
+    else url.searchParams.delete("join");
+    window.history.replaceState(window.history.state, "", url);
+  };
+
+  const closeLobby = (): void => {
+    setJoinParam(null);
+    multiplayerPanel.setLobbyState({ joinCode: null, shareUrl: null, lobby: null });
+  };
+
+  const lobby = new LobbyController({
+    api: apiClient,
+    onLobby: (view) => {
+      const share = new URL(`${location.origin}${location.pathname}`);
+      share.searchParams.set("join", view.joinCode);
+      if (params.has("api")) share.searchParams.set("api", params.get("api") ?? "");
+      setJoinParam(view.joinCode);
+      multiplayerPanel.setLobbyState({ joinCode: view.joinCode, shareUrl: share.toString(), lobby: view, message: "" });
+    },
+    onGrant: (view, grant) => connectWithGrant(view.matchId, grant),
+    onError: (message, closed) => {
+      if (closed) closeLobby();
+      multiplayerPanel.setLobbyState({ message, messageIsError: true });
+    },
+  });
+
+  const joinLobby = (code: string): void => {
+    queue.cancel();
+    multiplayerPanel.setLobbyState({ queuing: false, message: "Joining lobby…", messageIsError: false });
+    void lobby.join(code.toUpperCase(), {
+      leader: multiplayerPanel.selectedLeader,
+      simVersion: info.simVersion,
+      contentVersion: info.contentVersion,
+    });
+  };
+
+  /** Forget the stored match: the player is leaving it on purpose. */
+  const leaveMatch = (): void => {
+    queue.cancel();
+    lobby.leave();
+    relay?.close();
+    clearActiveMatch();
+  };
+
+  const queue = new QueueController({
+    api: apiClient,
+    onStatus: ({ busy }) => {
+      multiplayerPanel.setLobbyState({ queuing: true, queueText: busy ?? "Searching for a match…" });
+    },
+    onMatched: (ticket) => connectWithGrant(ticket.matchId, ticket),
+    onError: (message) => {
+      multiplayerPanel.setLobbyState({ queuing: false, message, messageIsError: true });
+    },
+  });
 
   const disasterBanner = new DisasterBanner();
   const multiplayerPanel = new MultiplayerPanel({
     defaultRelayUrl: "ws://localhost:8080/ws",
     onUiClick: () => gameSfx.play("uiClick"),
+    defaultLeader: leaderId,
+    onPickLeader: (leader) => void lobby.pick({ leader }),
+    onPickSlot: (slot) => void lobby.pick({ slot }),
+    onReady: (ready) => void lobby.ready(ready),
+    onLaunchMatch: () => void lobby.launch(),
+    onLeaveLobby: () => {
+      lobby.leave();
+      closeLobby();
+    },
+    defaultFog: fogRule,
     onCreateMatch: (mode) => {
-      void (async () => {
-        try {
-          await apiClient.ensureGuest();
-          const chosenMap = resolveOnlineMap(mode);
-          const m = await apiClient.createMatch({
-            mapId: chosenMap,
-            mode,
-            maxPlayers: mode === "2v2" ? 4 : 2,
-            simVersion: info.simVersion,
-            contentVersion: info.contentVersion,
-          });
-          pendingOnlineLaunch = {
-            matchId: m.matchId,
-            relayUrl: m.relayUrl,
-            token: m.ticket,
-            mode,
-            mapId: chosenMap,
-          };
-          const shareUrl = m.joinCode ? `${location.origin}${location.pathname}?join=${m.joinCode}` : undefined;
-          multiplayerPanel.setLobbyState({
-            joinCode: m.joinCode ?? null,
-            shareUrl: shareUrl ?? null,
-            canLaunch: true,
-            message: `${mode} lobby created. Share code and launch.`,
-          });
-        } catch (err) {
-          multiplayerPanel.setLobbyState({
-            message: err instanceof Error ? err.message : "Failed to create lobby",
-            messageIsError: true,
-          });
-        }
-      })();
+      queue.cancel();
+      multiplayerPanel.setLobbyState({ queuing: false, message: "Creating lobby…", messageIsError: false });
+      void lobby.create({
+        mapId: resolveOnlineMap(mode),
+        mode,
+        maxPlayers: mode === "2v2" ? 4 : 2,
+        disasters: disastersMode,
+        fog: multiplayerPanel.selectedFog,
+        leader: multiplayerPanel.selectedLeader,
+        simVersion: info.simVersion,
+        contentVersion: info.contentVersion,
+      });
     },
-    onJoinMatch: (code) => {
-      void (async () => {
-        try {
-          await apiClient.ensureGuest();
-          const m = await apiClient.joinMatch(code, {
-            simVersion: info.simVersion,
-            contentVersion: info.contentVersion,
-          });
-          navigateToOnlineMatch(m.matchId, m.relayUrl, m.ticket, m.mapId, m.mode);
-        } catch (err) {
-          multiplayerPanel.setLobbyState({
-            message: err instanceof Error ? err.message : "Failed to join lobby",
-            messageIsError: true,
-          });
-        }
-      })();
-    },
+    onJoinMatch: joinLobby,
     onQuickPlay: (mode) => {
       void (async () => {
         try {
-          stopQueuePolling();
+          queue.cancel();
+          lobby.leave();
+          closeLobby();
           await apiClient.ensureGuest();
-          const chosenMap = resolveOnlineMap(mode);
-          const ticket = await apiClient.enterQueue({
+          multiplayerPanel.setLobbyState({ queuing: true, queueText: `Searching for ${mode} match…` });
+          queue.start({
             mode,
-            mapId: chosenMap,
+            mapId: resolveOnlineMap(mode),
+            leader: multiplayerPanel.selectedLeader,
             simVersion: info.simVersion,
             contentVersion: info.contentVersion,
           });
-          if (ticket.status === "matched" && ticket.matchId && ticket.relayUrl && ticket.ticket) {
-            navigateToOnlineMatch(
-              ticket.matchId,
-              ticket.relayUrl,
-              ticket.ticket,
-              ticket.mapId ?? chosenMap,
-              ticket.mode ?? mode,
-            );
-            return;
-          }
-          if (ticket.queueId) {
-            activeQueueId = ticket.queueId;
-            multiplayerPanel.setLobbyState({ queuing: true, queueText: `Searching for ${mode} match…` });
-            queuePollTimer = setInterval(() => {
-              if (!activeQueueId) return;
-              void apiClient
-                .pollQueue(activeQueueId)
-                .then((res) => {
-                  if (res.status === "matched" && res.matchId && res.relayUrl && res.ticket) {
-                    stopQueuePolling();
-                    activeQueueId = null;
-                    navigateToOnlineMatch(
-                      res.matchId,
-                      res.relayUrl,
-                      res.ticket,
-                      res.mapId ?? chosenMap,
-                      res.mode ?? mode,
-                    );
-                  }
-                })
-                .catch(() => {});
-            }, 1500);
-          }
         } catch (err) {
           multiplayerPanel.setLobbyState({
             queuing: false,
-            message: err instanceof Error ? err.message : "Queue failed",
+            message: apiErrorMessage(err, "queue"),
             messageIsError: true,
           });
         }
       })();
     },
     onCancelQuickPlay: () => {
-      stopQueuePolling();
-      if (activeQueueId) {
-        const qid = activeQueueId;
-        activeQueueId = null;
-        void apiClient.leaveQueue(qid).catch(() => {});
-      }
+      queue.cancel();
       multiplayerPanel.setLobbyState({ queuing: false, message: "Queue cancelled." });
-    },
-    onLaunchMatch: () => {
-      if (pendingOnlineLaunch) {
-        navigateToOnlineMatch(
-          pendingOnlineLaunch.matchId,
-          pendingOnlineLaunch.relayUrl,
-          pendingOnlineLaunch.token,
-          pendingOnlineLaunch.mapId,
-          pendingOnlineLaunch.mode,
-        );
-      }
     },
     onConnectDirect: (relayUrl, matchId) => {
       navigateToOnlineMatch(matchId, relayUrl, "");
     },
     onSpectateMatch: (relayUrl, matchId) => {
-      const nextUrl = new URL(location.href);
-      nextUrl.searchParams.delete("replay");
-      nextUrl.searchParams.delete("replayId");
-      nextUrl.searchParams.delete("token");
-      nextUrl.searchParams.delete("t");
-      nextUrl.searchParams.set("match", matchId);
-      nextUrl.searchParams.set("relay", relayUrl);
-      nextUrl.searchParams.set("spectate", "1");
-      nextUrl.searchParams.set("map", mapId);
-      nextUrl.searchParams.set("api", opts.apiUrl ?? "http://localhost:8081");
-      location.href = nextUrl.toString();
+      void (async () => {
+        leaveMatch();
+        // A match the API formed needs a spectate ticket; a development relay needs none.
+        const grant = await apiClient.spectateMatch(matchId).catch(() => null);
+        const relayTarget = grant?.relayUrl ?? relayUrl;
+        if (grant) {
+          saveActiveMatch({
+            matchId,
+            relayUrl: relayTarget,
+            token: grant.ticket,
+            playerId: -1,
+            simVersion: info.simVersion,
+            contentVersion: info.contentVersion,
+            resumeToken: "",
+          });
+        }
+        const nextUrl = new URL(location.href);
+        nextUrl.searchParams.delete("replay");
+        nextUrl.searchParams.delete("replayId");
+        nextUrl.searchParams.delete("token");
+        nextUrl.searchParams.delete("join");
+        nextUrl.searchParams.delete("t");
+        nextUrl.searchParams.set("match", matchId);
+        nextUrl.searchParams.set("relay", relayTarget);
+        nextUrl.searchParams.set("spectate", "1");
+        nextUrl.searchParams.set("map", grant?.descriptor.map.id ?? mapId);
+        nextUrl.searchParams.set("api", opts.apiUrl ?? "http://localhost:8081");
+        location.href = nextUrl.toString();
+      })();
     },
     onPlayLocalReplay: (id) => {
       void replayStore.get(id).then((rec) => {
         if (!rec) return;
-        try {
-          sessionStorage.setItem(REPLAY_STORAGE_KEY, rec.json);
-        } catch {
-          return;
-        }
-        const nextUrl = new URL(location.href);
-        nextUrl.searchParams.delete("replayId");
-        nextUrl.searchParams.delete("match");
-        nextUrl.searchParams.delete("token");
-        nextUrl.searchParams.delete("spectate");
-        nextUrl.searchParams.delete("t");
-        nextUrl.searchParams.set("replay", "1");
-        location.href = nextUrl.toString();
+        // Records without FLR2 data are old JSON replays; let the loader word the refusal.
+        void openReplay(rec.data ?? new TextEncoder().encode(rec.json ?? "{}"));
       });
     },
     onQuickPing: (kind) => {
       if (!isSpectator) relay?.sendQuickPing(kind, Math.round(rts.targetX), Math.round(rts.targetZ));
     },
     onDownloadDesyncReport: () => {
-      if (desyncTick === null) return;
-      const report = buildDesyncReport({
-        matchId: opts.matchId ?? "unknown",
-        tick: desyncTick,
-        playerId: localPlayer,
-        simVersion: info.simVersion,
-        contentVersion: info.contentVersion,
-        seed: opts.welcome?.seed ?? 0,
-        hashes: desyncHashes,
-      });
-      void apiClient.submitDesync(report).catch(() => {});
-      downloadReplayJson(
-        `faultline-desync-${opts.matchId ?? "match"}-${desyncTick}.json`,
+      // Uploaded automatically by the session; this only saves a local copy.
+      const report = session?.lastReport;
+      if (!report) return;
+      downloadFile(
+        `faultline-desync-${report.matchId}-${report.tick}.json`,
         JSON.stringify(report, null, 2),
+        "application/json",
       );
     },
   });
   multiplayerPanelRef = multiplayerPanel;
   refreshRecentReplays();
-
-  if (relay) {
-    const handleSnapshotRequest = () => {
-      if (isSpectator) return;
-      void sim.captureState().then((s) => relay.sendSnapshot(s.tick, s.hash, s.snapshot));
-    };
-    const handleResume = (snapBytes: Uint8Array, bufferedTurns: TurnPacket[]) => {
-      void sim
-        .restoreState(
-          snapBytes,
-          bufferedTurns.map((t) => ({ tick: t.tick, commands: t.commands })),
-        )
-        .then((r) => {
-          if (!isSpectator) relay.sendCaughtUp(r.tick, r.hash);
-        });
-    };
-    relay.setHandlers({
-      onTurn: (turn) => sim.turn(turn.tick, turn.commands),
-      onInputDelay: (msg) => sim.setInputDelay(msg.ticks),
-      onDesync: (msg) => {
-        desyncTick = msg.tick;
-        desyncHashes = msg.hashes;
-      },
-      onQuickPing: (msg) => {
-        multiplayerPanel.showQuickPingToast({ playerId: msg.playerId, kind: msg.kind, x: msg.x, y: msg.y });
-      },
-      onSnapshotRequest: handleSnapshotRequest,
-      onResume: handleResume,
-    });
-    if (!isSpectator) {
-      sim.onHash = (tick, hash) => relay.sendHash(tick, hash);
-    }
-    sim.onHeartbeat = () => {
-      relay.sendHeartbeat();
-    };
-    const early = opts.earlyRelayEvents;
-    if (early) {
-      if (early.desync) {
-        desyncTick = early.desync.tick;
-        desyncHashes = early.desync.hashes;
-        early.desync = null;
-      }
-      for (const ping of early.quickPings.splice(0)) {
-        multiplayerPanel.showQuickPingToast({ playerId: ping.playerId, kind: ping.kind, x: ping.x, y: ping.y });
-      }
-      if (early.snapshotRequests.length > 0) {
-        early.snapshotRequests.length = 0;
-        handleSnapshotRequest();
-      }
-      if (early.resume) {
-        const res = early.resume;
-        early.resume = null;
-        handleResume(res.snapshotBytes, res.bufferedTurns);
-      }
-    }
+  if (opts.joinCode) {
+    multiplayerPanel.show();
+    joinLobby(opts.joinCode);
   }
+
+  session?.listenQuickPings((msg) => {
+    multiplayerPanel.showQuickPingToast({ playerId: msg.playerId, kind: msg.kind, x: msg.x, y: msg.y });
+  });
 
   const settingsPanel = new SettingsPanel({
     initialSettings: settings,
@@ -755,6 +744,7 @@ export async function startGame(
     isSpectator,
     initialTeamPalette: settings.teamPalette,
     initialDisasters: disastersMode,
+    initialFog: fogRule,
     onSetGameSpeed: !relay && !isReplay && !isSpectator ? (speed) => sim.setSpeed(speed) : undefined,
     onTogglePause: !relay && !isReplay && !isSpectator ? (paused) => sim.setRunning(!paused) : undefined,
     onCommand: (cmd) => {
@@ -799,10 +789,12 @@ export async function startGame(
     },
     getTerraformMode: () => input.terraformMode,
     onNewMatch: (next) => {
+      leaveMatch();
       const nextUrl = new URL(location.href);
       nextUrl.searchParams.delete("replay");
       nextUrl.searchParams.delete("replayId");
       nextUrl.searchParams.delete("match");
+      nextUrl.searchParams.delete("join");
       nextUrl.searchParams.delete("token");
       nextUrl.searchParams.delete("spectate");
       nextUrl.searchParams.delete("t");
@@ -811,6 +803,7 @@ export async function startGame(
       nextUrl.searchParams.set("leader", next.leader);
       nextUrl.searchParams.set("ai", next.ai);
       nextUrl.searchParams.set("disasters", next.disasters);
+      nextUrl.searchParams.set("fog", next.fog ? "1" : "0");
       nextUrl.searchParams.set("seed", String(Math.floor(Math.random() * 1_000_000)));
       location.href = nextUrl.toString();
     },
@@ -824,36 +817,25 @@ export async function startGame(
     },
     onExportReplay: () => {
       gameSfx.play("uiClick");
-      void sim.exportReplay().then((data) => {
-        const json = serializeClientReplay(data, `${mapId}-seed-${data.seed}`);
-        downloadReplayJson(`faultline-${mapId}-${data.seed}.json`, json);
-      });
+      // While watching a replay, "save" hands back the file being watched.
+      const file = opts.replay
+        ? Promise.resolve({ file: opts.replay.file, seed: opts.replay.replay.descriptor.seed })
+        : recordMatch();
+      void file
+        .then(({ file: bytes, seed }) => downloadFile(`faultline-${mapId}-${seed}.flr`, bytes, REPLAY_CONTENT_TYPE))
+        .catch((err: unknown) => showReplayNotice(err instanceof Error ? err.message : String(err)));
     },
     onLoadReplayFile: (file) => {
       gameSfx.play("uiClick");
-      void file.text().then((text) => {
-        try {
-          parseClientReplay(text);
-          sessionStorage.setItem(REPLAY_STORAGE_KEY, text);
-          const nextUrl = new URL(location.href);
-          nextUrl.searchParams.delete("replayId");
-          nextUrl.searchParams.delete("match");
-          nextUrl.searchParams.delete("token");
-          nextUrl.searchParams.delete("spectate");
-          nextUrl.searchParams.delete("t");
-          nextUrl.searchParams.set("replay", "1");
-          location.href = nextUrl.toString();
-        } catch (err) {
-          console.warn("Invalid replay file:", err);
-        }
-      });
+      void file.arrayBuffer().then((bytes) => openReplay(new Uint8Array(bytes)));
     },
   });
   matchHudRef = matchHud;
 
-  const replayBar = opts.replayDoc
+  const replay = opts.replay;
+  const replayBar = replay
     ? new ReplayBar({
-        totalTicks: opts.replayDoc.ticks,
+        totalTicks: replay.replay.endTick,
         onTogglePlay: (playing) => sim.setRunning(playing),
         onSpeedChange: (speed) => sim.setSpeed(speed),
         onSeek: (targetTick) => {
@@ -861,9 +843,8 @@ export async function startGame(
         },
         onShareReplay: async () => {
           try {
-            const json = JSON.stringify(opts.replayDoc, null, 2);
-            const res = await apiClient.uploadReplay(json, "application/json");
-            const shareUrl = `${location.origin}${location.pathname}?replayId=${encodeURIComponent(res.id)}&t=${sim.cur[0] ?? 0}&api=${encodeURIComponent(opts.apiUrl ?? "http://localhost:8081")}`;
+            const id = replay.id ?? (await apiClient.uploadReplay(replay.file, REPLAY_CONTENT_TYPE)).id;
+            const shareUrl = `${location.origin}${location.pathname}?replayId=${encodeURIComponent(id)}&t=${sim.cur[0] ?? 0}&api=${encodeURIComponent(opts.apiUrl ?? "http://localhost:8081")}`;
             try {
               await navigator.clipboard?.writeText(shareUrl);
             } catch {
@@ -889,9 +870,10 @@ export async function startGame(
           onTogglePlay: () => {},
           onSpeedChange: () => {},
           onExit: () => {
-            relay?.close();
+            leaveMatch();
             const nextUrl = new URL(location.href);
             nextUrl.searchParams.delete("match");
+            nextUrl.searchParams.delete("join");
             nextUrl.searchParams.delete("relay");
             nextUrl.searchParams.delete("token");
             nextUrl.searchParams.delete("spectate");
@@ -899,6 +881,11 @@ export async function startGame(
           },
         })
       : null;
+
+  if (replay) {
+    sim.onReplayMismatch = (mismatch) => replayBar?.showError(mismatchMessage(mismatch));
+    if (sim.replayMismatch) sim.onReplayMismatch(sim.replayMismatch);
+  }
 
   // ---------------------------------------------------------------- pointer picking + power cast
   const raycaster = new Raycaster();
@@ -1035,16 +1022,23 @@ export async function startGame(
     const cur = sim.cur;
     if (history.push(cur)) tickClock.onSnapshot(cur[0], sim.curTime);
     const pair = history.sample(tickClock.renderTick(now));
-    interp.update(pair.from, pair.to, pair.alpha);
-    units.update(pair.to, interp, groundAt);
-    healthBars.update(pair.to, interp, groundAt, input.selection, camera.quaternion);
-    combatVfx.update(dt, pair.to, interp, groundAt, sim.matchState, settings.teamPalette);
+    const shown = fog.filter(pair.to, shownBuffer);
+    const shownState = fog.filterMatchState(sim.matchState, shown);
+    if (fog.version !== fogShown) {
+      fogShown = fog.version;
+      terrain.setFog(fog);
+      minimap.setFog(fog);
+    }
+    interp.update(pair.from, shown, pair.alpha);
+    units.update(shown, interp, groundAt);
+    healthBars.update(shown, interp, groundAt, input.selection, camera.quaternion);
+    combatVfx.update(dt, shown, interp, groundAt, shownState, settings.teamPalette);
     terrain.update(now);
 
     // Throttled combat audio cue when any unit is actively firing.
-    const count = pair.to[1] ?? 0;
+    const count = shown[1] ?? 0;
     for (let i = 0; i < count; i++) {
-      const flags = pair.to[SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE + SnapField.Flags] ?? 0;
+      const flags = shown[SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE + SnapField.Flags] ?? 0;
       if (flags & SnapEntityFlag.Engaged) {
         gameSfx.play("shot", now);
         break;
@@ -1052,7 +1046,7 @@ export async function startGame(
     }
 
     if (!isSpectator && hoverCell && input.terraformActive) {
-      previewer.syncSnapshot(cur);
+      previewer.syncSnapshot(fog.filter(cur, previewBuffer));
       const [hx, hy] = hoverCell;
       const preview = previewer.preview(hx, hy, BRUSH_RADIUS, input.terraformDelta, localPlayer, true, playerTeams);
       ghost.show(hx, hy, input.terraformDelta, preview, sim.heights, info.width, info.height, cursorX, cursorY);
@@ -1072,12 +1066,16 @@ export async function startGame(
         inputDelayTicks: sim.inputDelayTicks,
         stalled: relay.checkStall(now),
         aiTakeoverPlayers,
-        desyncTick,
+        desyncTick: session?.desyncTick ?? null,
+        matchEndText: session?.matchEnd ? matchEndMessage(session.matchEnd) : null,
+        rejectText: session?.rejectText,
         spectating: isSpectator,
       });
     }
     replayBar?.update(cur[0] ?? 0);
-    minimap.render(pair.to, sim.matchState, rts.targetX, rts.targetZ, 36, now);
+    // A match the relay ends (abandoned, time limit, ...) has no sim event.
+    if (session?.matchEnd) saveToHistory();
+    minimap.render(shown, shownState, rts.targetX, rts.targetZ, 36, now);
 
     renderer.render(scene, camera);
     const cpuMs = performance.now() - t0;

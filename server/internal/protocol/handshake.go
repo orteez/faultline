@@ -1,5 +1,7 @@
 package protocol
 
+import "encoding/json"
+
 // JSON control messages (WIRE.md section 2). These travel in WebSocket text
 // frames and are not part of the deterministic stream.
 
@@ -13,8 +15,13 @@ type Hello struct {
 	Token           string `json:"token"`
 	ClientBuild     string `json:"clientBuild"`
 	Resume          bool   `json:"resume,omitempty"`
-	PlayerID        uint8  `json:"playerId,omitempty"`
-	Role            string `json:"role,omitempty"`
+	// ResumeToken is required by the relay when Resume is true (ADR-0028).
+	ResumeToken string `json:"resumeToken,omitempty"`
+	PlayerID    uint8  `json:"playerId,omitempty"`
+	Role        string `json:"role,omitempty"`
+	// Descriptor is read only by an unverified development relay (ADR-0026).
+	// Validate it with ParseDescriptor before use.
+	Descriptor json.RawMessage `json:"descriptor,omitempty"`
 }
 
 // Versions extracts the version triple that must agree across a match.
@@ -32,10 +39,11 @@ type Versions struct {
 
 // Welcome is the server -> client success reply.
 type Welcome struct {
-	Type              string `json:"type"` // "welcome"
-	PlayerID          uint8  `json:"playerId"`
-	PlayerCount       int    `json:"playerCount"`
-	Seed              uint32 `json:"seed"`
+	Type       string          `json:"type"` // "welcome"
+	PlayerID   uint8           `json:"playerId"`
+	Descriptor MatchDescriptor `json:"descriptor"`
+	// ResumeToken is 32 lowercase hex chars, or "" when this connection cannot resume.
+	ResumeToken       string `json:"resumeToken"`
 	TickHz            int    `json:"tickHz"`
 	InputDelayTicks   int    `json:"inputDelayTicks"`
 	HashIntervalTicks int    `json:"hashIntervalTicks"`
@@ -61,11 +69,18 @@ const (
 	RejectMatchFull        RejectReason = "match_full"
 	RejectBadToken         RejectReason = "bad_token"
 	RejectMatchNotFound    RejectReason = "match_not_found"
+	RejectSetupMismatch    RejectReason = "setup_mismatch"
+	RejectBadResumeToken   RejectReason = "bad_resume_token"
+	RejectSlotClaimed      RejectReason = "slot_claimed"
+	RejectMatchEnded       RejectReason = "match_ended"
+	RejectServerDraining   RejectReason = "server_draining"
 )
 
 var rejectOrder = [...]RejectReason{
 	RejectProtocolMismatch, RejectSimMismatch, RejectContentMismatch,
 	RejectMatchFull, RejectBadToken, RejectMatchNotFound,
+	RejectSetupMismatch, RejectBadResumeToken, RejectSlotClaimed,
+	RejectMatchEnded, RejectServerDraining,
 }
 
 // CloseCode returns the WebSocket close code (4000 + reason index), or 4999
@@ -164,20 +179,4 @@ type SnapshotUpload struct {
 	Tick       uint32 `json:"tick"`
 	Hash       uint32 `json:"hash"`
 	DataBase64 string `json:"dataBase64"`
-}
-
-// ResumeSnapshot sends the relay's latest verified snapshot to a reconnecting client.
-type ResumeSnapshot struct {
-	Type        string `json:"type"` // "resumeSnapshot"
-	Tick        uint32 `json:"tick"`
-	Hash        uint32 `json:"hash"`
-	DataBase64  string `json:"dataBase64"`
-	CurrentTurn uint32 `json:"currentTurn"`
-}
-
-// CaughtUp notifies the relay that a reconnecting client finished fast-forwarding.
-type CaughtUp struct {
-	Type string `json:"type"` // "caughtUp"
-	Tick uint32 `json:"tick"`
-	Hash uint32 `json:"hash"`
 }

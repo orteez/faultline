@@ -13,8 +13,8 @@ import { basename } from "node:path";
 import type { Command } from "@faultline/protocol";
 import { type DumpDiff, diffDumps, dumpState } from "@faultline/sim/dump";
 import { hex } from "../content/diff.ts";
-import { decodeFlr } from "./flr.ts";
 import { type Checkpoint, parseReplayDoc, type ReplayConfig, type ReplayDoc, ReplayFormatError } from "./format.ts";
+import { isBinaryReplay, parseReplayFile } from "./load.ts";
 import { createSim, runDoc } from "./run.ts";
 
 export interface EngineReplayEntry {
@@ -79,9 +79,7 @@ function isEngineHashArtifact(raw: unknown): raw is EngineHashArtifact {
 function loadInput(path: string): LoadedInput {
   if (!existsSync(path)) throw new ReplayFormatError(`${path}: file not found`);
   const bytes = readFileSync(path);
-  if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
-    return { kind: "replay", path, doc: decodeFlr(bytes, basename(path)) };
-  }
+  if (isBinaryReplay(bytes)) return { kind: "replay", path, doc: parseReplayFile(bytes, basename(path)) };
   let raw: unknown;
   try {
     raw = JSON.parse(bytes.toString("utf8"));
@@ -132,6 +130,7 @@ function findLastTrustedCheckpoint(
   commonTicks: number,
 ): { tick: number; hash: number } | null {
   if (a.seed !== b.seed || !sameConfig(a.config, b.config)) return null;
+  if (JSON.stringify(a.match?.descriptor) !== JSON.stringify(b.match?.descriptor)) return null;
   const bByTick = new Map(b.checkpoints.map((c) => [c.tick, c.hash]));
   const matching: Checkpoint[] = [];
   for (const c of a.checkpoints) {

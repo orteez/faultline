@@ -9,7 +9,8 @@ interface GoldenJson extends ReplayDocInput {
 }
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
-const goldenDir = join(repoRoot, "packages/devkit/golden");
+// The nightly run points this at a corpus of goldens plus long recorded replays (ADR-0020).
+const goldenDir = resolve(repoRoot, process.env.FAULTLINE_CORPUS_DIR || "packages/devkit/golden");
 const outDir = join(repoRoot, "artifacts/replay-hashes");
 
 function loadGoldens(): { file: string; doc: GoldenJson }[] {
@@ -23,6 +24,7 @@ function loadGoldens(): { file: string; doc: GoldenJson }[] {
 }
 
 test("golden replays match inside dedicated Web Worker (ADR-0020)", async ({ page }, testInfo) => {
+  if (process.env.FAULTLINE_CORPUS_DIR) test.setTimeout(20 * 60_000);
   const engine = testInfo.project.name;
   const goldens = loadGoldens();
   expect(goldens.length).toBeGreaterThanOrEqual(5);

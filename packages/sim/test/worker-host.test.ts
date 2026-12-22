@@ -371,7 +371,7 @@ describe("SimHost lockstep mode", () => {
     env.runUntil(1_000);
     expect(sim.tick).toBe(120);
     expect(sim.stateHash()).toBe(direct.stateHash());
-    expect(env.of("hash").map((h) => h.tick)).toEqual([50, 100]);
+    expect(env.of("hash").map((h) => h.tick)).toEqual([0, 50, 100]); // 0 is the setup check (ADR-0026)
   });
 });
 
@@ -614,5 +614,24 @@ describe("SimHost local replay recording & playback (ADR-0014)", () => {
     const [replayedExport] = replayEnv.of("replayData");
     expect(replayedExport.commands).toEqual(exported.commands);
     expect(replayedExport.checkpoints).toEqual(exported.checkpoints);
+  });
+});
+
+describe("SimHost fog messages (ADR-0033)", () => {
+  const fogConfig: SimConfig = { seed: 42, fog: true };
+
+  it("posts the local team's bits when they change, and only then", () => {
+    const { env, sim } = makeHost("local", 3, { config: fogConfig });
+    const [first] = env.of("fog");
+    expect(first?.allies).toBe(0b01);
+    expect(first?.visible).toEqual(sim.vis.visible.slice(0, sim.vis.words));
+    env.runUntil(msAt(200));
+    // Nothing moved, so nothing new to see.
+    expect(env.of("fog")).toHaveLength(1);
+  });
+
+  it("posts nothing with fog off, or to spectators and replays", () => {
+    expect(makeHost().env.of("fog")).toHaveLength(0);
+    expect(makeHost("local", 3, { config: fogConfig, viewAll: true }).env.of("fog")).toHaveLength(0);
   });
 });

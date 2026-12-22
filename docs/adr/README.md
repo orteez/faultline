@@ -26,20 +26,31 @@ are defined in [ADR-0001](0001-record-architecture-decisions.md). New ADRs start
 | [0017](0017-anti-cheat-ranked-integrity.md) | Anti-cheat and ranked integrity | Accepted | 2026-12-16 |
 | [0018](0018-telemetry-privacy-balance.md) | Telemetry, privacy and balance data | Accepted | 2026-12-16 |
 | [0019](0019-headless-arena-simulation.md) | Headless arena simulation for fast gameplay iteration | Accepted | 2026-12-17 |
-| [0020](0020-cross-engine-determinism-verification.md) | Verify determinism across browser engines with Playwright golden-replay runs | Proposed | 2026-12-17 |
-| [0021](0021-desync-divergence-diagnosis.md) | Diagnose desyncs with a replay divergence finder and component-level state diffs | Proposed | 2026-12-17 |
-| [0022](0022-property-based-and-fuzz-testing.md) | Property-based and fuzz testing for decoders of untrusted input | Proposed | 2026-12-17 |
-| [0023](0023-client-and-editor-browser-tests.md) | Browser smoke and visual-regression tests for the client and map editor | Proposed | 2026-12-17 |
-| [0024](0024-render-performance-instrumentation.md) | Render performance instrumentation and a scripted render benchmark | Proposed | 2026-12-17 |
-| [0025](0025-relay-load-and-soak-testing.md) | Relay load and network-soak testing with simulated headless clients | Proposed | 2026-12-17 |
+| [0020](0020-cross-engine-determinism-verification.md) | Verify determinism across browser engines with Playwright golden-replay runs | Accepted | 2026-12-17 |
+| [0021](0021-desync-divergence-diagnosis.md) | Diagnose desyncs with a replay divergence finder and component-level state diffs | Accepted | 2026-12-17 |
+| [0022](0022-property-based-and-fuzz-testing.md) | Property-based and fuzz testing for decoders of untrusted input | Accepted | 2026-12-17 |
+| [0023](0023-client-and-editor-browser-tests.md) | Browser smoke and visual-regression tests for the client and map editor | Accepted | 2026-12-17 |
+| [0024](0024-render-performance-instrumentation.md) | Render performance instrumentation and a scripted render benchmark | Accepted | 2026-12-17 |
+| [0025](0025-relay-load-and-soak-testing.md) | Relay load and network-soak testing with simulated headless clients | Accepted | 2026-12-17 |
+| [0026](0026-authoritative-match-descriptor.md) | One authoritative match descriptor builds every simulation | Accepted | 2026-12-21 |
+| [0027](0027-canonical-replay-container.md) | One canonical, self-describing replay container | Accepted | 2026-12-21 |
+| [0028](0028-match-tickets-and-session-identity.md) | Slot-bound match tickets, resume tokens and service authentication | Accepted | 2026-12-21 |
+| [0029](0029-checkpoints-snapshot-trust-desync-response.md) | Checkpoint semantics, verified snapshots and desync response | Accepted | 2026-12-21 |
+| [0030](0030-relay-match-lifecycle.md) | Relay-owned match lifecycle, results and durable replay delivery | Accepted | 2026-12-21 |
+| [0031](0031-staged-backend-persistence.md) | Staged backend persistence: bounded memory now, Postgres with accounts | Accepted | 2026-12-21 |
+| [0032](0032-ai-execution-tiers.md) | Two AI tiers: in-sim takeover and host-side bots | Accepted | 2026-12-21 |
+| [0033](0033-deterministic-fog-of-war.md) | Deterministic team visibility for fog of war | Accepted | 2026-12-21 |
 
 ## Reading order
 
-- **Sim / gameplay engineers:** 0003 → 0004 → 0005 → 0008 → 0009 → 0012.
+- **Sim / gameplay engineers:** 0003 → 0004 → 0005 → 0008 → 0009 → 0012 → 0032 → 0033.
 - **Client / rendering:** 0006 → 0007 → 0015 → 0016.
-- **Server / online:** 0010 → 0011 → 0014 → 0017 → 0018.
+- **Server / online:** 0010 → 0011 → 0014 → 0017 → 0018, then 0026 → 0028 → 0029 → 0027 → 0030 → 0031.
 - **Testing & tooling:** 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025.
 - **Everyone:** 0001, 0002, 0013.
+
+The [v0.4 architecture review](../design/arch-review-v0.4.md) compares these decisions with the code and explains why
+0026–0033 were written.
 
 ## Status legend
 

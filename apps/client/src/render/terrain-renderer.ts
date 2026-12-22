@@ -47,6 +47,7 @@ import {
   type TerrainView,
 } from "../terrain-mesh.ts";
 import { DirtyChunks } from "./dirty-chunks.ts";
+import { FOG_SHADE, type FogView } from "./fog-view.ts";
 import { FreshDirtField } from "./fresh-dirt.ts";
 
 /** Peak mix toward fresh earth for a just-edited cell. */
@@ -81,6 +82,9 @@ export class TerrainRenderer {
   readonly stats: RemeshStats = { chunks: 0, ms: 0, maxMs: 0, total: 0 };
   private readonly material: MeshToonNodeMaterial;
   private readonly freshTex: DataTexture;
+  /** One brightness byte per cell; all visible unless `setFog` says otherwise. */
+  private readonly fogData: Uint8Array;
+  private readonly fogTex: DataTexture;
   private readonly palette: TerrainPalette;
   private readonly maxChunksPerFrame: number;
   private readonly frameBudgetMs: number;
@@ -109,11 +113,22 @@ export class TerrainRenderer {
     this.freshTex.generateMipmaps = false;
     this.freshTex.needsUpdate = true;
 
+    this.fogData = new Uint8Array(view.width * view.height).fill(FOG_SHADE.visible);
+    this.fogTex = new DataTexture(this.fogData, view.width, view.height, RedFormat, UnsignedByteType);
+    this.fogTex.magFilter = NearestFilter;
+    this.fogTex.minFilter = NearestFilter;
+    this.fogTex.generateMipmaps = false;
+    this.fogTex.needsUpdate = true;
+
     // Sample the cell that owns the fragment: nudge walls (which lie on cell borders) back
     // into the higher cell they belong to.
     const cellPos = positionWorld.xz.sub(normalWorld.xz.mul(0.05));
     const uv = cellPos.div(vec2(view.width * CELL_SIZE, view.height * CELL_SIZE));
-    const freshAmount = texture(this.freshTex, uv).r.mul(FRESH_TINT_STRENGTH);
+    const light = texture(this.fogTex, uv).r;
+    // Fresh dirt shows only in sight: an edit in fog is not announced.
+    const freshAmount = texture(this.freshTex, uv)
+      .r.mul(FRESH_TINT_STRENGTH)
+      .mul(smoothstep(0.9, 1.0, light));
     const dug = this.palette.dugEarth;
     const baseColor = mix(attribute("color", "vec3"), color(dug[0], dug[1], dug[2]), freshAmount);
 
@@ -144,9 +159,17 @@ export class TerrainRenderer {
 
     const shadedBase = baseColor.mul(strataFactor).mul(cliffTint).mul(topWarmBoost);
     this.material = new MeshToonNodeMaterial();
-    this.material.colorNode = mix(shadedBase, topRimColor, topMask.mul(0.045).mul(float(1.0).sub(freshAmount)));
+    this.material.colorNode = mix(shadedBase, topRimColor, topMask.mul(0.045).mul(float(1.0).sub(freshAmount))).mul(
+      light,
+    );
 
     for (let ch = 0; ch < opts.chunksX * opts.chunksY; ch++) this.buildChunk(ch);
+  }
+
+  /** Dims what the local team cannot see. The mesh still shows the true terrain (ADR-0033 §7). */
+  setFog(fog: FogView): void {
+    fog.shade(this.fogData);
+    this.fogTex.needsUpdate = true;
   }
 
   /** Worker reported touched chunks (heights/terrain arrays already updated in place). */
@@ -205,5 +228,6 @@ export class TerrainRenderer {
     }
     this.material.dispose();
     this.freshTex.dispose();
+    this.fogTex.dispose();
   }
 }

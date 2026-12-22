@@ -59,7 +59,7 @@ func TestBodyRoundTrip(t *testing.T) {
 func TestBodyValidation(t *testing.T) {
 	bad := []Body{
 		Move{Units: nil},
-		Move{Flags: 2, Units: []uint16{1}},
+		Move{Flags: 4, Units: []uint16{1}},
 		Attack{Units: make([]uint16, 256)},
 		CastPower{Slot: 4},
 		Stop{},
@@ -95,7 +95,7 @@ func TestCheckVersions(t *testing.T) {
 			t.Errorf("case %d: got %q want %q", i, got, c.want)
 		}
 	}
-	if CloseCode(RejectProtocolMismatch) != 4000 || CloseCode(RejectMatchNotFound) != 4005 || CloseCode("x") != 4999 {
+	if CloseCode(RejectProtocolMismatch) != 4000 || CloseCode(RejectMatchNotFound) != 4005 || CloseCode(RejectSetupMismatch) != 4006 || CloseCode(RejectServerDraining) != 4010 || CloseCode("x") != 4999 {
 		t.Error("close codes")
 	}
 }
@@ -154,7 +154,7 @@ func FuzzDecodeBody(f *testing.F) {
 
 func FuzzHandshake(f *testing.F) {
 	f.Add([]byte(`{"type":"hello","protocolVersion":1,"simVersion":1,"contentVersion":123,"matchId":"m1","token":"","clientBuild":"dev"}`))
-	f.Add([]byte(`{"type":"welcome","playerId":0,"playerCount":2,"seed":42,"tickHz":20,"inputDelayTicks":3,"hashIntervalTicks":50,"startTick":1}`))
+	f.Add([]byte(`{"type":"welcome","playerId":0,"descriptor":{},"resumeToken":"","tickHz":20,"inputDelayTicks":3,"hashIntervalTicks":50,"startTick":1}`))
 	f.Add([]byte(`{"type":"reject","reason":"protocol_mismatch"}`))
 	f.Add([]byte(`{}`))
 	f.Add([]byte(`null`))
@@ -173,7 +173,7 @@ func FuzzHandshake(f *testing.F) {
 		var r Reject
 		if json.Unmarshal(data, &r) == nil {
 			code := CloseCode(r.Reason)
-			if (code < 4000 || code > 4005) && code != 4999 {
+			if (code < 4000 || code > 4010) && code != 4999 {
 				t.Fatalf("unexpected CloseCode %d for reason %q", code, r.Reason)
 			}
 		}

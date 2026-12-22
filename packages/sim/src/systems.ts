@@ -277,6 +277,36 @@ export function economySystem(sim: Sim): void {
 
 // ------------------------------------------------------------------ combat
 
+/** Records where unit `id` last saw its target `t`. */
+function rememberTarget(sim: Sim, id: number, t: number): void {
+  const e = sim.world.entities;
+  e.seenX[id] = e.posX[t] >> CELL_POS_SHIFT;
+  e.seenY[id] = e.posY[t] >> CELL_POS_SHIFT;
+}
+
+/**
+ * Fog (ADR-0033): drops a target the team can no longer see. A unit walks to the cell it last
+ * saw the target in and goes idle there. Returns true when the target was dropped.
+ */
+function loseHiddenTarget(sim: Sim, id: number, t: number, isUnit: boolean): boolean {
+  const e = sim.world.entities;
+  if (sim.canSeeEntity(e.team[id], t)) {
+    if (isUnit) rememberTarget(sim, id, t);
+    return false;
+  }
+  e.target[id] = NO_ENTITY;
+  e.engaged[id] = 0;
+  if (isUnit) {
+    e.targetX[id] = e.seenX[id] * 2 * 65536 + 65536;
+    e.targetY[id] = e.seenY[id] * 2 * 65536 + 65536;
+    e.moving[id] = 1;
+    e.stuck[id] = 0;
+    // An explicit Attack becomes a plain Move; AttackMove and Idle already settle to Idle on arrival.
+    if (e.order[id] === Order.Attack) e.order[id] = Order.Move;
+  }
+  return true;
+}
+
 function acquire(sim: Sim, id: number, radius: number, mask: number): number {
   const e = sim.world.entities;
   const g = sim.grid;
@@ -290,6 +320,7 @@ function acquire(sim: Sim, id: number, radius: number, mask: number): number {
   const bx1 = Math.min(g.bx - 1, (x + radius) >> GRID_SHIFT);
   const by1 = Math.min(g.by - 1, (y + radius) >> GRID_SHIFT);
   const r2 = radius * radius;
+  const fog = sim.vis.enabled;
   let best = NO_ENTITY;
   let bestScore = Number.POSITIVE_INFINITY;
   for (let by = by0; by <= by1; by++) {
@@ -298,6 +329,7 @@ function acquire(sim: Sim, id: number, radius: number, mask: number): number {
       if ((g.teams[b] & enemyBits) === 0) continue;
       for (let j = g.head[b]; j >= 0; j = g.next[j]) {
         if (e.team[j] === myTeam || !e.alive[j]) continue;
+        if (fog && !sim.vis.has(myTeam, cellOf(sim, j))) continue;
         let penalty = 0;
         if (e.isUnit(j)) {
           const air = (c.uFlags[e.def[j]] & UnitFlag.Flying) !== 0;
@@ -386,13 +418,17 @@ export function combatSystem(sim: Sim): void {
         e.moving[id] = 0;
       }
     }
+    if (t !== NO_ENTITY && sim.vis.enabled && loseHiddenTarget(sim, id, t, isUnit)) continue;
     const order = e.order[id];
     if (t === NO_ENTITY ? ((tick + id) & 3) === 0 : order !== Order.Attack && ((tick + id) & 15) === 0) {
       const found = acquire(sim, id, sight, mask);
       if (found !== NO_ENTITY || order !== Order.Attack) {
         t = found;
         e.target[id] = t;
-        if (t !== NO_ENTITY) e.targetGen[id] = e.gen[t];
+        if (t !== NO_ENTITY) {
+          e.targetGen[id] = e.gen[t];
+          if (isUnit && sim.vis.enabled) rememberTarget(sim, id, t);
+        }
       }
     }
     if (t === NO_ENTITY) {
@@ -1091,12 +1127,20 @@ function executeEffect(sim: Sim, i: number): void {
     }
     case "status": {
       if (disaster && !global && cells.length === 0) return;
+      const fog = sim.vis.enabled;
+      if (ef.status === "reveal") {
+        if (fog) revealCells(sim, p, shapeCells(w, ef.shape, cx, cy, cx2, cy2), sim.tick + ef.ticks);
+        return;
+      }
+      // Blind only matters to vision; structures see too, so it reaches them as well.
+      const blind = fog && ef.status === "blind";
       if (!global) stampCells(sim, cells);
-      const slot = statusSlotOf(ef.status);
+      const slot = blind ? StatusSlot.Blind : statusSlotOf(ef.status);
       const hw = e.highWater;
       const until = sim.tick + ef.ticks;
       for (let id = 0; id < hw; id++) {
-        if (!e.alive[id] || !e.isUnit(id) || !inShape(sim, id, global) || !affected(sim, id, p, ef.affects)) continue;
+        if (!e.alive[id] || (!e.isUnit(id) && !blind)) continue;
+        if (!inShape(sim, id, global) || !affected(sim, id, p, ef.affects)) continue;
         if (ef.condition === "highGround" && w.heights[cellOf(sim, id)] < c.tuning.highGroundLevel) continue;
         if (ef.condition === "inForest" && w.terrain[cellOf(sim, id)] !== TerrainType.Forest) continue;
         if (ef.status === "aircraftSlow" && (c.uFlags[e.def[id]] & UnitFlag.Flying) === 0) continue;
@@ -1104,7 +1148,7 @@ function executeEffect(sim: Sim, i: number): void {
           knockback(sim, id, cx, cy, ef.magnitude);
           continue;
         }
-        if (slot < 0) continue; // reveal / blind: no fog layer yet
+        if (slot < 0) continue; // blind with fog off
         const s = id * STATUS_SLOTS + slot;
         if (e.statusUntil[s] < until) e.statusUntil[s] = until;
         e.statusMag[s] = ef.magnitude;
@@ -1152,6 +1196,12 @@ function executeEffect(sim: Sim, i: number): void {
       return;
     }
   }
+}
+
+/** A reveal shows cells to the caster's team (to every team when cast by nobody). */
+function revealCells(sim: Sim, p: number, cells: readonly number[], until: number): void {
+  if (p < sim.config.players) sim.vis.addReveal(sim.players.team[p], cells, until);
+  else for (let t = 0; t < sim.vis.teams; t++) sim.vis.addReveal(t, cells, until);
 }
 
 function statusSlotOf(s: string): number {

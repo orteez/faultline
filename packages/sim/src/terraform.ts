@@ -24,7 +24,9 @@ export type TerraformReason =
   | "allied_anchor_zone"
   | "no_change"
   | "insufficient_supply"
-  | "walls_in_hub";
+  | "walls_in_hub"
+  /** Unitless edit on cells the player's team cannot see (ADR-0033). */
+  | "not_visible";
 
 export interface TerraformResult {
   ok: boolean;

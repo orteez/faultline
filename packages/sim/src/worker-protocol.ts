@@ -128,7 +128,10 @@ export interface ReplayDataPayload {
     startingSupply: number;
     chargeTerraform: boolean;
     disasters?: "off" | "light" | "chaos";
+    fog?: boolean;
   };
+  /** False when a snapshot restore skipped turns, so `commands` cannot reproduce the match from tick 0. */
+  historyComplete: boolean;
   commands: RecordedTurn[];
   checkpoints: RecordedCheckpoint[];
 }
@@ -167,10 +170,19 @@ export type ToWorker =
       aiPlayers?: AiPlayerSpec[];
       /** Optional benchmark scene setup applied strictly in the worker host (no SIM_VERSION bump). */
       benchScene?: "units300";
+      /** Spectators and replay viewers see everything: no `fog` messages. */
+      viewAll?: boolean;
       /** Optional biome metadata echoed back for client theming. */
       biome?: string;
       /** Optional authoritative turns for local replay playback (disables AI and local command submit). */
       replayTurns?: RecordedTurn[];
+      /**
+       * Replay playback (ADR-0027 §4): the recorded state hash at each listed tick. The host checks every one as it
+       * reaches it, also while seeking, and stops with `replayMismatch` at the first that differs.
+       */
+      replayCheckpoints?: RecordedCheckpoint[];
+      /** Replay playback stops after this many ticks. */
+      replayEndTick?: number;
     }
   /**
    * Local player input. Local mode: submitted to the loopback relay for
@@ -194,8 +206,23 @@ export type ToWorker =
   | { type: "setSpeed"; multiplier: number }
   /** Serialize the live simulation into a full `FLS1` binary snapshot (ADR-0014 §2). */
   | { type: "captureState" }
-  /** Restore a full `FLS1` snapshot and synchronously fast-forward through any missed turns. */
-  | { type: "restoreState"; snapshot: ArrayBuffer; fastForwardTurns?: RecordedTurn[] }
+  /**
+   * Restore a full `FLS1` snapshot and synchronously fast-forward through any missed turns.
+   * `snapshot: null` rebuilds tick 0 from the init config. With `expected`, a snapshot whose tick or state hash
+   * differs is refused (`restoreRejected`) and the running sim is kept (ADR-0029). With `catchUpTick`, the worker
+   * posts `caughtUp` once the sim has reached that tick.
+   */
+  | {
+      type: "restoreState";
+      snapshot: ArrayBuffer | null;
+      fastForwardTurns?: RecordedTurn[];
+      expected?: { tick: number; hash: number };
+      catchUpTick?: number;
+    }
+  /** Capture a snapshot after exactly `tick` ticks (now, or when the sim gets there). Answered by `checkpointSnapshot`. */
+  | { type: "captureCheckpoint"; tick: number }
+  /** Collect the diagnostics for a desync reported at checkpoint `tick` (ADR-0021). Answered by `desyncDump`. */
+  | { type: "desyncDump"; tick: number }
   /** Seek an active local replay to `targetTick` via indexed `FLS1` snapshots (ADR-0014 §4). */
   | { type: "seekReplay"; targetTick: number };
 
@@ -206,6 +233,17 @@ export interface TerrainPayload {
   heights: Uint8Array<ArrayBuffer>;
   terrain: Uint8Array<ArrayBuffer>;
   flags: Uint8Array<ArrayBuffer>;
+}
+
+/**
+ * The local team's fog of war (ADR-0033), posted when it changes and only in fog matches. One bit per cell,
+ * row-major, LSB first.
+ */
+export interface FogPayload {
+  /** Bit per player slot on the local team. */
+  allies: number;
+  visible: Uint32Array<ArrayBuffer>;
+  explored: Uint32Array<ArrayBuffer>;
 }
 
 export type FromWorker =
@@ -234,6 +272,7 @@ export type FromWorker =
   | ({ type: "terrain"; tick: number } & TerrainPayload)
   | { type: "events"; tick: number; events: SimEvent[] }
   | { type: "hash"; tick: number; hash: number }
+  | ({ type: "fog"; tick: number } & FogPayload)
   | ({ type: "matchState" } & MatchStatePayload)
   /**
    * Liveness from the worker clock (not throttled like main-thread timers). Emitted every
@@ -245,8 +284,30 @@ export type FromWorker =
   | { type: "rejected"; reason: string; commands: number }
   /** Exported replay payload emitted in response to `exportReplay`. */
   | ({ type: "replayData" } & ReplayDataPayload)
+  /** Replay playback left the recorded timeline and has stopped for good. */
+  | { type: "replayMismatch"; tick: number; expected: number; actual: number }
   /** Full `FLS1` state snapshot emitted automatically every 600 ticks or on `captureState`. */
   | { type: "stateSnapshot"; tick: number; hash: number; snapshot: ArrayBuffer; automatic: boolean }
   /** Emitted after `restoreState` completes deserialization and fast-forward. */
   | { type: "restored"; tick: number; hash: number; fastForwardTicks: number }
+  /** A `restoreState` snapshot did not decode or did not match `expected`. */
+  | { type: "restoreRejected"; tick: number; hash: number }
+  /** The sim reached `catchUpTick`; `tick`/`hash` are the newest checkpoint at or before it. */
+  | { type: "caughtUp"; tick: number; hash: number }
+  | { type: "checkpointSnapshot"; tick: number; hash: number; snapshot: ArrayBuffer }
+  | {
+      type: "desyncDump";
+      desyncTick: number;
+      /** Current tick and state hash. */
+      tick: number;
+      hash: number;
+      /** FNV-1a of every section of the state dump, by section name. */
+      sectionHashes: Record<string, number>;
+      /** `FLS1` of the current state. */
+      state: ArrayBuffer;
+      /** Newest automatic snapshot before the desync tick. */
+      lastSnapshot: ArrayBuffer | null;
+    }
+  /** Posted once, when the outcome is first reached by stepping. `hash` is the state hash after `tick` ticks. */
+  | { type: "matchResult"; tick: number; winnerTeam: number; reason: MatchEndReason; hash: number }
   | { type: "error"; message: string };

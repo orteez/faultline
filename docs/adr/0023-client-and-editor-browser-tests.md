@@ -1,6 +1,6 @@
 # ADR-0023: Browser smoke and visual-regression tests for the client and map editor
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-17
 - **Deciders:** WS-OPS, WS-REN, WS-UX
 - **Related:** [ADR-0006](0006-sim-worker-and-render-bridge.md), [ADR-0007](0007-rendering-threejs-webgpu.md),

@@ -20,8 +20,12 @@ export interface StoredReplayMeta {
 }
 
 export interface StoredReplayRecord extends StoredReplayMeta {
-  json: string;
+  /** The gzipped FLR2 file. Absent on JSON replays saved by older versions, which cannot be played. */
+  data?: Uint8Array;
+  json?: string;
 }
+
+export const UNSUPPORTED_REPLAY_LABEL = "[Unsupported old format]";
 
 export interface ReplayStoreOptions {
   maxEntries?: number;
@@ -44,8 +48,15 @@ function toMeta(record: StoredReplayRecord): StoredReplayMeta {
 function cloneRecord(record: StoredReplayRecord): StoredReplayRecord {
   return {
     ...toMeta(record),
-    json: record.json,
+    ...(record.data ? { data: record.data.slice() } : {}),
+    ...(record.json !== undefined ? { json: record.json } : {}),
   };
+}
+
+/** `list()` entry: old records stay visible, labelled. */
+function toListing(record: StoredReplayRecord): StoredReplayMeta {
+  const meta = toMeta(record);
+  return record.data ? meta : { ...meta, name: `${UNSUPPORTED_REPLAY_LABEL} ${meta.name}` };
 }
 
 function sortNewestFirst(items: readonly StoredReplayMeta[]): StoredReplayMeta[] {
@@ -173,16 +184,16 @@ export class ReplayStore {
   async list(): Promise<StoredReplayMeta[]> {
     const db = await this.openDb();
     if (!db) {
-      return sortNewestFirst(Array.from(this.memory.values(), toMeta));
+      return sortNewestFirst(Array.from(this.memory.values(), toListing));
     }
     try {
       const tx = db.transaction(REPLAY_STORE_NAME, "readonly");
       const store = tx.objectStore(REPLAY_STORE_NAME);
       const all = (await waitForRequest(store.getAll())) as StoredReplayRecord[];
-      return sortNewestFirst(all.map(toMeta));
+      return sortNewestFirst(all.map(toListing));
     } catch {
       this.switchToMemory();
-      return sortNewestFirst(Array.from(this.memory.values(), toMeta));
+      return sortNewestFirst(Array.from(this.memory.values(), toListing));
     }
   }
 

@@ -1,0 +1,79 @@
+{
+  "protocolVersion": 3,
+  "valid": [
+    {
+      "name": "resume_state_empty",
+      "json": "{\"type\":\"resumeState\",\"tick\":0,\"hash\":0,\"data\":null,\"currentTurn\":7}"
+    },
+    {
+      "name": "resume_state",
+      "json": "{\"type\":\"resumeState\",\"tick\":1200,\"hash\":3735928559,\"data\":\"RkxTMQAB\",\"currentTurn\":1300}"
+    },
+    {
+      "name": "snapshot_rejected",
+      "json": "{\"type\":\"snapshotRejected\",\"tick\":1200,\"hash\":1}"
+    },
+    {
+      "name": "caught_up",
+      "json": "{\"type\":\"caughtUp\",\"tick\":1300,\"hash\":4294967295}"
+    },
+    {
+      "name": "match_result_draw",
+      "json": "{\"type\":\"matchResult\",\"tick\":72000,\"winnerTeam\":-1,\"reason\":\"timeout\",\"hash\":5}"
+    },
+    {
+      "name": "match_end",
+      "json": "{\"type\":\"matchEnd\",\"reason\":\"desync\",\"winnerTeam\":-1,\"tick\":50}"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "not_object",
+      "json": "[]"
+    },
+    {
+      "name": "unknown_type",
+      "json": "{\"type\":\"nope\"}"
+    },
+    {
+      "name": "missing_data",
+      "json": "{\"type\":\"resumeState\",\"tick\":0,\"hash\":0,\"currentTurn\":0}"
+    },
+    {
+      "name": "null_data_with_tick",
+      "json": "{\"type\":\"resumeState\",\"tick\":50,\"hash\":0,\"data\":null,\"currentTurn\":60}"
+    },
+    {
+      "name": "data_not_base64",
+      "json": "{\"type\":\"resumeState\",\"tick\":50,\"hash\":1,\"data\":\"a b=\",\"currentTurn\":60}"
+    },
+    {
+      "name": "data_empty",
+      "json": "{\"type\":\"resumeState\",\"tick\":50,\"hash\":1,\"data\":\"\",\"currentTurn\":60}"
+    },
+    {
+      "name": "negative_tick",
+      "json": "{\"type\":\"caughtUp\",\"tick\":-1,\"hash\":0}"
+    },
+    {
+      "name": "hash_too_big",
+      "json": "{\"type\":\"snapshotRejected\",\"tick\":1,\"hash\":4294967296}"
+    },
+    {
+      "name": "bad_team",
+      "json": "{\"type\":\"matchResult\",\"tick\":1,\"winnerTeam\":8,\"reason\":\"control\",\"hash\":1}"
+    },
+    {
+      "name": "bad_result_reason",
+      "json": "{\"type\":\"matchResult\",\"tick\":1,\"winnerTeam\":0,\"reason\":\"desync\",\"hash\":1}"
+    },
+    {
+      "name": "bad_end_reason",
+      "json": "{\"type\":\"matchEnd\",\"reason\":\"timeout\",\"winnerTeam\":0,\"tick\":1}"
+    },
+    {
+      "name": "key_case",
+      "json": "{\"type\":\"caughtUp\",\"Tick\":1,\"hash\":0}"
+    }
+  ]
+}

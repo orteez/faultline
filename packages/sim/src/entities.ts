@@ -43,6 +43,8 @@ export const StatusSlot = {
   RangeBuff: 5,
   Heal: 6,
   VehicleBlock: 7,
+  /** Sight reduction in percent (ADR-0033). Only written when fog is on. */
+  Blind: 8,
 } as const;
 
 export const RECYCLE_DELAY = 64;
@@ -101,6 +103,9 @@ export class EntityStore {
   readonly jobDelta: Int8Array;
   readonly jobRadius: Uint8Array;
   readonly jobProgress: Int32Array;
+  /** Cell where a unit's current target was last visible to its team (fog only). */
+  readonly seenX: Int16Array;
+  readonly seenY: Int16Array;
   /** Combat veterancy XP and rank (0..3, Kade passive). */
   readonly xp: Uint16Array;
   readonly vetRank: Uint8Array;
@@ -159,6 +164,8 @@ export class EntityStore {
     this.jobDelta = new Int8Array(capacity);
     this.jobRadius = new Uint8Array(capacity);
     this.jobProgress = new Int32Array(capacity);
+    this.seenX = new Int16Array(capacity);
+    this.seenY = new Int16Array(capacity);
     this.xp = new Uint16Array(capacity);
     this.vetRank = new Uint8Array(capacity);
     this.burrowed = new Uint8Array(capacity);
@@ -214,6 +221,8 @@ export class EntityStore {
     this.jobDelta[id] = 0;
     this.jobRadius[id] = 0;
     this.jobProgress[id] = 0;
+    this.seenX[id] = 0;
+    this.seenY[id] = 0;
     this.xp[id] = 0;
     this.vetRank[id] = 0;
     this.burrowed[id] = 0;
@@ -317,6 +326,8 @@ export class EntityStore {
       this.burrowed,
       this.linkEntity,
       this.ageTicks,
+      this.seenX,
+      this.seenY,
     ].map((a) => a.subarray(0, n));
     cols.push(this.prodQueue.subarray(0, n * PROD_QUEUE_MAX));
     cols.push(this.statusUntil.subarray(0, n * STATUS_SLOTS));

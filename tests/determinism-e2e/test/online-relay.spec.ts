@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import {
@@ -6,10 +6,12 @@ import {
   CommandKind,
   decodeMessage,
   encodeMessage,
+  type HelloMessage,
+  type MatchDescriptor,
   MsgType,
   NO_UNIT,
   PlayerControlMode,
-  PROTOCOL_VERSION,
+  parseHandshake,
   SYSTEM_PLAYER,
 } from "@faultline/protocol";
 import { expect, test } from "@playwright/test";
@@ -24,6 +26,7 @@ interface ClientHook {
     matchState: { players: { slot: number; aiControlled: boolean }[] } | null;
     send: (commands: Command[]) => void;
   };
+  matchHud: { opts: { localPlayer: number } };
 }
 
 interface WsClient {
@@ -100,8 +103,9 @@ interface TestRelayHandle {
 }
 
 /**
- * Pure-Node RFC 6455 lockstep test relay (zero Go dependency).
- * Supports 2 player slots, turn history replay for spectators, and deterministic PlayerControl injection.
+ * Pure-Node RFC 6455 lockstep test relay (zero Go dependency), behaving like an unverified v3 development relay: it
+ * takes the first joiner's descriptor, starts the clock once both tick-0 hashes agree, answers a resume or spectate
+ * with `resumeState` (no snapshot), returns an AI-held slot on a matching `caughtUp`, and injects a PlayerControl.
  */
 async function startTestRelay(): Promise<TestRelayHandle> {
   const clients = new Set<WsClient>();
@@ -109,6 +113,10 @@ async function startTestRelay(): Promise<TestRelayHandle> {
   const spectators = new Set<WsClient>();
   const pending = new Map<number, Command[]>();
   const emittedTurns: Uint8Array[] = [];
+  let descriptor: MatchDescriptor | null = null;
+  const resumeTokens: string[] = [];
+  /** Hashes by tick then slot. */
+  const hashes = new Map<number, Map<number, number>>();
   let started = false;
   let nextTurn = 0;
   let tickTimer: ReturnType<typeof setInterval> | null = null;
@@ -125,6 +133,69 @@ async function startTestRelay(): Promise<TestRelayHandle> {
     for (const c of clients) {
       if (c.role !== null) c.sendBinary(bytes);
     }
+  };
+
+  const welcome = (client: WsClient) => {
+    client.sendText(
+      JSON.stringify({
+        type: "welcome",
+        playerId: client.playerId,
+        descriptor,
+        resumeToken: client.role === "player" ? (resumeTokens[client.playerId ?? 0] ?? "") : "",
+        tickHz: 20,
+        inputDelayTicks: 3,
+        hashIntervalTicks: 50,
+        startTick: 0,
+      }),
+    );
+  };
+
+  const resumeFromStart = (client: WsClient) => {
+    client.sendText(JSON.stringify({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: nextTurn }));
+    for (const turn of emittedTurns) client.sendBinary(turn);
+  };
+
+  const newResumeToken = (slot: number) => {
+    resumeTokens[slot] = randomBytes(16).toString("hex");
+  };
+
+  const handleHello = (client: WsClient, hello: HelloMessage) => {
+    if (hello.role === "spectator") {
+      client.role = "spectator";
+      client.playerId = SPECTATOR_PLAYER_ID;
+      spectators.add(client);
+      welcome(client);
+      resumeFromStart(client);
+      return;
+    }
+    client.role = "player";
+    if (hello.resume) {
+      const slot = resumeTokens.indexOf(hello.resumeToken ?? "");
+      if (slot < 0) {
+        client.sendText(JSON.stringify({ type: "reject", reason: "bad_resume_token" }));
+        return;
+      }
+      client.playerId = slot;
+      newResumeToken(slot);
+      welcome(client);
+      resumeFromStart(client);
+      return;
+    }
+    descriptor ??= hello.descriptor ?? null;
+    client.playerId = nextPlayerId++;
+    players.push(client);
+    newResumeToken(client.playerId);
+    welcome(client);
+  };
+
+  const handleCaughtUp = (slot: number, tick: number, hash: number) => {
+    if (![...(hashes.get(tick)?.values() ?? [])].includes(hash)) return;
+    scheduleCommand(nextTurn, {
+      kind: CommandKind.PlayerControl,
+      player: SYSTEM_PLAYER,
+      slot,
+      mode: PlayerControlMode.Human,
+    });
   };
 
   const startPump = () => {
@@ -203,56 +274,11 @@ async function startTestRelay(): Promise<TestRelayHandle> {
           return;
         }
         if (opcode === 0x1) {
-          let parsed: { type?: string; role?: string; matchId?: string };
-          try {
-            parsed = JSON.parse(payload.toString("utf8")) as { type?: string; role?: string; matchId?: string };
-          } catch {
-            return;
-          }
-          if (parsed.type !== "hello") return;
-          const isSpectator = parsed.role === "spectator";
-          if (isSpectator) {
-            client.role = "spectator";
-            client.playerId = SPECTATOR_PLAYER_ID;
-            spectators.add(client);
-            client.sendText(
-              JSON.stringify({
-                type: "welcome",
-                protocolVersion: PROTOCOL_VERSION,
-                playerId: SPECTATOR_PLAYER_ID,
-                matchId: parsed.matchId ?? "e2e-online",
-                seed: 202604,
-                tickHz: 20,
-                inputDelayTicks: 3,
-                playerCount: 2,
-                serverTimeMs: Date.now(),
-              }),
-            );
-            client.sendText(JSON.stringify({ type: "start", startTick: 0, players: [0, 1] }));
-            for (const turn of emittedTurns) {
-              client.sendBinary(turn);
-            }
-          } else {
-            const playerId = nextPlayerId++;
-            client.role = "player";
-            client.playerId = playerId;
-            players.push(client);
-            client.sendText(
-              JSON.stringify({
-                type: "welcome",
-                protocolVersion: PROTOCOL_VERSION,
-                playerId,
-                matchId: parsed.matchId ?? "e2e-online",
-                seed: 202604,
-                tickHz: 20,
-                inputDelayTicks: 3,
-                playerCount: 2,
-                serverTimeMs: Date.now(),
-              }),
-            );
-            if (players.length === 2) {
-              startPump();
-            }
+          const text = payload.toString("utf8");
+          const parsed = JSON.parse(text) as { type?: string; tick?: number; hash?: number };
+          if (parsed.type === "hello") handleHello(client, parseHandshake(text) as HelloMessage);
+          else if (parsed.type === "caughtUp" && client.playerId !== null) {
+            handleCaughtUp(client.playerId, parsed.tick ?? -1, parsed.hash ?? -1);
           }
           return;
         }
@@ -260,6 +286,11 @@ async function startTestRelay(): Promise<TestRelayHandle> {
           const msg = decodeMessage(new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength));
           if (msg.type === MsgType.Ping) {
             client.sendBinary(encodeMessage({ type: MsgType.Pong, nonce: msg.nonce }));
+          } else if (msg.type === MsgType.Hash && client.role === "player" && client.playerId !== null) {
+            const at = hashes.get(msg.tick) ?? new Map<number, number>();
+            hashes.set(msg.tick, at.set(client.playerId, msg.hash));
+            const zero = hashes.get(0);
+            if (zero?.size === 2 && zero.get(0) === zero.get(1)) startPump();
           } else if (msg.type === MsgType.Submit && client.role === "player" && client.playerId !== null) {
             for (const cmd of msg.commands) {
               scheduleCommand(msg.targetTick, { ...cmd, player: client.playerId });
@@ -379,6 +410,31 @@ test("online lockstep relay keeps 2 clients and a late-joining spectator bit-ide
     expect(resA.hash50).toBe(resB.hash50);
     expect(resA.aiControlled).toBe(true);
     expect(resB.aiControlled).toBe(true);
+
+    // F5 on the page holding slot 1 (join order decides which): resume, catch up and take the slot back from the AI.
+    const slotOfB = await pageB.evaluate(
+      () => (window as unknown as { __faultline: ClientHook }).__faultline.matchHud.opts.localPlayer,
+    );
+    const [reloaded, stayed] = slotOfB === 1 ? [pageB, pageA] : [pageA, pageB];
+    await reloaded.reload();
+    await reloaded.waitForFunction(
+      () => {
+        const fl = (window as unknown as { __faultline?: ClientHook }).__faultline;
+        const p1 = fl?.sim.matchState?.players.find((pl) => pl.slot === 1);
+        return Boolean(fl?.sim.hashes.has(100) && p1 && !p1.aiControlled);
+      },
+      undefined,
+      { timeout: 45_000 },
+    );
+    await stayed.waitForFunction(
+      () => (window as unknown as { __faultline: ClientHook }).__faultline.sim.hashes.has(100),
+      undefined,
+      { timeout: 45_000 },
+    );
+    const readHash100 = (p: typeof pageA) =>
+      p.evaluate(() => (window as unknown as { __faultline: ClientHook }).__faultline.sim.hashes.get(100));
+    expect(await readHash100(reloaded)).toBe(await readHash100(stayed));
+    expect(reloaded.url()).not.toContain("token");
 
     // Late-joining spectator replays turn history and matches players at tick 50.
     const pageS = await context.newPage();

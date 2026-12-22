@@ -18,7 +18,7 @@ function makeRecord(index: number, overrides: Partial<StoredReplayRecord> = {}):
     ticks: index * 20,
     seed: index,
     bytes: json.length,
-    json,
+    data: new TextEncoder().encode(json),
     ...overrides,
   };
 }
@@ -54,7 +54,7 @@ describe("ReplayStore (memory mode)", () => {
     }
     const newest = await store.get("replay-25");
     expect(newest?.id).toBe("replay-25");
-    expect(newest?.json).toContain('"seed":25');
+    expect(new TextDecoder().decode(newest?.data)).toContain('"seed":25');
   });
 
   it("respects custom maxEntries and evicts strictly by savedAtMs regardless of save order", async () => {
@@ -69,12 +69,12 @@ describe("ReplayStore (memory mode)", () => {
     expect(await store.get("oldest")).toBeNull();
   });
 
-  it("omits json from list() metadata and clones stored records", async () => {
+  it("omits file data from list() metadata and clones stored records", async () => {
     const store = new ReplayStore({ forceMemory: true });
     const rec = makeRecord(7);
     await store.save(rec);
     rec.name = "mutated-outside";
-    rec.json = "mutated";
+    rec.data?.fill(0);
 
     const list = await store.list();
     expect(list).toHaveLength(1);
@@ -88,11 +88,11 @@ describe("ReplayStore (memory mode)", () => {
       seed: 7,
       bytes: list[0]?.bytes,
     });
-    expect("json" in (list[0] as unknown as Record<string, unknown>)).toBe(false);
+    expect("data" in (list[0] as unknown as Record<string, unknown>)).toBe(false);
 
     const fetched = await store.get("replay-7");
     expect(fetched?.name).toBe("Match 7");
-    expect(fetched?.json).toBe(JSON.stringify({ seed: 7, ticks: 140 }));
+    expect(new TextDecoder().decode(fetched?.data)).toBe(JSON.stringify({ seed: 7, ticks: 140 }));
     if (fetched) {
       fetched.name = "mutated-after-get";
     }
@@ -245,8 +245,8 @@ describe("ReplayStore (memory mode)", () => {
     expect(list).toHaveLength(20);
     expect(list[0]?.id).toBe("replay-25");
     expect(list[19]?.id).toBe("replay-6");
-    expect("json" in (list[0] as unknown as Record<string, unknown>)).toBe(false);
-    expect((await store.get("replay-6"))?.json).toContain('"seed":6');
+    expect("data" in (list[0] as unknown as Record<string, unknown>)).toBe(false);
+    expect(new TextDecoder().decode((await store.get("replay-6"))?.data)).toContain('"seed":6');
     expect(await store.get("replay-5")).toBeNull();
 
     await store.delete("replay-25");

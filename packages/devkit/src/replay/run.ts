@@ -1,6 +1,6 @@
 import { performance } from "node:perf_hooks";
 import type { Sim } from "@faultline/sim";
-import { newSim } from "../sim-adapter.ts";
+import { newSim, newSimFromConfig } from "../sim-adapter.ts";
 import type { Checkpoint, ReplayDoc } from "./format.ts";
 
 export interface RunOptions {
@@ -20,7 +20,7 @@ export interface RunResult {
 }
 
 export function createSim(doc: ReplayDoc): Sim {
-  return newSim(doc.seed, doc.config);
+  return doc.match ? newSimFromConfig(doc.match.simConfig) : newSim(doc.seed, doc.config);
 }
 
 /** Headless run of a replay document. Wall-clock is measured here (devkit), never inside the sim. */

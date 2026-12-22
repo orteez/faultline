@@ -131,6 +131,9 @@ importers:
       '@faultline/fixed':
         specifier: workspace:*
         version: link:../fixed
+      '@faultline/map':
+        specifier: workspace:*
+        version: link:../map
       '@faultline/protocol':
         specifier: workspace:*
         version: link:../protocol
@@ -166,9 +169,18 @@ importers:
 
   tests/determinism-e2e:
     dependencies:
+      '@faultline/arena':
+        specifier: workspace:*
+        version: link:../../packages/arena
       '@faultline/content':
         specifier: workspace:*
         version: link:../../packages/content
+      '@faultline/devkit':
+        specifier: workspace:*
+        version: link:../../packages/devkit
+      '@faultline/fixed':
+        specifier: workspace:*
+        version: link:../../packages/fixed
       '@faultline/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol

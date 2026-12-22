@@ -1,40 +1,49 @@
-// Package api implements the Faultline HTTP API v0.3 (ADR-0011): guest
-// accounts, private lobbies, version-partitioned quick-play matchmaking,
-// replay storage, desync report intake, health/readiness probes, and metrics.
+// Package api implements the Faultline HTTP API (ADR-0011): guest accounts,
+// private lobbies, version-partitioned quick-play matchmaking, replay storage,
+// desync report intake, health/readiness probes, and metrics.
+//
+// Lobbies and queue entries live in bounded memory with expiry; replays, desync
+// reports and match records go through the stores in package store (ADR-0031).
 package api
 
 import (
 	"bytes"
+	"cmp"
+	"context"
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"math"
 	"net/http"
-	"os"
-	"path/filepath"
+	"net/netip"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 
 	"github.com/orteez/faultline/server/internal/auth"
+	"github.com/orteez/faultline/server/internal/protocol"
+	"github.com/orteez/faultline/server/internal/store"
 )
 
 const (
 	defaultRelayURL       = "ws://localhost:8080/ws"
-	defaultMaxReplayBytes = 2 << 20 // 2 MiB
+	defaultMaxReplayBytes = 2 << 20 // 2 MiB, player uploads
+	defaultMaxRelayBytes  = protocol.MaxReplayBytes
 	defaultMaxDesyncBytes = 2 << 20 // 2 MiB
 	defaultAllowedOrigin  = "*"
-	defaultMapID          = "sunlit-canyon"
 	defaultMode           = "1v1"
-	defaultMaxPlayers     = 2
-	maxLobbyPlayers       = 16
 	maxDisplayNameRunes   = 24
 	maxControlBodyBytes   = 16 << 10 // 16 KiB
-	maxReplayIDLen        = 64
-	maxDesyncReports      = 100
+	maxDesyncReports      = 100      // returned by DesyncReports
 	joinCodeLen           = 6
 	replayShortIDLen      = 8
 
@@ -43,15 +52,62 @@ const (
 	base62Alphabet   = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 )
 
+// Expiry and capacity limits (ADR-0031).
+const (
+	// lobbyTTL runs from a lobby's last create, read or join.
+	lobbyTTL = 10 * time.Minute
+	// queueTTL runs from a queued entry's last poll (clients poll every 1.5 s).
+	queueTTL = 10 * time.Second
+	// matchedTTL keeps a matched queue entry, or a full (launched) lobby, for
+	// the ticket lifetime.
+	matchedTTL = auth.TicketTTL
+
+	// DefaultMaxLobbies and DefaultMaxQueueEntries are the hard caps. At a cap
+	// the api answers 503 instead of evicting live players.
+	DefaultMaxLobbies      = 5000
+	DefaultMaxQueueEntries = 5000
+
+	lobbyRetryAfter = 60 * time.Second
+	queueRetryAfter = 10 * time.Second
+	sweepInterval   = time.Second
+)
+
 // Config configures the HTTP API server.
 type Config struct {
-	Secret         []byte
-	RelayURL       string
-	MaxReplayBytes int64
-	MaxDesyncBytes int64
-	AllowedOrigin  string
-	DataDir        string
-	Now            func() time.Time
+	// Secret signs guest tokens (HMAC).
+	Secret []byte
+	// TicketKey signs match tickets (ADR-0028). Required.
+	TicketKey ed25519.PrivateKey
+	// ServiceToken authorises the relay's uploads. Empty refuses them all.
+	ServiceToken string
+	RelayURL     string
+	// MaxReplayBytes bounds a player upload, MaxServiceReplayBytes the relay's.
+	MaxReplayBytes        int64
+	MaxServiceReplayBytes int64
+	MaxDesyncBytes        int64
+	AllowedOrigin         string
+	// DataDir holds replays, desync reports and the match log. New locks it
+	// exclusively. Empty keeps everything in memory (development only).
+	DataDir string
+	Now     func() time.Time
+	Logger  *slog.Logger
+
+	// DiskQuotaBytes bounds stored blobs (default store.DefaultQuotaBytes, or
+	// store.DefaultMemoryQuotaBytes without a DataDir).
+	DiskQuotaBytes int64
+	// Blobs and Matches override the stores derived from DataDir.
+	Blobs   store.BlobStore
+	Matches store.MatchStore
+
+	MaxLobbies      int
+	MaxQueueEntries int
+
+	// PostLimit applies per client address to every POST except guest creation,
+	// which has the tighter GuestLimit.
+	PostLimit  RateLimit
+	GuestLimit RateLimit
+	// TrustedProxies lists the proxies whose X-Forwarded-For is believed.
+	TrustedProxies []netip.Prefix
 }
 
 // Versions is the (sim, protocol, content) version triple used to partition
@@ -62,7 +118,7 @@ type Versions struct {
 	Content  uint32 `json:"content"`
 }
 
-// DesyncReport is a validated desync submission stored in the bounded ring buffer.
+// DesyncReport is a validated desync submission, persisted in the blob store.
 type DesyncReport struct {
 	ID         string          `json:"id"`
 	MatchID    string          `json:"matchId"`
@@ -72,63 +128,20 @@ type DesyncReport struct {
 	ReceivedAt int64           `json:"receivedAt"`
 }
 
-type lobby struct {
-	matchID     string
-	joinCode    string
-	mapID       string
-	mode        string
-	playerCount int
-	maxPlayers  int
-	versions    Versions
-	relayURL    string
-}
-
-type queuePartition struct {
-	mode     string
-	sim      int
-	protocol int
-	content  uint32
-}
-
-type queueEntry struct {
-	queueID      string
-	partition    queuePartition
-	accountID    string
-	displayName  string
-	mapID        string
-	mode         string
-	maxPlayers   int
-	status       string // "queued" or "matched"
-	matchID      string
-	relayURL     string
-	ticket       string
-	opponentName string
-}
-
-func modePlayers(mode string) int {
-	switch mode {
-	case "1v1":
-		return 2
-	case "2v2":
-		return 4
-	case "3v3":
-		return 6
-	default:
-		return defaultMaxPlayers
-	}
-}
-
-type replayRecord struct {
-	data        []byte
-	contentType string
-}
-
 // Server serves the Faultline HTTP API.
 type Server struct {
-	cfg    Config
-	signer *auth.Signer
-	now    func() time.Time
-	mux    *http.ServeMux
+	cfg     Config
+	signer  *auth.Signer
+	tickets *auth.TicketSigner
+	now     func() time.Time
+	mux     *http.ServeMux
+	log     *slog.Logger
+	blobs   store.BlobStore
+	matches store.MatchStore
+	closers []io.Closer
+
+	posts  *limiter
+	guests *limiter
 
 	mu                  sync.Mutex
 	guestsTotal         uint64
@@ -137,14 +150,13 @@ type Server struct {
 	lobbies             map[string]*lobby // uppercase joinCode -> lobby
 	queueEntries        map[string]*queueEntry
 	waiters             map[queuePartition][]string // FIFO queueIDs
-	replays             map[string]replayRecord     // used when DataDir == ""
-	replayIDs           map[string]struct{}         // tracks unique stored replay IDs
-	desyncRing          [maxDesyncReports]DesyncReport
-	desyncHead          int
-	desyncCount         int
+	lobbyPeak           int                         // map high-water marks, see shrink
+	queuePeak           int
+	waiterPeak          int
 }
 
-// New constructs a Server with defaults applied to cfg.
+// New constructs a Server with defaults applied to cfg. Call Close to release
+// the data dir, and Run to expire idle state.
 func New(cfg Config) (*Server, error) {
 	if len(cfg.Secret) == 0 {
 		return nil, auth.ErrEmptySecret
@@ -155,6 +167,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.MaxReplayBytes <= 0 {
 		cfg.MaxReplayBytes = defaultMaxReplayBytes
 	}
+	if cfg.MaxServiceReplayBytes <= 0 {
+		cfg.MaxServiceReplayBytes = defaultMaxRelayBytes
+	}
 	if cfg.MaxDesyncBytes <= 0 {
 		cfg.MaxDesyncBytes = defaultMaxDesyncBytes
 	}
@@ -164,41 +179,39 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	if cfg.MaxLobbies <= 0 {
+		cfg.MaxLobbies = DefaultMaxLobbies
+	}
+	if cfg.MaxQueueEntries <= 0 {
+		cfg.MaxQueueEntries = DefaultMaxQueueEntries
+	}
 
-	replayIDs := make(map[string]struct{})
-	if cfg.DataDir != "" {
-		cfg.DataDir = filepath.Clean(cfg.DataDir)
-		if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
-			return nil, fmt.Errorf("api: create data dir: %w", err)
-		}
-		entries, err := os.ReadDir(cfg.DataDir)
-		if err != nil {
-			return nil, fmt.Errorf("api: read data dir: %w", err)
-		}
-		for _, entry := range entries {
-			if entry.IsDir() {
-				continue
-			}
-			name := entry.Name()
-			if strings.HasSuffix(name, ".bin") {
-				id := strings.TrimSuffix(name, ".bin")
-				if validReplayID(id) {
-					replayIDs[id] = struct{}{}
-				}
-			}
-		}
+	tickets, err := auth.NewTicketSigner(cfg.TicketKey, auth.WithTicketClock(cfg.Now))
+	if err != nil {
+		return nil, fmt.Errorf("api: ticket key: %w", err)
 	}
 
 	s := &Server{
+		tickets:      tickets,
 		cfg:          cfg,
 		signer:       auth.NewSigner(cfg.Secret, auth.WithClock(cfg.Now)),
 		now:          cfg.Now,
 		mux:          http.NewServeMux(),
+		log:          cfg.Logger,
+		blobs:        cfg.Blobs,
+		matches:      cfg.Matches,
+		posts:        newLimiter(cfg.PostLimit.orDefault(DefaultPostLimit)),
+		guests:       newLimiter(cfg.GuestLimit.orDefault(DefaultGuestLimit)),
 		lobbies:      make(map[string]*lobby),
 		queueEntries: make(map[string]*queueEntry),
 		waiters:      make(map[queuePartition][]string),
-		replays:      make(map[string]replayRecord),
-		replayIDs:    replayIDs,
+	}
+	if err := s.openStores(); err != nil {
+		_ = s.Close()
+		return nil, err
 	}
 
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
@@ -208,6 +221,12 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("POST /v1/matches", s.handleCreateMatch)
 	s.mux.HandleFunc("GET /v1/matches/{code}", s.handleGetMatch)
 	s.mux.HandleFunc("POST /v1/matches/{code}/join", s.handleJoinMatch)
+	s.mux.HandleFunc("POST /v1/matches/{code}/slot", s.handlePickSlot)
+	s.mux.HandleFunc("POST /v1/matches/{code}/ready", s.handleReady)
+	s.mux.HandleFunc("POST /v1/matches/{code}/leave", s.handleLeave)
+	s.mux.HandleFunc("POST /v1/matches/{code}/launch", s.handleLaunch)
+	s.mux.HandleFunc("POST /v1/matches/{id}/spectate", s.handleSpectate)
+	s.mux.HandleFunc("POST /v1/matches/{id}/result", s.handleResult)
 	s.mux.HandleFunc("POST /v1/queue", s.handleEnqueue)
 	s.mux.HandleFunc("GET /v1/queue/{queueId}", s.handleGetQueue)
 	s.mux.HandleFunc("DELETE /v1/queue/{queueId}", s.handleDeleteQueue)
@@ -219,6 +238,126 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
+func (s *Server) openStores() error {
+	opts := store.Options{QuotaBytes: s.cfg.DiskQuotaBytes, Now: s.now}
+	if s.cfg.DataDir == "" {
+		if s.blobs == nil {
+			s.blobs = store.NewMemoryBlobStore(opts)
+		}
+		if s.matches == nil {
+			s.matches = store.NewMemoryMatchStore(opts)
+		}
+		return nil
+	}
+	lock, err := store.LockDir(s.cfg.DataDir)
+	if err != nil {
+		return fmt.Errorf("api: %w", err)
+	}
+	s.closers = append(s.closers, lock)
+	if s.blobs == nil {
+		blobs, err := store.OpenFileBlobStore(s.cfg.DataDir, opts)
+		if err != nil {
+			return fmt.Errorf("api: %w", err)
+		}
+		s.blobs = blobs
+	}
+	if s.matches == nil {
+		matches, err := store.OpenFileMatchStore(s.cfg.DataDir, opts)
+		if err != nil {
+			return fmt.Errorf("api: %w", err)
+		}
+		s.closers = append(s.closers, matches)
+		s.matches = matches
+	}
+	return nil
+}
+
+// Close closes the stores and releases the data dir lock.
+func (s *Server) Close() error {
+	var errs []error
+	for i := len(s.closers) - 1; i >= 0; i-- {
+		errs = append(errs, s.closers[i].Close())
+	}
+	s.closers = nil
+	return errors.Join(errs...)
+}
+
+// Run sweeps expired state once a second until ctx is done. Expiry itself is
+// judged by Config.Now.
+func (s *Server) Run(ctx context.Context) {
+	ticker := time.NewTicker(sweepInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.Sweep()
+		}
+	}
+}
+
+// Sweep removes expired lobbies, queue entries and idle rate limit buckets.
+func (s *Server) Sweep() {
+	now := s.now()
+	s.posts.prune(now)
+	s.guests.prune(now)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lobbyPeak = max(s.lobbyPeak, len(s.lobbies))
+	s.queuePeak = max(s.queuePeak, len(s.queueEntries))
+	s.waiterPeak = max(s.waiterPeak, len(s.waiters))
+	for code, lb := range s.lobbies {
+		if !now.Before(lb.expiresAt) {
+			delete(s.lobbies, code)
+		}
+	}
+	for id, entry := range s.queueEntries {
+		if !now.Before(entry.expiresAt) {
+			delete(s.queueEntries, id)
+		}
+	}
+	for part := range s.waiters {
+		s.setWaitersLocked(part, s.liveWaitersLocked(part, now))
+	}
+	s.lobbies = shrink(s.lobbies, &s.lobbyPeak)
+	s.queueEntries = shrink(s.queueEntries, &s.queuePeak)
+	s.waiters = shrink(s.waiters, &s.waiterPeak)
+}
+
+// shrink copies a map that has emptied out, because Go maps never release
+// their buckets.
+func shrink[K comparable, V any](m map[K]V, peak *int) map[K]V {
+	if *peak <= 64 || len(m) > *peak/4 {
+		return m
+	}
+	out := make(map[K]V, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	*peak = len(out)
+	return out
+}
+
+// lobbyLocked returns an unexpired lobby.
+func (s *Server) lobbyLocked(code string, now time.Time) (*lobby, bool) {
+	lb, ok := s.lobbies[code]
+	if !ok || !now.Before(lb.expiresAt) {
+		return nil, false
+	}
+	return lb, true
+}
+
+// entryLocked returns an unexpired queue entry.
+func (s *Server) entryLocked(id string, now time.Time) (*queueEntry, bool) {
+	entry, ok := s.queueEntries[id]
+	if !ok || !now.Before(entry.expiresAt) {
+		return nil, false
+	}
+	return entry, true
+}
+
 // ServeHTTP applies CORS headers, handles OPTIONS preflight requests, and
 // dispatches to the API mux.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -226,25 +365,50 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Access-Control-Allow-Origin", s.cfg.AllowedOrigin)
 	h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 	h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+	h.Set("Access-Control-Expose-Headers", "Retry-After")
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	if r.Method == http.MethodPost && !s.isService(r) {
+		limit := s.posts
+		if r.URL.Path == "/v1/guests" {
+			limit = s.guests
+		}
+		if wait, ok := limit.allow(clientAddr(r, s.cfg.TrustedProxies), s.now()); !ok {
+			writeRetry(w, http.StatusTooManyRequests, "rate_limited", wait)
+			return
+		}
+	}
 	s.mux.ServeHTTP(w, r)
 }
 
-// DesyncReports returns a chronological snapshot of the bounded desync ring buffer.
+// DesyncReports returns the newest stored desync reports of each trust level,
+// oldest first.
 func (s *Server) DesyncReports() []DesyncReport {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]DesyncReport, s.desyncCount)
-	start := (s.desyncHead - s.desyncCount + maxDesyncReports) % maxDesyncReports
-	for i := range s.desyncCount {
-		rec := s.desyncRing[(start+i)%maxDesyncReports]
-		rec.Raw = append(json.RawMessage(nil), rec.Raw...)
-		out[i] = rec
+	ctx := context.Background()
+	var out []DesyncReport
+	for _, kind := range []store.Kind{store.KindPlayerDesync, store.KindDesync} {
+		ids, err := s.blobs.Newest(ctx, kind, maxDesyncReports)
+		if err != nil {
+			s.log.Error("list desync reports", "err", err)
+			return nil
+		}
+		for _, id := range ids {
+			blob, err := s.blobs.Get(ctx, kind, id)
+			if err != nil {
+				continue // evicted since listing
+			}
+			var report DesyncReport
+			if err := json.Unmarshal(blob.Data, &report); err != nil {
+				s.log.Error("decode desync report", "id", id, "err", err)
+				continue
+			}
+			out = append(out, report)
+		}
 	}
-	return out
+	slices.SortStableFunc(out, func(a, b DesyncReport) int { return cmp.Compare(a.ReceivedAt, b.ReceivedAt) })
+	return out[max(0, len(out)-maxDesyncReports):]
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -255,7 +419,16 @@ func (s *Server) handleReadyz(w http.ResponseWriter, _ *http.Request) {
 	writeRawJSON(w, http.StatusOK, `{"ok":true,"ready":true}`)
 }
 
-func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	stored := 0
+	for _, kind := range []store.Kind{store.KindReplay, store.KindPlayer} {
+		n, err := s.blobs.Count(r.Context(), kind)
+		if err != nil {
+			s.log.Error("count replays", "err", err)
+		}
+		stored += n
+	}
+
 	s.mu.Lock()
 	guests := s.guestsTotal
 	matches := s.matchesCreatedTotal
@@ -263,7 +436,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	for _, list := range s.waiters {
 		queueDepth += uint64(len(list))
 	}
-	replays := uint64(len(s.replayIDs))
+	replays := uint64(stored)
 	desyncs := s.desyncReportsTotal
 	s.mu.Unlock()
 
@@ -326,536 +499,13 @@ func (s *Server) handleCreateGuest(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-type createMatchRequest struct {
-	MapID      string   `json:"mapId"`
-	Mode       string   `json:"mode"`
-	MaxPlayers int      `json:"maxPlayers"`
-	Versions   Versions `json:"versions"`
-}
-
-func (s *Server) handleCreateMatch(w http.ResponseWriter, r *http.Request) {
-	accountID, _, err := s.resolveIdentity(r, "")
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "invalid_token")
+func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
+	s.log.Error("storage", "err", err)
+	if errors.Is(err, store.ErrNoSpace) {
+		writeError(w, http.StatusInsufficientStorage, "storage_full")
 		return
 	}
-	var req createMatchRequest
-	if err := decodeOptionalJSON(r, &req, maxControlBodyBytes); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	mapID := strings.TrimSpace(req.MapID)
-	if mapID == "" {
-		mapID = defaultMapID
-	}
-	mode := strings.TrimSpace(req.Mode)
-	if mode == "" {
-		mode = defaultMode
-	}
-	maxPlayers := req.MaxPlayers
-	if maxPlayers == 0 {
-		maxPlayers = modePlayers(mode)
-	} else if maxPlayers < 2 || maxPlayers > maxLobbyPlayers {
-		writeError(w, http.StatusBadRequest, "invalid_max_players")
-		return
-	}
-
-	matchID, err := randomPrefixedHex("m_", 8)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "entropy_error")
-		return
-	}
-
-	var joinCode string
-	s.mu.Lock()
-	for range 32 {
-		code, cerr := randomAlphabet(joinCodeAlphabet, joinCodeLen)
-		if cerr != nil {
-			s.mu.Unlock()
-			writeError(w, http.StatusInternalServerError, "entropy_error")
-			return
-		}
-		if _, exists := s.lobbies[code]; !exists {
-			joinCode = code
-			break
-		}
-	}
-	if joinCode == "" {
-		s.mu.Unlock()
-		writeError(w, http.StatusInternalServerError, "join_code_exhausted")
-		return
-	}
-	s.lobbies[joinCode] = &lobby{
-		matchID:     matchID,
-		joinCode:    joinCode,
-		mapID:       mapID,
-		mode:        mode,
-		playerCount: 1,
-		maxPlayers:  maxPlayers,
-		versions:    req.Versions,
-		relayURL:    s.cfg.RelayURL,
-	}
-	s.matchesCreatedTotal++
-	s.mu.Unlock()
-
-	ticket, expiresAt, err := s.signer.SignMatchTicketWithPlayers(accountID, matchID, s.cfg.RelayURL, auth.OpenSlot, maxPlayers)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "signing_error")
-		return
-	}
-
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"matchId":    matchID,
-		"joinCode":   joinCode,
-		"mapId":      mapID,
-		"mode":       mode,
-		"maxPlayers": maxPlayers,
-		"relayUrl":   s.cfg.RelayURL,
-		"ticket":     ticket,
-		"expiresAt":  expiresAt,
-		"versions":   req.Versions,
-	})
-}
-
-func (s *Server) handleGetMatch(w http.ResponseWriter, r *http.Request) {
-	code := strings.ToUpper(strings.TrimSpace(r.PathValue("code")))
-	s.mu.Lock()
-	lb, ok := s.lobbies[code]
-	if !ok {
-		s.mu.Unlock()
-		writeError(w, http.StatusNotFound, "match_not_found")
-		return
-	}
-	resp := map[string]any{
-		"matchId":     lb.matchID,
-		"joinCode":    lb.joinCode,
-		"mapId":       lb.mapID,
-		"mode":        lb.mode,
-		"playerCount": lb.playerCount,
-		"maxPlayers":  lb.maxPlayers,
-		"versions":    lb.versions,
-		"relayUrl":    lb.relayURL,
-	}
-	s.mu.Unlock()
-
-	writeJSON(w, http.StatusOK, resp)
-}
-
-type joinMatchRequest struct {
-	Versions Versions `json:"versions"`
-}
-
-func (s *Server) handleJoinMatch(w http.ResponseWriter, r *http.Request) {
-	code := strings.ToUpper(strings.TrimSpace(r.PathValue("code")))
-	accountID, _, err := s.resolveIdentity(r, "")
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "invalid_token")
-		return
-	}
-	var req joinMatchRequest
-	if err := decodeOptionalJSON(r, &req, maxControlBodyBytes); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	s.mu.Lock()
-	lb, ok := s.lobbies[code]
-	if !ok {
-		s.mu.Unlock()
-		writeError(w, http.StatusNotFound, "match_not_found")
-		return
-	}
-	if req.Versions != lb.versions {
-		s.mu.Unlock()
-		writeError(w, http.StatusConflict, "version_mismatch")
-		return
-	}
-	if lb.playerCount >= lb.maxPlayers {
-		s.mu.Unlock()
-		writeError(w, http.StatusConflict, "match_full")
-		return
-	}
-	lb.playerCount++
-	matchID := lb.matchID
-	joinCode := lb.joinCode
-	mapID := lb.mapID
-	mode := lb.mode
-	maxPlayers := lb.maxPlayers
-	relayURL := lb.relayURL
-	s.mu.Unlock()
-
-	ticket, expiresAt, err := s.signer.SignMatchTicketWithPlayers(accountID, matchID, relayURL, auth.OpenSlot, maxPlayers)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "signing_error")
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"matchId":    matchID,
-		"joinCode":   joinCode,
-		"mapId":      mapID,
-		"mode":       mode,
-		"maxPlayers": maxPlayers,
-		"relayUrl":   relayURL,
-		"ticket":     ticket,
-		"expiresAt":  expiresAt,
-	})
-}
-
-type queueRequest struct {
-	Mode        string   `json:"mode"`
-	MapID       string   `json:"mapId"`
-	DisplayName string   `json:"displayName"`
-	Versions    Versions `json:"versions"`
-}
-
-func (s *Server) handleEnqueue(w http.ResponseWriter, r *http.Request) {
-	var req queueRequest
-	if err := decodeOptionalJSON(r, &req, maxControlBodyBytes); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	accountID, displayName, err := s.resolveIdentity(r, req.DisplayName)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "invalid_token")
-		return
-	}
-	mode := strings.TrimSpace(req.Mode)
-	if mode == "" {
-		mode = defaultMode
-	}
-	mapID := strings.TrimSpace(req.MapID)
-	if mapID == "" {
-		mapID = defaultMapID
-	}
-
-	part := queuePartition{
-		mode:     mode,
-		sim:      req.Versions.Sim,
-		protocol: req.Versions.Protocol,
-		content:  req.Versions.Content,
-	}
-
-	needed := modePlayers(mode)
-
-	s.mu.Lock()
-	var live []*queueEntry
-	for _, id := range s.waiters[part] {
-		if entry, ok := s.queueEntries[id]; ok && entry.status == "queued" {
-			live = append(live, entry)
-		}
-	}
-
-	if len(live)+1 >= needed {
-		popped := live[:needed-1]
-		remaining := live[needed-1:]
-
-		matchID, merr := randomPrefixedHex("m_", 8)
-		if merr != nil {
-			s.setWaitersLocked(part, live)
-			s.mu.Unlock()
-			writeError(w, http.StatusInternalServerError, "entropy_error")
-			return
-		}
-		waiterTickets := make([]string, len(popped))
-		for i, waiter := range popped {
-			tok, _, werr := s.signer.SignMatchTicketWithPlayers(waiter.accountID, matchID, s.cfg.RelayURL, auth.OpenSlot, needed)
-			if werr != nil {
-				s.setWaitersLocked(part, live)
-				s.mu.Unlock()
-				writeError(w, http.StatusInternalServerError, "signing_error")
-				return
-			}
-			waiterTickets[i] = tok
-		}
-		callerTicket, _, cerr := s.signer.SignMatchTicketWithPlayers(accountID, matchID, s.cfg.RelayURL, auth.OpenSlot, needed)
-		if cerr != nil {
-			s.setWaitersLocked(part, live)
-			s.mu.Unlock()
-			writeError(w, http.StatusInternalServerError, "signing_error")
-			return
-		}
-
-		chosenMap := popped[0].mapID
-		opponentName := popped[0].displayName
-		for i, waiter := range popped {
-			waiter.status = "matched"
-			waiter.matchID = matchID
-			waiter.relayURL = s.cfg.RelayURL
-			waiter.ticket = waiterTickets[i]
-			waiter.opponentName = displayName
-			waiter.maxPlayers = needed
-		}
-		s.setWaitersLocked(part, remaining)
-		s.matchesCreatedTotal++
-		s.mu.Unlock()
-
-		writeJSON(w, http.StatusOK, map[string]any{
-			"status":       "matched",
-			"matchId":      matchID,
-			"relayUrl":     s.cfg.RelayURL,
-			"ticket":       callerTicket,
-			"opponentName": opponentName,
-			"mapId":        chosenMap,
-			"mode":         mode,
-			"maxPlayers":   needed,
-		})
-		return
-	}
-
-	queueID, qerr := randomPrefixedHex("q_", 8)
-	if qerr != nil {
-		s.setWaitersLocked(part, live)
-		s.mu.Unlock()
-		writeError(w, http.StatusInternalServerError, "entropy_error")
-		return
-	}
-	entry := &queueEntry{
-		queueID:     queueID,
-		partition:   part,
-		accountID:   accountID,
-		displayName: displayName,
-		mapID:       mapID,
-		mode:        mode,
-		maxPlayers:  needed,
-		status:      "queued",
-	}
-	s.queueEntries[queueID] = entry
-	s.setWaitersLocked(part, append(live, entry))
-	s.mu.Unlock()
-
-	writeJSON(w, http.StatusAccepted, map[string]any{
-		"status":  "queued",
-		"queueId": queueID,
-	})
-}
-
-func (s *Server) setWaitersLocked(part queuePartition, entries []*queueEntry) {
-	if len(entries) == 0 {
-		delete(s.waiters, part)
-		return
-	}
-	ids := make([]string, len(entries))
-	for i, e := range entries {
-		ids[i] = e.queueID
-	}
-	s.waiters[part] = ids
-}
-
-func (s *Server) handleGetQueue(w http.ResponseWriter, r *http.Request) {
-	queueID := r.PathValue("queueId")
-	s.mu.Lock()
-	entry, ok := s.queueEntries[queueID]
-	if !ok {
-		s.mu.Unlock()
-		writeError(w, http.StatusNotFound, "queue_not_found")
-		return
-	}
-	if entry.status == "matched" {
-		resp := map[string]any{
-			"status":       "matched",
-			"matchId":      entry.matchID,
-			"relayUrl":     entry.relayURL,
-			"ticket":       entry.ticket,
-			"opponentName": entry.opponentName,
-			"mapId":        entry.mapID,
-			"mode":         entry.mode,
-			"maxPlayers":   entry.maxPlayers,
-		}
-		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-	s.mu.Unlock()
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "queued",
-		"queueId": queueID,
-	})
-}
-
-func (s *Server) handleDeleteQueue(w http.ResponseWriter, r *http.Request) {
-	queueID := r.PathValue("queueId")
-	s.mu.Lock()
-	entry, ok := s.queueEntries[queueID]
-	if !ok || entry.status != "queued" {
-		s.mu.Unlock()
-		writeError(w, http.StatusNotFound, "queue_not_found")
-		return
-	}
-	delete(s.queueEntries, queueID)
-	list := s.waiters[entry.partition]
-	filtered := list[:0]
-	for _, id := range list {
-		if id != queueID {
-			filtered = append(filtered, id)
-		}
-	}
-	if len(filtered) == 0 {
-		delete(s.waiters, entry.partition)
-	} else {
-		s.waiters[entry.partition] = filtered
-	}
-	s.mu.Unlock()
-
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) handlePostReplay(w http.ResponseWriter, r *http.Request) {
-	data, contentType, err := readLimitedBody(r, s.cfg.MaxReplayBytes, "application/octet-stream")
-	if err != nil {
-		if errors.Is(err, errBodyTooLarge) {
-			writeError(w, http.StatusRequestEntityTooLarge, "replay_too_large")
-			return
-		}
-		writeError(w, http.StatusBadRequest, "read_error")
-		return
-	}
-
-	var id string
-	s.mu.Lock()
-	for range 32 {
-		cand, cerr := randomAlphabet(base62Alphabet, replayShortIDLen)
-		if cerr != nil {
-			s.mu.Unlock()
-			writeError(w, http.StatusInternalServerError, "entropy_error")
-			return
-		}
-		if _, exists := s.replayIDs[cand]; !exists {
-			id = cand
-			s.replayIDs[id] = struct{}{}
-			break
-		}
-	}
-	s.mu.Unlock()
-	if id == "" {
-		writeError(w, http.StatusInternalServerError, "replay_id_exhausted")
-		return
-	}
-
-	if err := s.storeReplay(id, data, contentType); err != nil {
-		s.mu.Lock()
-		delete(s.replayIDs, id)
-		s.mu.Unlock()
-		writeError(w, http.StatusInternalServerError, "storage_error")
-		return
-	}
-
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"id":    id,
-		"url":   "/v1/replays/" + id,
-		"bytes": len(data),
-	})
-}
-
-func (s *Server) handlePutReplay(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if !validReplayID(id) {
-		writeError(w, http.StatusBadRequest, "invalid_replay_id")
-		return
-	}
-	data, contentType, err := readLimitedBody(r, s.cfg.MaxReplayBytes, "application/octet-stream")
-	if err != nil {
-		if errors.Is(err, errBodyTooLarge) {
-			writeError(w, http.StatusRequestEntityTooLarge, "replay_too_large")
-			return
-		}
-		writeError(w, http.StatusBadRequest, "read_error")
-		return
-	}
-	if err := s.storeReplay(id, data, contentType); err != nil {
-		writeError(w, http.StatusInternalServerError, "storage_error")
-		return
-	}
-	s.mu.Lock()
-	s.replayIDs[id] = struct{}{}
-	s.mu.Unlock()
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id":    id,
-		"url":   "/v1/replays/" + id,
-		"bytes": len(data),
-	})
-}
-
-func (s *Server) handleGetReplay(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if !validReplayID(id) {
-		writeError(w, http.StatusBadRequest, "invalid_replay_id")
-		return
-	}
-	rec, ok, err := s.loadReplay(id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "storage_error")
-		return
-	}
-	if !ok {
-		writeError(w, http.StatusNotFound, "replay_not_found")
-		return
-	}
-	w.Header().Set("Content-Type", rec.contentType)
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(rec.data)
-}
-
-func (s *Server) storeReplay(id string, data []byte, contentType string) error {
-	if s.cfg.DataDir == "" {
-		s.mu.Lock()
-		s.replays[id] = replayRecord{
-			data:        append([]byte(nil), data...),
-			contentType: contentType,
-		}
-		s.mu.Unlock()
-		return nil
-	}
-	dataPath, ctPath, err := s.replayPaths(id)
-	if err != nil {
-		return err
-	}
-	// Write content-type metadata first so readers that find .bin always see .ct.
-	if err := writeFileAtomic(s.cfg.DataDir, ctPath, []byte(contentType)); err != nil {
-		return err
-	}
-	return writeFileAtomic(s.cfg.DataDir, dataPath, data)
-}
-
-func (s *Server) loadReplay(id string) (replayRecord, bool, error) {
-	if s.cfg.DataDir == "" {
-		s.mu.Lock()
-		rec, ok := s.replays[id]
-		s.mu.Unlock()
-		return rec, ok, nil
-	}
-	dataPath, ctPath, err := s.replayPaths(id)
-	if err != nil {
-		return replayRecord{}, false, err
-	}
-	data, err := os.ReadFile(dataPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return replayRecord{}, false, nil
-		}
-		return replayRecord{}, false, err
-	}
-	contentType := "application/octet-stream"
-	if ctBytes, err := os.ReadFile(ctPath); err == nil && len(ctBytes) > 0 {
-		contentType = string(ctBytes)
-	}
-	return replayRecord{data: data, contentType: contentType}, true, nil
-}
-
-func (s *Server) replayPaths(id string) (dataPath string, ctPath string, err error) {
-	if !validReplayID(id) {
-		return "", "", errors.New("invalid replay id")
-	}
-	base := filepath.Clean(s.cfg.DataDir)
-	dataPath = filepath.Join(base, id+".bin")
-	ctPath = filepath.Join(base, id+".ct")
-	if filepath.Dir(dataPath) != base || filepath.Dir(ctPath) != base {
-		return "", "", errors.New("replay path escape rejected")
-	}
-	return dataPath, ctPath, nil
+	writeError(w, http.StatusInternalServerError, "storage_error")
 }
 
 type desyncReportRequest struct {
@@ -898,22 +548,44 @@ func (s *Server) handleDesync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "entropy_error")
 		return
 	}
+	// A signed-in player's first report of a known match is kept apart from
+	// everything else, so that other posts cannot evict it.
+	kind, trusted := store.KindPlayerDesync, s.desyncID(r, matchID)
+	if trusted != "" {
+		kind, id = store.KindDesync, trusted
+	}
 
 	report := DesyncReport{
 		ID:         id,
 		MatchID:    matchID,
 		Tick:       *req.Tick,
 		Versions:   *req.Versions,
-		Raw:        append(json.RawMessage(nil), body...),
+		Raw:        body,
 		ReceivedAt: s.now().Unix(),
 	}
 
-	s.mu.Lock()
-	s.desyncRing[s.desyncHead] = report
-	s.desyncHead = (s.desyncHead + 1) % maxDesyncReports
-	if s.desyncCount < maxDesyncReports {
-		s.desyncCount++
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "encode_error")
+		return
 	}
+	blob := store.Blob{Data: encoded, ContentType: "application/json"}
+	err = s.blobs.Create(r.Context(), kind, id, blob)
+	if errors.Is(err, store.ErrExists) && kind == store.KindDesync {
+		// A further report from the same player counts as uncorroborated.
+		if id, err = randomPrefixedHex("d_", 8); err == nil {
+			report.ID = id
+			if blob.Data, err = json.Marshal(report); err == nil {
+				err = s.blobs.Create(r.Context(), store.KindPlayerDesync, id, blob)
+			}
+		}
+	}
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+
+	s.mu.Lock()
 	s.desyncReportsTotal++
 	s.mu.Unlock()
 
@@ -921,6 +593,20 @@ func (s *Server) handleDesync(w http.ResponseWriter, r *http.Request) {
 		"id":       id,
 		"received": true,
 	})
+}
+
+// desyncID is the trusted-report id for this caller and match, or "" when the
+// caller is anonymous or the match unknown.
+func (s *Server) desyncID(r *http.Request, matchID string) string {
+	claims, err := s.guest(r)
+	if err != nil {
+		return ""
+	}
+	if _, err := s.matches.Get(r.Context(), matchID); err != nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(matchID + "\x00" + claims.AccountID))
+	return "d_" + hex.EncodeToString(sum[:16])
 }
 
 func (s *Server) resolveIdentity(r *http.Request, fallbackName string) (accountID string, displayName string, err error) {
@@ -978,21 +664,6 @@ func sanitizeDisplayName(raw string) (string, error) {
 	return "Guest-" + strings.ToUpper(suffix), nil
 }
 
-func validReplayID(id string) bool {
-	if id == "" || len(id) > maxReplayIDLen {
-		return false
-	}
-	for i := range len(id) {
-		c := id[i]
-		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-		isDigit := c >= '0' && c <= '9'
-		if !isAlpha && !isDigit && c != '-' && c != '_' {
-			return false
-		}
-	}
-	return true
-}
-
 var errBodyTooLarge = errors.New("request body too large")
 
 func readLimitedBody(r *http.Request, maxBytes int64, defaultCT string) ([]byte, string, error) {
@@ -1029,28 +700,6 @@ func decodeOptionalJSON(r *http.Request, dst any, maxBytes int64) error {
 	}
 	if err := json.Unmarshal(body, dst); err != nil {
 		return errors.New("invalid_json")
-	}
-	return nil
-}
-
-func writeFileAtomic(dir, target string, data []byte) error {
-	tmp, err := os.CreateTemp(dir, ".tmp-replay-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		_ = os.Remove(tmpName)
-		return err
 	}
 	return nil
 }
@@ -1107,6 +756,13 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(b)
+}
+
+// writeRetry writes an error with a Retry-After header in whole seconds.
+func writeRetry(w http.ResponseWriter, status int, code string, wait time.Duration) {
+	seconds := max(1, int(math.Ceil(wait.Seconds())))
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	writeError(w, status, code)
 }
 
 func writeError(w http.ResponseWriter, status int, code string) {

@@ -458,6 +458,10 @@ func runClient(ctx context.Context, wsURL, matchID string, cfg Config, seed int6
 
 	downlinkRng := rand.New(rand.NewSource(seed ^ 0x27d4eb2d))
 
+	// The turn clock starts once every client reported the same tick-0 hash.
+	setup := protocol.Hash{Tick: 0, StateHash: checkpointHash(welcome.Descriptor.Seed, 0)}
+	enqueue(queuedFrame{typ: websocket.MessageBinary, data: setup.Encode()})
+
 	var matchStart time.Time
 	var haveStart bool
 	var haveTurn bool
@@ -542,8 +546,8 @@ func runClient(ctx context.Context, wsURL, matchID string, cfg Config, seed int6
 			}
 			stats.latenciesMs = append(stats.latenciesMs, slipMs)
 
-			if v.Tick%hashInterval == 0 {
-				h := protocol.Hash{Tick: v.Tick, StateHash: checkpointHash(welcome.Seed, v.Tick)}
+			if v.Tick > 0 && v.Tick%hashInterval == 0 {
+				h := protocol.Hash{Tick: v.Tick, StateHash: checkpointHash(welcome.Descriptor.Seed, v.Tick)}
 				enqueue(queuedFrame{typ: websocket.MessageBinary, data: h.Encode()})
 			}
 		}

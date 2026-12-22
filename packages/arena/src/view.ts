@@ -1,7 +1,7 @@
 /**
- * BotView: the read-only observation a bot gets. Bots see the full world (the sim has no
- * fog of war yet); they must not mutate it and can only act by returning Commands, which
- * travel the same enqueue path as player input.
+ * BotView: the read-only observation a bot gets. With fog of war on (ADR-0033), enemies the
+ * bot's team cannot see are hidden from it; terrain is always known. Bots must not mutate the
+ * world and can only act by returning Commands, which travel the same path as player input.
  */
 import {
   CELL_POS_SHIFT,
@@ -20,6 +20,15 @@ export interface CellPoint {
   x: number;
   y: number;
 }
+
+/** Ticks a fully explored map is searched from one point before moving to the next. */
+const SCOUT_ROTATE_TICKS = 1200;
+
+/**
+ * Enemy hubs each bot has seen (hub id → cell). Bot memory, not sim state: it is kept here
+ * because hosts may build a new BotView for every think.
+ */
+const hubMemory = new WeakMap<Sim, Map<number, Map<number, CellPoint>>>();
 
 export class BotView {
   readonly sim: Sim;
@@ -70,6 +79,19 @@ export class BotView {
   }
   get height(): number {
     return this.sim.world.height;
+  }
+
+  get fog(): boolean {
+    return this.sim.vis.enabled;
+  }
+
+  /** My team currently sees entity `id` (always true with fog off). */
+  canSee(id: number): boolean {
+    return this.sim.canSeeEntity(this.team, id);
+  }
+
+  isCellVisible(x: number, y: number): boolean {
+    return this.sim.vis.has(this.team, y * this.sim.world.width + x);
   }
 
   cellOf(id: number): CellPoint {
@@ -125,14 +147,59 @@ export class BotView {
     );
   }
 
+  /** Enemy hubs in sight. */
   enemyHubs(): number[] {
     const e = this.sim.world.entities;
-    return this.collect((id) => e.team[id] !== this.team && e.type[id] === EntityType.Hub);
+    return this.collect((id) => e.team[id] !== this.team && e.type[id] === EntityType.Hub && this.canSee(id));
   }
 
   enemyUnits(): number[] {
     const e = this.sim.world.entities;
-    return this.collect((id) => e.team[id] !== this.team && e.isUnit(id));
+    return this.collect((id) => e.team[id] !== this.team && e.isUnit(id) && this.canSee(id));
+  }
+
+  /**
+   * Fog only: cells of enemy hubs seen earlier and not currently in sight. A hub is forgotten
+   * once its cell is seen without it.
+   */
+  rememberedEnemyHubs(): CellPoint[] {
+    let players = hubMemory.get(this.sim);
+    if (!players) {
+      players = new Map();
+      hubMemory.set(this.sim, players);
+    }
+    let hubs = players.get(this.player);
+    if (!hubs) {
+      hubs = new Map();
+      players.set(this.player, hubs);
+    }
+    for (const id of this.enemyHubs()) hubs.set(id, this.cellOf(id));
+    const out: CellPoint[] = [];
+    for (const [id, c] of hubs) {
+      if (!this.isCellVisible(c.x, c.y)) out.push(c);
+      else if (!this.sim.world.entities.isAlive(id)) hubs.delete(id);
+    }
+    return out;
+  }
+
+  /**
+   * Fog only: where to look for an enemy when none is known. Uses public map knowledge
+   * (mirrored start positions and expansion pads), unexplored places first.
+   */
+  scoutTarget(home: CellPoint): CellPoint {
+    const mx = this.width - 1 - home.x;
+    const my = this.height - 1 - home.y;
+    const pads = this.pads()
+      .map((p) => ({ x: p.x, y: p.y }))
+      .sort(
+        (a, b) => (a.x - mx) ** 2 + (a.y - my) ** 2 - ((b.x - mx) ** 2 + (b.y - my) ** 2) || a.y - b.y || a.x - b.x,
+      );
+    const spots = [{ x: mx, y: my }, { x: mx, y: home.y }, { x: home.x, y: my }, ...pads];
+    const unexplored = spots.find((s) => !this.sim.vis.hasExplored(this.team, s.y * this.width + s.x));
+    if (unexplored) return unexplored;
+    const unseen = spots.filter((s) => !this.isCellVisible(s.x, s.y));
+    const pool = unseen.length > 0 ? unseen : spots;
+    return pool[Math.floor(this.tick / SCOUT_ROTATE_TICKS) % pool.length];
   }
 
   isIdle(id: number): boolean {
@@ -232,7 +299,7 @@ export class BotView {
     const s = this.sim;
     const out = [];
     for (let i = 0; i < s.padX.length; i++)
-      out.push({ i, x: s.padX[i], y: s.padY[i], claimed: s.padHub[i] !== NO_ENTITY });
+      out.push({ i, x: s.padX[i], y: s.padY[i], claimed: s.padHub[i] !== NO_ENTITY && this.canSee(s.padHub[i]) });
     return out;
   }
 
