@@ -116,6 +116,10 @@ export class SimHost {
   private lastPumpNow = 0;
   private isReplay = false;
   private maxReplayTick = 0;
+  private readonly replayExpected = new Map<number, number>();
+  private replayEndTick = Number.POSITIVE_INFINITY;
+  private replayHalted = false;
+  private historyComplete = true;
   private readonly replayTurnLog = new Map<number, Command[]>();
   private readonly replayIndex: { tick: number; bytes: Uint8Array }[] = [];
   private readonly recordedTurns: RecordedTurn[] = [];
@@ -246,6 +250,10 @@ export class SimHost {
     this.replayTurnLog.clear();
     this.replayIndex.length = 0;
     this.maxReplayTick = 0;
+    this.replayExpected.clear();
+    this.replayEndTick = Number.POSITIVE_INFINITY;
+    this.replayHalted = false;
+    this.historyComplete = true;
     this.recordedCheckpoints.push({ tick: s.tick, hash: s.stateHash() });
     this.lastRecordedCheckpointTick = s.tick;
     if (msg.replayTurns) {
@@ -261,6 +269,10 @@ export class SimHost {
       }
       this.maxReplayTick = maxTick;
       this.replayIndex.push({ tick: 0, bytes: serializeSimState(s) });
+      for (const c of msg.replayCheckpoints ?? []) this.replayExpected.set(c.tick, c.hash >>> 0);
+      this.replayEndTick = msg.replayEndTick ?? Number.POSITIVE_INFINITY;
+      // Posted before `ready`, so the page knows before it shows anything.
+      this.verifyReplayTick(s);
     }
     const factory = this.botFactoryOverride ?? registeredBotFactory;
     if (this.mode === "local" && !this.isReplay && factory && msg.aiPlayers) {
@@ -339,6 +351,7 @@ export class SimHost {
       simVersion: s.version,
       protocolVersion: PROTOCOL_VERSION,
       contentVersion: CONTENT_VERSION,
+      historyComplete: this.historyComplete,
       config: {
         width: s.config.width,
         height: s.config.height,
@@ -393,6 +406,13 @@ export class SimHost {
     truncate(this.recordedTurns, startTick);
     truncate(this.recordedCheckpoints, startTick);
     truncate(this.stateSnapshots, startTick);
+    if (snapshot === null && !fastForwardTurns?.length) {
+      // Rebuilt from tick 0: the recording starts over.
+      this.historyComplete = true;
+      if (this.recordedCheckpoints.length === 0) {
+        this.recordedCheckpoints.push({ tick: restored.tick, hash: restored.stateHash() });
+      }
+    } else this.historyComplete = false;
     this.lastRecordedCheckpointTick = this.recordedCheckpoints.at(-1)?.tick ?? -1;
     const turnMap = new Map<number, Command[]>();
     if (fastForwardTurns) {
@@ -503,9 +523,36 @@ export class SimHost {
     this.replayIndex.sort((a, b) => a.tick - b.tick);
   }
 
+  /** Checks `s` against the recorded hash for its tick, if there is one. False halts playback. */
+  private verifyReplayTick(s: Sim): boolean {
+    const expected = this.replayExpected.get(s.tick);
+    if (expected === undefined) return true;
+    const actual = s.stateHash();
+    if (actual === expected) return true;
+    this.replayHalted = true;
+    this.env.post({ type: "replayMismatch", tick: s.tick, expected, actual });
+    return false;
+  }
+
+  /** True once replay playback has reached its end or has stopped on a mismatch. */
+  private replayDone(s: Sim): boolean {
+    return this.replayHalted || s.tick >= this.replayEndTick;
+  }
+
+  /** Answers a seek that halted playback, leaving the shown state as it was. */
+  private postSeekRefused(s: Sim): void {
+    this.env.post({ type: "restored", tick: s.tick, hash: s.stateHash(), fastForwardTicks: 0 });
+  }
+
   private seekReplay(rawTargetTick: number): void {
     if (!this.isReplay || !this.simRef) return;
-    const upper = Math.max(this.maxReplayTick, this.simRef.tick, Math.max(0, Math.floor(rawTargetTick)));
+    if (this.replayHalted) {
+      this.postSeekRefused(this.simRef);
+      return;
+    }
+    const upper = Number.isFinite(this.replayEndTick)
+      ? this.replayEndTick
+      : Math.max(this.maxReplayTick, this.simRef.tick, Math.max(0, Math.floor(rawTargetTick)));
     const targetTick = Math.max(0, Math.min(upper, Math.floor(rawTargetTick)));
     let base = this.replayIndex[0];
     for (let i = 1; i < this.replayIndex.length; i++) {
@@ -518,6 +565,10 @@ export class SimHost {
     while (restored.tick < targetTick) {
       const cmds = this.replayTurnLog.get(restored.tick) ?? [];
       restored.step(cmds);
+      if (!this.verifyReplayTick(restored)) {
+        this.postSeekRefused(this.simRef);
+        return;
+      }
       if (restored.tick > 0 && restored.tick % SNAPSHOT_STATE_INTERVAL_TICKS === 0) {
         this.cacheReplaySnapshot(restored);
       }
@@ -548,6 +599,8 @@ export class SimHost {
       hash: restored.stateHash(),
       fastForwardTicks: restored.tick - startTick,
     });
+    // Seeking back from the end has to wake the clock again.
+    this.schedule(0);
   }
 
   private setRunning(running: boolean): void {
@@ -593,7 +646,7 @@ export class SimHost {
     this.timer = undefined;
     this.timerAt = Number.POSITIVE_INFINITY;
     const s = this.simRef;
-    if (!s) return;
+    if (!s || this.replayDone(s)) return;
     const now = this.env.now();
     this.advanceClock(now);
     const relay = this.relayRef;
@@ -606,17 +659,20 @@ export class SimHost {
     let stepped = 0;
     let stepMs = 0;
     if (this.running) {
-      while (stepped < this.maxTicksPerWake) {
+      while (stepped < this.maxTicksPerWake && !this.replayDone(s)) {
         const cmds = this.turns.get(s.tick);
         if (!cmds) break; // lockstep stall: waiting for the relay
         const stepTick = s.tick;
         this.turns.delete(stepTick);
-        if (cmds.length > 0 && this.recordedTurns.length < MAX_RECORDED_TURNS) {
-          this.recordedTurns.push({ tick: stepTick, commands: cmds.slice() });
+        if (cmds.length > 0) {
+          if (this.recordedTurns.length < MAX_RECORDED_TURNS) {
+            this.recordedTurns.push({ tick: stepTick, commands: cmds.slice() });
+          } else this.historyComplete = false;
         }
         const t0 = this.env.now();
         s.step(cmds);
         stepMs = this.env.now() - t0;
+        if (!this.verifyReplayTick(s)) return;
         if (relay && this.aiDrivers.length > 0 && !s.outcome) {
           for (const ai of this.aiDrivers) {
             if (s.tick % ai.interval === ai.slot % ai.interval) {
@@ -630,6 +686,7 @@ export class SimHost {
       }
     }
     if (stepped > 0) this.publishFrame(s, stepMs);
+    if (this.replayDone(s)) return;
 
     if (this.hidden && now >= this.nextHeartbeatAt) {
       this.heartbeat(now);

@@ -464,7 +464,7 @@ export class MatchHud {
     if (opts.onLoadReplayFile) {
       const fileInput = document.createElement("input");
       fileInput.type = "file";
-      fileInput.accept = ".json,application/json";
+      fileInput.accept = ".flr,.json";
       fileInput.style.display = "none";
       fileInput.addEventListener("change", () => {
         const f = fileInput.files?.[0];

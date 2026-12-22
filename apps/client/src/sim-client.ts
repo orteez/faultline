@@ -18,6 +18,7 @@ import {
   initShared,
   type MatchEndReason,
   type MatchStatePayload,
+  type RecordedCheckpoint,
   type RecordedTurn,
   type ReplayDataPayload,
   SHARED_SNAPSHOT_BYTES,
@@ -71,6 +72,16 @@ export interface SimClientOptions {
   biome?: string;
   /** Optional recorded replay turns for deterministic in-browser playback (ADR-0014). */
   replayTurns?: RecordedTurn[];
+  /** Recorded state hashes the worker checks during playback (ADR-0027 §4). */
+  replayCheckpoints?: RecordedCheckpoint[];
+  /** Playback stops here. */
+  replayEndTick?: number;
+}
+
+export interface ReplayMismatch {
+  tick: number;
+  expected: number;
+  actual: number;
 }
 
 export class SimClient {
@@ -103,6 +114,9 @@ export class SimClient {
   /** Latest structured match state (resources, sockets, control points, powers, outcome). */
   matchState: MatchStatePayload | null = null;
 
+  /** Set when replay playback left the recorded timeline and stopped. */
+  replayMismatch: ReplayMismatch | null = null;
+  onReplayMismatch: (mismatch: ReplayMismatch) => void = () => {};
   onTerrain: (chunks: number[]) => void = () => {};
   onEvents: (events: SimEvent[]) => void = () => {};
   onReady: (info: WorldInfo) => void = () => {};
@@ -155,6 +169,8 @@ export class SimClient {
       benchScene: opts.benchScene,
       biome: opts.biome,
       replayTurns: opts.replayTurns,
+      replayCheckpoints: opts.replayCheckpoints,
+      replayEndTick: opts.replayEndTick,
     });
     if (typeof document !== "undefined") {
       const sync = () => this.post({ type: "visibility", hidden: document.visibilityState === "hidden" });
@@ -383,6 +399,12 @@ export class SimClient {
       case "replayData": {
         const { type: _type, ...payload } = msg;
         for (const resolve of this.replayResolvers.splice(0)) resolve(payload);
+        return;
+      }
+      case "replayMismatch": {
+        const { type: _type, ...mismatch } = msg;
+        this.replayMismatch = mismatch;
+        this.onReplayMismatch(mismatch);
         return;
       }
       case "stateSnapshot": {
