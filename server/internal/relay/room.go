@@ -57,7 +57,7 @@ type Config struct {
 	CommandBurst       int           // token bucket size
 	MaxCommandsPerTurn int           // per player per turn
 	MaxFutureTicks     uint32        // reject targetTick further ahead than this
-	MaxLogBytes        int           // command log budget per player (8 MiB)
+	MaxLogBytes        int           // command log budget per player (8 MiB, capped to fit the replay)
 	SnapshotInterval   uint32        // request a snapshot every N ticks (1200)
 	SnapshotRing       int           // verified snapshots kept (4)
 	Seed               uint32        // stand-in descriptor only
@@ -65,6 +65,10 @@ type Config struct {
 
 // maxSnapshotBytes is the maximum accepted snapshot payload size (2 MiB).
 const maxSnapshotBytes = protocol.MaxSnapshotBytes
+
+// replayHeadroom is the part of the replay cap kept for everything but player
+// commands: descriptor, turn framing, system commands and checkpoints.
+const replayHeadroom = 1 << 20
 
 // Snapshot is a simulation snapshot used to resume players.
 type Snapshot struct {
@@ -187,6 +191,9 @@ type slot struct {
 	pending    *Snapshot // uploaded snapshot awaiting judgement
 	sentSnap   uint32    // tick of the snapshot last sent to this slot
 	result     *resultKey
+	resultAt   time.Time
+	lastHash   uint32 // newest checkpoint tick this slot reported
+	askedSnap  uint32 // tick of the snapshot requested from this slot; 0 = none
 }
 
 type checkpoint struct {
@@ -238,7 +245,8 @@ type Room struct {
 	checkpoints map[uint32]*checkpoint
 	snapshots   []*Snapshot // verified, ascending, at most SnapshotRing
 
-	resultBy  time.Time // zero until the first matchResult
+	judged    uint32    // newest judged checkpoint tick
+	resultBy  time.Time // zero while no matchResult stands
 	end       EndEvent
 	winReason string
 	finalHash uint32
@@ -275,6 +283,8 @@ func NewRoom(id string, cfg Config, clock Clock) *Room {
 	for _, s := range r.desc.Slots {
 		r.slots = append(r.slots, &slot{bot: s.Controller == protocol.ControllerBot})
 	}
+	// Every slot spending its whole budget must still fit one replay.
+	r.cfg.MaxLogBytes = min(r.cfg.MaxLogBytes, (protocol.MaxReplayBytes-replayHeadroom)/max(len(r.slots), 1))
 	return r
 }
 
@@ -733,18 +743,21 @@ func (r *Room) Tick() []Event {
 		}
 		return nil
 	}
-	if !r.resultBy.IsZero() && !now.Before(r.resultBy) {
-		return r.endLocked(protocol.EndUnresolved, -1, r.nextTurn)
-	}
-	if r.nextTurn >= r.cfg.MaxTicks {
-		return r.endLocked(protocol.EndTimeLimit, -1, r.nextTurn)
-	}
-
 	var evs []Event
 	for i, s := range r.slots {
 		if s.claimed && !s.ai && now.Sub(s.lastSeen) > r.cfg.SilenceTimeout {
 			evs = append(evs, r.takeoverLocked(PlayerID(i), "silence"))
 		}
+	}
+	// A takeover shrinks the result quorum, so count again before the deadline.
+	if end := r.evaluateResultLocked(); end != nil {
+		return append(evs, end...)
+	}
+	if r.resultExpiredLocked(now) {
+		return append(evs, r.endLocked(protocol.EndUnresolved, -1, r.nextTurn)...)
+	}
+	if r.nextTurn >= r.cfg.MaxTicks {
+		return append(evs, r.endLocked(protocol.EndTimeLimit, -1, r.nextTurn)...)
 	}
 
 	// Adaptive delay: grow immediately, shrink one tick per 5 s at most (ADR-0010 §3).
@@ -812,6 +825,7 @@ func (r *Room) snapshotRequestLocked() (Event, bool) {
 		idx := (r.lastSnapRR + i) % n
 		if s := r.slots[idx]; s.connected && !s.ai {
 			r.lastSnapRR = (idx + 1) % n
+			s.askedSnap = target
 			return SnapshotRequestEvent{Player: PlayerID(idx), Tick: target}, true
 		}
 	}

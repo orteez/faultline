@@ -149,8 +149,9 @@ type conn struct {
 	out       chan outItem
 	cancel    context.CancelFunc
 	once      sync.Once
-	confirmed bool   // reader goroutine only
-	sentSnap  uint32 // spectators; guarded by match.dispatchMu
+	confirmed bool    // reader goroutine only
+	limits    limiter // reader goroutine only
+	sentSnap  uint32  // spectators; guarded by match.dispatchMu
 }
 
 func (s *Server) newConn(ws *websocket.Conn, cancel context.CancelFunc, id relay.PlayerID) *conn {
@@ -168,6 +169,14 @@ func (c *conn) enqueue(it outItem) {
 }
 
 func (c *conn) send(f ...outFrame) { c.enqueue(outItem{frames: f}) }
+
+// sendDroppable queues a frame nothing depends on (a ping) only while the
+// queue is less than half full, so pings can never get a client disconnected.
+func (c *conn) sendDroppable(f outFrame) {
+	if len(c.out) < cap(c.out)/2 {
+		c.send(f)
+	}
+}
 
 // finish writes f, then closes the socket.
 func (c *conn) finish(code websocket.StatusCode, reason string, f ...outFrame) {
@@ -737,7 +746,9 @@ func (m *match) apply(c *conn, what string, fn func() ([]relay.Event, error)) {
 	defer m.dispatchMu.Unlock()
 	evs, err := fn()
 	if errors.Is(err, relay.ErrBadHashTick) {
-		m.log.Warn("hash rejected", "player", c.id, "err", err)
+		if c.limits.allow(classWarning) {
+			m.log.Warn("hash rejected", "player", c.id, "err", err)
+		}
 	} else if err != nil {
 		m.log.Debug(what+" rejected", "player", c.id, "err", err)
 	}
@@ -745,11 +756,36 @@ func (m *match) apply(c *conn, what string, fn func() ([]relay.Event, error)) {
 }
 
 func (m *match) handleText(c *conn, data []byte) {
+	large := len(data) > largeTextBytes
+	if large && !c.limits.allow(classSnapshot) || !large && !c.limits.allow(classText) {
+		return
+	}
 	var env struct {
 		Type string `json:"type"`
 	}
 	if err := json.Unmarshal(data, &env); err != nil {
-		m.log.Debug("bad json frame", "player", c.id, "err", err)
+		if c.limits.allow(classBad) {
+			m.log.Debug("bad json frame", "player", c.id, "err", err)
+		}
+		return
+	}
+	class := classBad
+	switch env.Type {
+	case "quickPing":
+		class = classQuickPing
+	case "snapshotUpload":
+		class = classSnapshot
+	case "caughtUp":
+		class = classCaughtUp
+	case "snapshotRejected":
+		class = classSnapshotRejected
+	case "matchResult":
+		class = classResult
+	}
+	switch {
+	case large && class != classSnapshot:
+		return
+	case !large && !c.limits.allow(class):
 		return
 	}
 	switch env.Type {
@@ -766,7 +802,12 @@ func (m *match) handleText(c *conn, data []byte) {
 		qp.Type = "quickPing"
 		qp.PlayerID = uint8(c.id)
 		qp.Tick = m.room.NextTurn()
-		m.broadcastJSON(qp)
+		f, err := textFrame(qp)
+		if err != nil {
+			m.log.Error("marshal", "err", err)
+			return
+		}
+		m.broadcastDroppable(f)
 	case "snapshotUpload":
 		var up protocol.SnapshotUpload
 		if err := json.Unmarshal(data, &up); err != nil {
@@ -806,6 +847,9 @@ func (m *match) handleText(c *conn, data []byte) {
 // spectatorText lets a spectator reject a snapshot; the ring keeps it (a
 // spectator cannot take it from the players) and an older one is sent.
 func (m *match) spectatorText(c *conn, data []byte) {
+	if len(data) > largeTextBytes || !c.limits.allow(classSnapshotRejected) {
+		return
+	}
 	msg, err := protocol.ParseControl(data)
 	v, ok := msg.(protocol.SnapshotRejected)
 	if err != nil || !ok {
@@ -850,8 +894,8 @@ func (m *match) reader(ctx context.Context, c *conn) {
 				continue
 			}
 			if msg, err := protocol.Decode(data); err == nil {
-				if ping, ok := msg.(protocol.Ping); ok {
-					c.send(outFrame{websocket.MessageBinary, protocol.Pong(ping).Encode()})
+				if ping, ok := msg.(protocol.Ping); ok && c.limits.allow(classPing) {
+					c.sendDroppable(outFrame{websocket.MessageBinary, protocol.Pong(ping).Encode()})
 				}
 			}
 			continue
@@ -868,34 +912,52 @@ func (m *match) reader(ctx context.Context, c *conn) {
 			m.handleText(c, data)
 			continue
 		}
-		if len(data) > defaultMaxBinaryBytes {
-			m.log.Debug("binary frame too large", "player", c.id, "bytes", len(data))
-			continue
+		m.handleBinary(c, data)
+	}
+}
+
+func (m *match) handleBinary(c *conn, data []byte) {
+	var msg any
+	err := errors.New("binary frame too large")
+	if len(data) <= defaultMaxBinaryBytes {
+		msg, err = protocol.Decode(data)
+	}
+	if err != nil {
+		if c.limits.allow(classBad) {
+			m.log.Debug("bad frame", "player", c.id, "bytes", len(data), "err", err)
 		}
-		msg, err := protocol.Decode(data)
-		if err != nil {
-			m.log.Debug("bad frame", "player", c.id, "err", err)
-			continue
+		return
+	}
+	switch v := msg.(type) {
+	case protocol.Submit:
+		if !c.limits.allow(classSubmit) {
+			return
 		}
-		switch v := msg.(type) {
-		case protocol.Submit:
-			if _, err := m.room.Submit(c.id, v); err != nil {
-				m.log.Debug("submit rejected", "player", c.id, "err", err)
-			}
-		case protocol.Hash:
+		if _, err := m.room.Submit(c.id, v); err != nil {
+			m.log.Debug("submit rejected", "player", c.id, "err", err)
+		}
+	case protocol.Hash:
+		if c.limits.allow(classHash) {
 			m.apply(c, "hash", func() ([]relay.Event, error) { return m.room.ReportHash(c.id, v) })
-		case protocol.Ping:
-			c.send(outFrame{websocket.MessageBinary, protocol.Pong(v).Encode()})
-		case protocol.Pong:
-			m.mu.Lock()
-			key := pingKey{c.id, v.Nonce}
-			sent, ok := m.pings[key]
-			delete(m.pings, key)
-			m.mu.Unlock()
-			if ok {
-				m.room.ObserveRTT(c.id, time.Since(sent))
-			}
-		default:
+		}
+	case protocol.Ping:
+		if c.limits.allow(classPing) {
+			c.sendDroppable(outFrame{websocket.MessageBinary, protocol.Pong(v).Encode()})
+		}
+	case protocol.Pong:
+		if !c.limits.allow(classPong) {
+			return
+		}
+		m.mu.Lock()
+		key := pingKey{c.id, v.Nonce}
+		sent, ok := m.pings[key]
+		delete(m.pings, key)
+		m.mu.Unlock()
+		if ok {
+			m.room.ObserveRTT(c.id, time.Since(sent))
+		}
+	default:
+		if c.limits.allow(classBad) {
 			m.log.Debug("unexpected message", "player", c.id, "type", data[0])
 		}
 	}
@@ -906,6 +968,14 @@ func (m *match) broadcast(f outFrame) {
 	defer m.mu.Unlock()
 	for _, c := range m.conns {
 		c.send(f)
+	}
+}
+
+func (m *match) broadcastDroppable(f outFrame) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, c := range m.conns {
+		c.sendDroppable(f)
 	}
 }
 
@@ -1070,7 +1140,7 @@ func (m *match) loop() {
 				}
 			}
 			m.mu.Unlock()
-			m.broadcast(outFrame{websocket.MessageBinary, protocol.Ping{Nonce: n}.Encode()})
+			m.broadcastDroppable(outFrame{websocket.MessageBinary, protocol.Ping{Nonce: n}.Encode()})
 		}
 	}
 }

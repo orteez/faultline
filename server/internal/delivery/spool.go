@@ -1,5 +1,6 @@
 // Package delivery stores finished matches on disk and uploads them to the api
-// until it confirms them (ADR-0030 §5).
+// until it confirms them (ADR-0030 §5). Uploads the api will never accept are
+// moved to a dead-letter directory for an operator.
 package delivery
 
 import (
@@ -22,6 +23,21 @@ import (
 
 	"github.com/orteez/faultline/server/internal/replay"
 )
+
+// deadDir holds, inside Config.Dir, entries the api permanently refused. They
+// are not reloaded.
+const deadDir = "dead"
+
+type statusError int
+
+func (e statusError) Error() string { return fmt.Sprintf("status %d", int(e)) }
+
+// permanent reports whether sending the same bytes again cannot succeed.
+func permanent(err error) bool {
+	var code statusError
+	return errors.As(err, &code) && (code == http.StatusBadRequest ||
+		code == http.StatusNotFound || code == http.StatusRequestEntityTooLarge)
+}
 
 // Config tunes a Spool.
 type Config struct {
@@ -267,11 +283,12 @@ func (s *Spool) due(now time.Time) []*entry {
 // entry after Add; Add replaces entries rather than editing them.
 func (s *Spool) attempt(ctx context.Context, e *entry) {
 	id := url.PathEscape(e.MatchID)
-	progressed := false
+	progressed, retry := false, false
 	send := func(method, path, contentType string, body []byte) bool {
 		if err := s.send(ctx, method, path, contentType, body); err != nil {
 			s.failures.Add(1)
 			s.log.Warn("upload failed", "match", e.MatchID, "path", path, "err", err)
+			retry = retry || !permanent(err)
 			return false
 		}
 		progressed = true
@@ -299,6 +316,15 @@ func (s *Spool) attempt(ctx context.Context, e *entry) {
 		s.log.Info("match delivered", "match", e.MatchID)
 		return
 	}
+	if !retry {
+		delete(s.entries, e.MatchID)
+		if err := s.deadLetter(e); err != nil {
+			s.log.Error("dead-letter match", "match", e.MatchID, "err", err)
+			return
+		}
+		s.log.Error("match refused by the api, dead-lettered", "match", e.MatchID)
+		return
+	}
 	if progressed && s.cfg.Dir != "" {
 		if err := s.write(e); err != nil {
 			s.log.Error("update spool file", "match", e.MatchID, "err", err)
@@ -306,6 +332,21 @@ func (s *Spool) attempt(ctx context.Context, e *entry) {
 	}
 	e.backoff = min(max(e.backoff*2, s.cfg.MinBackoff), s.cfg.MaxBackoff)
 	e.next = time.Now().Add(e.backoff)
+}
+
+// deadLetter keeps what the api refused. Without a directory it is dropped.
+func (s *Spool) deadLetter(e *entry) error {
+	if s.cfg.Dir == "" {
+		return nil
+	}
+	dir := filepath.Join(s.cfg.Dir, deadDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := s.write(e); err != nil {
+		return err
+	}
+	return os.Rename(s.path(e.MatchID), filepath.Join(dir, filepath.Base(s.path(e.MatchID))))
 }
 
 // send succeeds on 2xx, or 409: an earlier attempt already stored it.
@@ -327,5 +368,5 @@ func (s *Spool) send(ctx context.Context, method, path, contentType string, body
 	if resp.StatusCode/100 == 2 || resp.StatusCode == http.StatusConflict {
 		return nil
 	}
-	return fmt.Errorf("status %d", resp.StatusCode)
+	return statusError(resp.StatusCode)
 }

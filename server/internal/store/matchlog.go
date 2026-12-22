@@ -30,11 +30,14 @@ type span struct {
 type matchSpans struct{ match, result span }
 
 // FileMatchStore appends matches and results to an NDJSON file. Only file
-// offsets of the most recent matches are held in memory.
+// offsets of the most recent matches are held in memory, and the file is
+// rewritten without the older ones once they outnumber the retention.
 type FileMatchStore struct {
 	mu        sync.Mutex
+	dir       string
 	f         *os.File
 	size      int64
+	stale     int // matches in the file that left the index
 	retention int
 	index     map[string]matchSpans
 	order     []string // oldest first
@@ -48,11 +51,12 @@ func OpenFileMatchStore(dir string, o Options) (*FileMatchStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("store: open match log: %w", err)
 	}
-	s := &FileMatchStore{f: f, retention: o.MatchRetention, index: make(map[string]matchSpans)}
+	s := &FileMatchStore{dir: dir, f: f, retention: o.MatchRetention, index: make(map[string]matchSpans)}
 	if err := s.load(); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
+	s.compactLocked()
 	return s, nil
 }
 
@@ -96,7 +100,64 @@ func (s *FileMatchStore) addMatch(id string, at span) {
 	if len(s.order) > s.retention {
 		delete(s.index, s.order[0])
 		s.order = s.order[1:]
+		s.stale++
 	}
+}
+
+// compactLocked rewrites the log once it is mostly stale. A failure keeps the
+// old file and is tried again after as many matches have gone stale.
+func (s *FileMatchStore) compactLocked() {
+	if s.stale <= s.retention {
+		return
+	}
+	s.stale = 0
+	tmp, err := os.CreateTemp(s.dir, tmpPrefix+"matches-*")
+	if err != nil {
+		return
+	}
+	index := make(map[string]matchSpans, len(s.order))
+	var size int64
+	copyLine := func(at span) (span, error) {
+		if at.n == 0 {
+			return at, nil
+		}
+		raw := make([]byte, at.n)
+		if _, err := s.f.ReadAt(raw, at.off); err != nil {
+			return span{}, err
+		}
+		if _, err := tmp.WriteAt(raw, size); err != nil {
+			return span{}, err
+		}
+		moved := span{off: size, n: at.n}
+		size += int64(at.n)
+		return moved, nil
+	}
+	for _, id := range s.order {
+		var e matchSpans
+		if e.match, err = copyLine(s.index[id].match); err != nil {
+			break
+		}
+		if e.result, err = copyLine(s.index[id].result); err != nil {
+			break
+		}
+		index[id] = e
+	}
+	if err == nil {
+		err = tmp.Chmod(0o644)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), filepath.Join(s.dir, MatchLogName))
+	}
+	if err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+		return
+	}
+	_ = s.f.Close()
+	s.f, s.size, s.index = tmp, size, index
 }
 
 func (s *FileMatchStore) appendLocked(line logLine) (span, error) {
@@ -146,6 +207,7 @@ func (s *FileMatchStore) Create(_ context.Context, m Match) error {
 		return err
 	}
 	s.addMatch(m.ID, at)
+	s.compactLocked()
 	return nil
 }
 

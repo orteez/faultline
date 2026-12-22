@@ -208,10 +208,12 @@ async function resolveOnline(matchParamOrJoined: {
 
   // A stored spectate ticket may have expired (60 s): ask for a fresh one, and keep the old if the API says no.
   let ticket = saved?.token ?? "";
+  let refreshTicket: (() => Promise<string>) | undefined;
   if (isSpectatorParam && ticket) {
     const { ApiClient } = await import("./net/api-client.ts");
     const api = new ApiClient({ baseUrl: apiUrlParam });
     ticket = (await api.spectateMatch(matchId).catch(() => null))?.ticket ?? ticket;
+    refreshTicket = async () => (await api.spectateMatch(matchId)).ticket;
   }
 
   const session = new Session();
@@ -226,6 +228,7 @@ async function resolveOnline(matchParamOrJoined: {
     relayUrl,
     matchId,
     token: ticket,
+    refreshTicket,
     role: isSpectatorParam ? "spectator" : "player",
     simVersion: SIM_VERSION,
     contentVersion: CONTENT_VERSION,

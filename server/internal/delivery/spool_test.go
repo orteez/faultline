@@ -113,3 +113,41 @@ func waitFor(t *testing.T, ok func() bool) {
 		}
 	}
 }
+
+// An upload the api will never accept is set aside, not retried forever.
+func TestPermanentFailureIsDeadLettered(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound, http.StatusRequestEntityTooLarge} {
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+		}))
+		cfg := Config{
+			Dir: t.TempDir(), APIURL: api.URL, MinBackoff: 5 * time.Millisecond,
+			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		}
+		s, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { s.Run(ctx); close(done) }()
+		if err := s.Add(record("m_dead")); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool { return s.Depth() == 0 })
+		cancel()
+		<-done
+		api.Close()
+		if s.Failures() != 2 {
+			t.Fatalf("status %d: failures = %d", status, s.Failures())
+		}
+		live, _ := filepath.Glob(filepath.Join(cfg.Dir, "*.json"))
+		dead, _ := filepath.Glob(filepath.Join(cfg.Dir, deadDir, "*.json"))
+		if len(live) != 0 || len(dead) != 1 {
+			t.Fatalf("status %d: spool %v, dead %v", status, live, dead)
+		}
+		if restarted, err := New(cfg); err != nil || restarted.Depth() != 0 {
+			t.Fatalf("reload: %v", err)
+		}
+	}
+}

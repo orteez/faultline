@@ -720,3 +720,69 @@ describe("ApiClient", () => {
     await expect(api.getMatch("MISSING")).rejects.toBeInstanceOf(ApiError);
   });
 });
+
+describe("spectator reconnect tickets", () => {
+  function spectator(refreshTicket: () => Promise<string>) {
+    const sockets: FakeSocket[] = [];
+    const timers = createFakeTimers();
+    const client = new RelayClient({
+      relayUrl: "ws://relay/ws",
+      matchId: "m1",
+      token: "stale",
+      role: "spectator",
+      simVersion: 5,
+      contentVersion: 1,
+      refreshTicket,
+      createSocket: (url) => {
+        const s = new FakeSocket(url);
+        sockets.push(s);
+        return s;
+      },
+      setTimer: timers.setTimer,
+      clearTimer: timers.clearTimer,
+      sessionStorage: null,
+    });
+    client.connect();
+    sockets[0]?.emitOpen();
+    sockets[0]?.emitJson(WELCOME_MSG);
+    sockets[0]?.emitClose();
+    return { client, sockets, timers };
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const helloToken = (socket: FakeSocket) => (JSON.parse(socket.sent[0] as string) as HelloMessage).token;
+
+  it("fetches a fresh ticket before each reconnect", async () => {
+    let issued = 0;
+    const { sockets, timers } = spectator(async () => `fresh-${++issued}`);
+    for (let i = 1; i <= 2; i++) {
+      timers.runNext();
+      await settle();
+      expect(sockets).toHaveLength(i + 1);
+      sockets[i]?.emitOpen();
+      expect(helloToken(sockets[i] as FakeSocket)).toBe(`fresh-${i}`);
+      sockets[i]?.emitClose();
+    }
+  });
+
+  it("retries a failed refresh, then lets the relay decide", async () => {
+    const { sockets, timers } = spectator(async () => {
+      throw new Error("api down");
+    });
+    for (let i = 0; i < 20 && sockets.length === 1; i++) {
+      timers.runNext();
+      await settle();
+      if (i === 0) expect(sockets).toHaveLength(1);
+    }
+    expect(sockets).toHaveLength(2);
+    sockets[1]?.emitOpen();
+    expect(helloToken(sockets[1] as FakeSocket)).toBe("stale");
+  });
+
+  it("does not reconnect when closed during the refresh", async () => {
+    const { client, sockets, timers } = spectator(async () => "fresh");
+    timers.runNext();
+    client.close();
+    await settle();
+    expect(sockets).toHaveLength(1);
+  });
+});

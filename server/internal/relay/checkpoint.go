@@ -33,12 +33,20 @@ func (r *Room) ReportHash(id PlayerID, h protocol.Hash) ([]Event, error) {
 	if r.phase == PhaseForming {
 		return r.reportSetupLocked(s, h.StateHash), nil
 	}
+	s.lastHash = max(s.lastHash, h.Tick)
+	// This report may show that a pending result claim is false.
+	if over := r.evaluateResultLocked(); over != nil {
+		return over, nil
+	}
 	if s.ai {
 		// Not a vote; a matching recent checkpoint hands the slot back.
 		_ = r.claimLocked(id, s, h.Tick, h.StateHash)
 		return nil, nil
 	}
 	cp := r.checkpointLocked(h.Tick)
+	if _, ok := cp.reports[id]; ok {
+		return nil, nil // the first report stands
+	}
 	cp.reports[id] = h.StateHash
 	if cp.judged {
 		return r.lateReportLocked(id, h.Tick, cp), nil
@@ -140,6 +148,7 @@ func (r *Room) judgeLocked(tick uint32) []Event {
 		return r.noContestLocked(tick, hs)
 	}
 	cp.judged, cp.hash = true, want
+	r.judged = max(r.judged, tick)
 	var evs []Event
 	var outliers []int
 	for _, h := range hs {
@@ -254,12 +263,13 @@ func (r *Room) claimLocked(id PlayerID, s *slot, tick, hash uint32) error {
 		return nil
 	}
 	s.claim = &Snapshot{Tick: tick, Hash: hash}
-	voters := slices.ContainsFunc(r.slots, func(q *slot) bool { return q.claimed && !q.ai && q.connected })
-	if !voters {
+	// A briefly disconnected human is still a voter.
+	voters := slices.ContainsFunc(r.slots, func(q *slot) bool { return q.claimed && !q.ai })
+	if cp := r.checkpointLocked(tick); !voters && len(cp.reports) == 0 {
 		// Nobody left to judge against: the returning client is the authority.
-		cp := r.checkpointLocked(tick)
 		cp.judged, cp.hash = true, hash
 		cp.reports[id] = hash
+		r.judged = max(r.judged, tick)
 		r.settleLocked(tick, hash)
 	}
 	return nil
@@ -298,9 +308,12 @@ func (r *Room) StoreSnapshot(id PlayerID, tick, hash uint32, data []byte) error 
 	if r.phase != PhaseRunning {
 		return ErrNotStarted
 	}
-	if tick == 0 || tick%r.cfg.HashInterval != 0 || tick > r.nextTurn || len(data) == 0 || len(data) > maxSnapshotBytes {
+	// Only the slot that was asked, for the tick asked, once: anyone else could
+	// fill the ring with garbage.
+	if tick == 0 || tick != s.askedSnap || tick > r.nextTurn || len(data) == 0 || len(data) > maxSnapshotBytes {
 		return ErrSnapshotInvalid
 	}
+	s.askedSnap = 0
 	snap := &Snapshot{Tick: tick, Hash: hash, Data: append([]byte(nil), data...)}
 	cp := r.checkpoints[tick]
 	switch {

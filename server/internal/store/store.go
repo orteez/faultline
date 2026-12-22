@@ -23,18 +23,25 @@ var (
 	ErrInvalidID = errors.New("store: invalid id")
 )
 
-// Kind is a blob namespace. It also sets the eviction order: when the quota is
-// full, KindReplay blobs (all casual today) go first, oldest first, and
-// KindDesync blobs go only when no replay is left.
+// Kind is a blob namespace with its own share of the quota. KindReplay and
+// KindDesync hold trusted data: replays from the relay, and desync reports a
+// signed-in player filed for a known match. The player kinds hold whatever
+// anyone else sends; they are the only blobs ever evicted to make room for
+// another kind.
 type Kind string
 
 const (
-	KindReplay Kind = "replay"
-	KindDesync Kind = "desync"
+	KindReplay       Kind = "replay"
+	KindDesync       Kind = "desync"
+	KindPlayer       Kind = "player"        // player replay uploads
+	KindPlayerDesync Kind = "player-desync" // uncorroborated desync reports
 )
 
-// evictionOrder lists kinds from first-evicted to last-evicted.
-var evictionOrder = []Kind{KindReplay, KindDesync}
+// kinds lists every kind, the player ones first.
+var kinds = []Kind{KindPlayer, KindPlayerDesync, KindReplay, KindDesync}
+
+// playerKinds are evicted when the total quota is full.
+var playerKinds = kinds[:2]
 
 const (
 	// DefaultQuotaBytes is the default disk quota (ADR-0031).
@@ -46,9 +53,11 @@ const (
 	// blobs cannot use unbounded disk blocks and index memory.
 	BlobOverhead int64 = 4096
 
-	// desyncShare caps desync reports at quota/desyncShare, so a flood of
-	// reports cannot push out every replay.
+	// desyncShare reserves quota/desyncShare for desync reports: replays get the
+	// rest, so neither can push the other out.
 	desyncShare = 10
+	// playerShare caps each player kind at quota/playerShare.
+	playerShare = 20
 
 	maxIDLen = 64
 )
@@ -144,7 +153,7 @@ func ValidID(id string) bool {
 }
 
 func validKey(kind Kind, id string) error {
-	if (kind != KindReplay && kind != KindDesync) || !ValidID(id) {
+	if !slices.Contains(kinds, kind) || !ValidID(id) {
 		return ErrInvalidID
 	}
 	return nil

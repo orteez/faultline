@@ -26,7 +26,7 @@ func newQuotaIndex(quota int64) *quotaIndex {
 		order: make(map[Kind]*list.List),
 		byID:  make(map[Kind]map[string]*list.Element),
 	}
-	for _, k := range evictionOrder {
+	for _, k := range kinds {
 		q.order[k] = list.New()
 		q.byID[k] = make(map[string]*list.Element)
 	}
@@ -47,10 +47,14 @@ func (q *quotaIndex) total() int64 {
 }
 
 func (q *quotaIndex) kindLimit(kind Kind) int64 {
-	if kind == KindDesync {
+	switch kind {
+	case KindDesync:
 		return q.quota / desyncShare
+	case KindReplay:
+		return q.quota - q.quota/desyncShare
+	default:
+		return q.quota / playerShare
 	}
-	return q.quota
 }
 
 // add appends a blob as the newest of its kind, replacing any entry with the
@@ -88,7 +92,7 @@ func (q *quotaIndex) reserve(kind Kind, id string, charge int64, drop func(Kind,
 	}
 	for q.total()-old+charge > q.quota {
 		evicted := false
-		for _, victim := range evictionOrder {
+		for _, victim := range playerKinds {
 			err := q.evictOldest(victim, kind, id, drop)
 			if err == nil {
 				evicted = true

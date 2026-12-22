@@ -128,7 +128,7 @@ func RunBlobStore(t *testing.T, factory BlobFactory) {
 	})
 
 	t.Run("quota evicts oldest replay first", func(t *testing.T) {
-		s := open(t, 3*unit)
+		s := open(t, 4*unit)
 		for i := range 5 {
 			put(t, s, store.KindReplay, fmt.Sprintf("r%d", i), blob(100))
 		}
@@ -155,8 +155,38 @@ func RunBlobStore(t *testing.T, factory BlobFactory) {
 			put(t, s, store.KindReplay, fmt.Sprintf("r%d", i), blob(100))
 		}
 		present(t, s, store.KindDesync, "d0")
-		if n, _ := s.Count(ctx, store.KindReplay); n != 19 {
-			t.Fatalf("replays = %d, want 19", n)
+		if n, _ := s.Count(ctx, store.KindReplay); n != 18 {
+			t.Fatalf("replays = %d, want 18", n)
+		}
+	})
+
+	t.Run("player blobs are capped and evicted first", func(t *testing.T) {
+		s := open(t, 40*unit)
+		put(t, s, store.KindReplay, "old", blob(100))
+		for i := range 5 {
+			put(t, s, store.KindPlayer, fmt.Sprintf("p%d", i), blob(100))
+			put(t, s, store.KindPlayerDesync, fmt.Sprintf("q%d", i), blob(100))
+		}
+		for _, kind := range []store.Kind{store.KindPlayer, store.KindPlayerDesync} {
+			if n, _ := s.Count(ctx, kind); n != 2 {
+				t.Fatalf("%s = %d, want 2", kind, n)
+			}
+		}
+		// Fill both trusted shares: the player blobs make room.
+		for i := range 4 {
+			put(t, s, store.KindDesync, fmt.Sprintf("d%d", i), blob(100))
+		}
+		for i := range 35 {
+			put(t, s, store.KindReplay, fmt.Sprintf("r%d", i), blob(100))
+		}
+		present(t, s, store.KindReplay, "old")
+		present(t, s, store.KindDesync, "d0")
+		if n, _ := s.Count(ctx, store.KindPlayer); n != 0 {
+			t.Fatalf("player blobs = %d, want 0", n)
+		}
+		// And a player blob cannot evict any of it.
+		if err := s.Put(ctx, store.KindPlayer, "late", blob(100)); !errors.Is(err, store.ErrNoSpace) {
+			t.Fatalf("err = %v, want ErrNoSpace", err)
 		}
 	})
 
@@ -183,7 +213,7 @@ func RunBlobStore(t *testing.T, factory BlobFactory) {
 	})
 
 	t.Run("concurrent writes", func(t *testing.T) {
-		s := open(t, 8*unit)
+		s := open(t, 9*unit)
 		var wg sync.WaitGroup
 		for w := range 8 {
 			wg.Add(1)

@@ -336,7 +336,8 @@ func TestResumeSnapshotRejectAndHandBack(t *testing.T) {
 }
 
 func TestMatchResultEndsAndSpools(t *testing.T) {
-	h := newHarness(t, func(o *Options) { o.EndLinger = 200 * time.Millisecond })
+	// No checkpoint is judged after tick 0, so the claim cannot arrive too late.
+	h := newHarness(t, func(o *Options) { o.EndLinger, o.Room.HashInterval = 200*time.Millisecond, 1000 })
 	a, b, _, _ := h.seat(descriptor("m-end"))
 	gate(t, h.ctx, a, b)
 	ca, cb := player(h.ctx, a, same), player(h.ctx, b, same)
