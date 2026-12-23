@@ -9,9 +9,11 @@ const FC_OPTS = {
   numRuns: Number(process.env.FC_NUM_RUNS || 300),
   seed: Number(process.env.FC_SEED || 20261216),
 };
+// A run costs ~0.05 ms, so 1 ms per run leaves room for a slow CI runner. Vitest's default is 5 s.
+const PROPERTY_TIMEOUT_MS = Math.max(5_000, FC_OPTS.numRuns);
 
 // The FLR2 codec itself is property-tested in @faultline/protocol.
-describe("replay fuzz & property tests (ADR-0022)", () => {
+describe("replay fuzz & property tests (ADR-0022)", { timeout: PROPERTY_TIMEOUT_MS }, () => {
   it("parseReplayDoc is total on arbitrary JS values", () => {
     fc.assert(
       fc.property(fc.anything({ maxDepth: 4 }), (raw) => {
