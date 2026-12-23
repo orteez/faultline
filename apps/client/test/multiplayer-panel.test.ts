@@ -486,6 +486,56 @@ describe("MultiplayerPanel coop bots", () => {
   });
 });
 
+describe("MultiplayerPanel ready button", () => {
+  const originalDocument = globalThis.document;
+  afterEach(() => {
+    Object.defineProperty(globalThis, "document", { value: originalDocument, configurable: true, writable: true });
+  });
+
+  it("writes the label only when it changes, so a poll cannot swallow a click in WebKit", () => {
+    const { document, body } = createFakeDom();
+    Object.defineProperty(globalThis, "document", { value: document, configurable: true, writable: true });
+    const panel = new MultiplayerPanel({});
+    const lobby = (ready: boolean): Lobby => ({
+      matchId: "m",
+      joinCode: "ABCDEF",
+      mapId: "snow-ridge",
+      mode: "1v1",
+      disasters: "off",
+      maxPlayers: 2,
+      playerCount: 1,
+      status: "open",
+      slots: [
+        { slot: 0, team: 0, occupied: true, ready, host: true, leader: "terra" },
+        { slot: 1, team: 1, occupied: false, ready: false, host: false },
+      ],
+      yourSlot: 0,
+    });
+    const modal = must(
+      body.children.find((el) => el.id === "multiplayer-modal"),
+      "multiplayer modal",
+    );
+    const button = must(findEls(modal, (el) => el.textContent === "Ready")[0], "ready button");
+    const writes: string[] = [];
+    let label = "Ready";
+    Object.defineProperty(button, "textContent", {
+      get: () => label,
+      set: (value: string) => {
+        label = value;
+        writes.push(value);
+      },
+    });
+
+    panel.setLobbyState({ joinCode: "ABCDEF", lobby: lobby(false) });
+    panel.setLobbyState({ lobby: lobby(false) });
+    expect(writes).toEqual([]);
+    panel.setLobbyState({ lobby: lobby(true) });
+    panel.setLobbyState({ lobby: lobby(true) });
+    expect(writes).toEqual(["Not ready"]);
+    panel.dispose();
+  });
+});
+
 describe("formatDisasterBanner", () => {
   it("hides banner when disaster is null", () => {
     expect(formatDisasterBanner(null)).toEqual({
