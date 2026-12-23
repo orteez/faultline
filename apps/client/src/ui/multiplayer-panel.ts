@@ -977,7 +977,9 @@ export class MultiplayerPanel {
     if (!lobby || !this.slotList || !this.readyBtn || !this.launchBtn || !this.lobbyStatusEl) return;
     const view = formatLobby(lobby);
     this.lobbyStatusEl.textContent = view.statusText;
-    this.readyBtn.textContent = view.ready ? "Not ready" : "Ready";
+    // WebKit drops a click when the pressed button's text node is replaced, so a poll must not rewrite the same label.
+    const readyLabel = view.ready ? "Not ready" : "Ready";
+    if (this.readyBtn.textContent !== readyLabel) this.readyBtn.textContent = readyLabel;
     this.launchBtn.style.display = view.isHost ? "inline-flex" : "none";
     this.launchBtn.disabled = !view.canLaunch;
     this.launchBtn.style.opacity = view.canLaunch ? "1" : "0.55";
