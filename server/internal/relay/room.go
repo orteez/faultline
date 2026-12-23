@@ -178,9 +178,7 @@ type slot struct {
 	locked    bool // stays with the AI
 	lastSeen  time.Time
 	bucket    *tokenBucket
-	srtt      time.Duration // smoothed RTT (RFC 6298 style)
-	rttvar    time.Duration
-	hasRTT    bool
+	rtts      []time.Duration // last rttWindow RTT samples, oldest first
 	logBytes  int
 
 	token     [32]byte // SHA-256 of the current resume token
@@ -714,28 +712,43 @@ func (r *Room) ObserveRTT(id PlayerID, rtt time.Duration) {
 		return
 	}
 	s.lastSeen = r.clock.Now()
-	if !s.hasRTT {
-		s.srtt, s.rttvar, s.hasRTT = rtt, rtt/2, true
-		return
+	if len(s.rtts) == rttWindow {
+		s.rtts = slices.Delete(s.rtts, 0, 1)
 	}
-	diff := s.srtt - rtt
-	if diff < 0 {
-		diff = -diff
+	s.rtts = append(s.rtts, rtt)
+}
+
+// RTT samples behind the adaptive delay. Probes run once a second, so the window
+// covers 20 s. A lost packet stalls the TCP stream and inflates a few samples up
+// to several times the real RTT; those must not raise everyone's input delay.
+const (
+	rttWindow     = 20
+	rttOutliers   = 5 // highest samples ignored
+	rttMinSamples = 3 // below this one stalled probe could still set the delay
+)
+
+// steadyRTT returns the slot's RTT without loss spikes: the highest sample left
+// after dropping the rttOutliers highest, or the lowest one while the window is
+// still short.
+func (s *slot) steadyRTT() (time.Duration, bool) {
+	n := len(s.rtts)
+	if n < rttMinSamples {
+		return 0, false
 	}
-	s.rttvar = (3*s.rttvar + diff) / 4
-	s.srtt = (7*s.srtt + rtt) / 8
+	sorted := slices.Sorted(slices.Values(s.rtts))
+	return sorted[max(n-1-rttOutliers, 0)], true
 }
 
 // targetDelay: commands need one uplink + one downlink before the client
-// must simulate the turn, i.e. ~1 RTT, plus jitter margin and one tick of
-// slack for relay batching. Uses the worst human player.
+// must simulate the turn, i.e. ~1 RTT, plus one tick of slack for relay
+// batching and jitter. Uses the worst human player.
 func (r *Room) targetDelay() int {
 	var worst time.Duration
 	for _, s := range r.slots {
-		if s.ai || !s.hasRTT {
+		if s.ai {
 			continue
 		}
-		if v := s.srtt + 2*s.rttvar; v > worst {
+		if v, ok := s.steadyRTT(); ok && v > worst {
 			worst = v
 		}
 	}

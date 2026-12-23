@@ -49,11 +49,19 @@ The protocol is transport-agnostic: the same frames go over any byte stream.
 Input delay `D` (ticks) is chosen by the relay and announced in every `TURN` header:
 
 ```
-D = clamp(ceil((rtt_p90_max / 2 + jitter_p90_max + 10 ms) / 50 ms), 3, 12)   // default 3 (floor = brief §2)
+D = clamp(ceil(rtt_steady_max / 50 ms) + 1, 3, 12)   // default 3 (floor = brief §2)
 ```
 
-- `rtt_p90_max` is the worst player's p90 RTT over a 5 s sliding window (from `PING`/`PONG` every 500 ms).
-- `D` rises immediately to the target and fall by −1 at most every 5 s, so it changes smoothly.
+- `rtt_steady_max` is the worst player's steady RTT: the sixth highest of their last 20 samples (`PING`/`PONG` every
+  second). The five highest are ignored because a lost packet stalls the TCP stream and inflates a few samples to
+  several times the real RTT. While the window is short the lowest samples count, and none do before the third.
+- The full RTT counts, not half: the client stamps a command from the last turn it received, so the command needs that
+  turn's downlink plus its own uplink. The extra tick covers relay batching and jitter.
+- A `D` that is too low is cheap, because a late command moves to the next open turn (§1). A `D` that is too high delays
+  every command of every player.
+- *Amended 2026-12-23.* The original formula used half the p90 RTT over 5 s. The relay used smoothed RTT + 2 × variance,
+  which reached 8–12 ticks in the soak below, where the real RTT needs 3.
+- `D` rises immediately to the target and falls by −1 at most every 5 s, so it changes smoothly.
 - Local feedback is instant: selection, move markers, UI sounds and "ghost" orders render on the
   main thread at once. Only the sim effect waits for `D`.
 - Spectators receive turns with a fixed extra delay (ADR-0014), so `D` ignores them.
