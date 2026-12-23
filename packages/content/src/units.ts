@@ -280,7 +280,7 @@ export const UNITS: readonly UnitDef[] = [
     damage: 55,
     damageType: "acid",
     attackTicks: 28,
-    rangeM: 22,
+    rangeM: 24,
     sightM: 28,
     speedCmps: 520,
   },

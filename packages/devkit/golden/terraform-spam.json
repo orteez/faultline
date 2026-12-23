@@ -4,8 +4,8 @@
   "description": "Both players spam raise/lower edits (incl. anchor-zone rejections) while units move.",
   "versions": {
     "sim": 7,
-    "protocol": 2,
-    "content": 2229505867
+    "protocol": 4,
+    "content": 2157507051
   },
   "seed": 1001,
   "mode": "1v1",
