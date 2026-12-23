@@ -42,6 +42,7 @@ export type Difficulty = (typeof DIFFICULTY_NAMES)[number];
 
 const EASY_ORDER: readonly string[] = ["barracks", "extractor"];
 const NORMAL_MAIN: readonly string[] = ["extractor", "reactor", "barracks", "reactor", "foundry"];
+const NORMAL_EXP: readonly string[] = [...NORMAL_MAIN, "extractor", "extractor", "reactor"];
 const HARD_MAIN: readonly string[] = ["extractor", "extractor", "reactor", "reactor", "foundry"];
 const HARD_EXP: readonly string[] = [...HARD_MAIN, "extractor", "extractor", "reactor", "reactor", "foundry"];
 const BRUTAL_MAIN: readonly string[] = HARD_MAIN;
@@ -483,6 +484,22 @@ function handleExpansion(view: BotView, ctx: BotContext, plan: Plan, maxHubs: nu
   return escortId;
 }
 
+/**
+ * True while the bot should bank supply for its next hub instead of training: it is tier 2, has
+ * a defending force of `minArmyValue` and is not under attack. Without this, production spends
+ * every coin first and the hub is never affordable.
+ */
+function savingForHub(view: BotView, maxHubs: number, minArmyValue: number, underAttack: boolean): boolean {
+  return (
+    !underAttack &&
+    view.tier >= 2 &&
+    view.myHubs(false).length < maxHubs &&
+    view.supply < view.buildingCost("hub") &&
+    view.armyValue() >= minArmyValue &&
+    view.pads().some((p) => !p.claimed)
+  );
+}
+
 function sendArmyExcluding(view: BotView, plan: Plan, army: readonly number[], excludeId: number, to: CellPoint): void {
   const list = excludeId >= 0 ? army.filter((id) => id !== excludeId) : army;
   if (list.length > 0) sendArmy(view, plan, list, to);
@@ -534,9 +551,14 @@ export function normal(view: BotView, ctx: BotContext): Command[] {
   if (!shouldThink(view, ctx, 12)) return [];
   const plan = newPlan(view);
   const mainDone = followBuildOrder(view, plan, NORMAL_MAIN);
+  const army = view.myArmy();
+  const threat = threatAtHome(view, 24);
+  let expander = -1;
   if (mainDone) {
     if (view.tier < 2) tryUpgrade(view, plan);
     if (view.tier >= 2) {
+      if (view.myHubs(false).length < 2) expander = handleExpansion(view, ctx, plan, 2, 2);
+      else followBuildOrder(view, plan, NORMAL_EXP);
       if (count(view, "turret_ground") < 1) tryBuild(view, plan, "turret_ground");
       if (view.pop + 8 >= view.popCap && count(view, "reactor") < 3) tryBuild(view, plan, "reactor");
     }
@@ -548,7 +570,7 @@ export function normal(view: BotView, ctx: BotContext): Command[] {
       enemy.air >= 2
         ? ["mainTank", "antiAir", "artillery", "mainTank"]
         : ["mainTank", "artillery", "mainTank", "starterInfantry"];
-    produce(view, plan, roles, 2);
+    if (!savingForHub(view, 2, num(ctx, "expandValue", 1400), threat !== null)) produce(view, plan, roles, 2);
   } else if (!mainDone && view.myArmy().length < 4) {
     produce(view, plan, ["starterInfantry"], 1);
   }
@@ -562,24 +584,22 @@ export function normal(view: BotView, ctx: BotContext): Command[] {
     runTerraformPlays(view, ctx, plan, ["plateau", "ridge", "ramp"], 0.35, 2, 60);
   }
 
-  const army = view.myArmy();
-  const threat = threatAtHome(view, 24);
   const contest = threat ? null : controlThreat(view);
-  const pushSize = num(ctx, "pushSize", 10);
-  if (threat) sendArmy(view, plan, army, threat);
-  else if (contest) sendArmy(view, plan, army, contest);
+  const pushSize = num(ctx, "pushSize", 20);
+  if (threat) sendArmyExcluding(view, plan, army, expander, threat);
+  else if (contest) sendArmyExcluding(view, plan, army, expander, contest);
   else if (
-    view.armyValue() >= 2200 ||
+    view.armyValue() >= num(ctx, "attackValue", 3200) ||
     army.length >= pushSize ||
-    view.tick >= num(ctx, "pushTick", 20 * 60 * 6) ||
+    view.tick >= num(ctx, "pushTick", 20 * 60 * 9) ||
     ctx.mem.attacking
   ) {
     ctx.mem.attacking = view.armyValue() >= 900;
     const t = attackTarget(view);
-    if (t) sendArmy(view, plan, army, t);
+    if (t) sendArmyExcluding(view, plan, army, expander, t);
   } else {
     const cp = army.length >= 4 ? nearestOpenControlPoint(view, stagingPoint(view, 0.5)) : null;
-    sendArmy(view, plan, army, cp ?? stagingPoint(view, 0.35));
+    sendArmyExcluding(view, plan, army, expander, cp ?? stagingPoint(view, 0.35));
   }
 
   castPowers(view, plan);
@@ -612,6 +632,7 @@ export function hard(view: BotView, ctx: BotContext): Command[] {
   }
 
   const army = view.myArmy();
+  const threat = threatAtHome(view, 26);
   if (view.tier >= 2) {
     const t3Cost = view.sim.content.tuning.tierUpgradeCostSupply[1] ?? 600;
     const savingT3 =
@@ -620,7 +641,8 @@ export function hard(view: BotView, ctx: BotContext): Command[] {
       view.power >= view.reactorsForNextTier() &&
       view.armyValue() >= 1800 &&
       plan.supply < t3Cost;
-    if (!savingT3 && !tryTrainSuper(view, plan, army.length, 6)) {
+    const savingHub = savingForHub(view, 2, num(ctx, "expandValue", 1400), threat !== null);
+    if (!savingHub && !savingT3 && !tryTrainSuper(view, plan, army.length, 6)) {
       produce(view, plan, counterRoles(view, enemy, false), 3);
     }
   } else if (!mainDone && army.length < 4) {
@@ -636,13 +658,16 @@ export function hard(view: BotView, ctx: BotContext): Command[] {
     runTerraformPlays(view, ctx, plan, ["plateau", "flank", "ridge"], 0.38, 2, 60);
   }
 
-  const threat = threatAtHome(view, 26);
   const contest = threat ? null : controlThreat(view);
   if (threat) {
     sendArmyExcluding(view, plan, army, expander, threat);
   } else if (contest) {
     sendArmyExcluding(view, plan, army, expander, contest);
-  } else if (view.armyValue() >= 2200 || view.tick >= num(ctx, "pushTick", 20 * 60 * 5) || ctx.mem.attacking) {
+  } else if (
+    view.armyValue() >= num(ctx, "attackValue", 3200) ||
+    view.tick >= num(ctx, "pushTick", 20 * 60 * 9) ||
+    ctx.mem.attacking
+  ) {
     ctx.mem.attacking = view.armyValue() >= 1000;
     const t = attackTarget(view);
     if (t) sendArmyExcluding(view, plan, army, expander, t);
@@ -695,7 +720,8 @@ export function brutal(view: BotView, ctx: BotContext): Command[] {
       view.power >= view.reactorsForNextTier() &&
       view.armyValue() >= 1400 &&
       plan.supply < t3Cost;
-    if (!savingT3) {
+    const savingHub = savingForHub(view, 2, num(ctx, "expandValue", 1400), threat !== null);
+    if (!savingHub && !savingT3) {
       const savingSuper = threat ? false : tryTrainSuper(view, plan, army.length, 5);
       if (!savingSuper) {
         produce(view, plan, counterRoles(view, enemy, true), 4);
@@ -719,7 +745,11 @@ export function brutal(view: BotView, ctx: BotContext): Command[] {
     sendArmyExcluding(view, plan, army, expander, threat);
   } else if (contest) {
     sendArmyExcluding(view, plan, army, expander, contest);
-  } else if (view.armyValue() >= 2000 || view.tick >= num(ctx, "pushTick", 20 * 60 * 4) || ctx.mem.attacking) {
+  } else if (
+    view.armyValue() >= num(ctx, "attackValue", 3200) ||
+    view.tick >= num(ctx, "pushTick", 20 * 60 * 9) ||
+    ctx.mem.attacking
+  ) {
     ctx.mem.attacking = view.armyValue() >= 900;
     const t = attackTarget(view);
     if (t) sendArmyExcluding(view, plan, army, expander, t);

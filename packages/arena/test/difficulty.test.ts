@@ -102,6 +102,19 @@ describe("AI difficulty ladder (easy, normal, hard, brutal)", () => {
     }
   });
 
+  it.each(["normal", "hard", "brutal"] as const)("bot %s saves up for and builds a second base", (difficulty) => {
+    const hubs = [1, 2, 3].flatMap((seed) =>
+      runMatch({
+        seed,
+        players: [
+          { leader: "terra", bot: difficulty },
+          { leader: "terra", bot: difficulty },
+        ],
+      }).stats.map((s) => s.buildingsBuilt.hub ?? 0),
+    );
+    expect(Math.max(...hubs)).toBeGreaterThan(0);
+  });
+
   it("hard beats easy >= 6/8 and brutal beats easy >= 5/6 across paired slots", () => {
     const runPaired = (strong: "hard" | "brutal", seeds: readonly number[]) => {
       let wins = 0;
