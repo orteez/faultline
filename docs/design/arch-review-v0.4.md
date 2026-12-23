@@ -14,8 +14,7 @@ Fix F1–F9 before inviting players. ADR-0026, 0028 and 0029 cover them and shou
 ## Status on `feat/v0.4-online-hardening`
 
 The findings below describe commit `9453b89`. F1–F12 are addressed on this branch; F13 (online bots, ADR-0032) is not yet.
-Still open: the arena balance and match-length gates, the bot-match half of the v0.3 desync gate (10k matches in
-CI nightly), and the gaps in ADR verification listed in `tests/determinism-e2e/real-relay` (reconnect at tick 24,500, spectating at minute 21, a corrupted
+Still open: the arena balance and match-length gates, and the gaps in ADR verification listed in `tests/determinism-e2e/real-relay` (reconnect at tick 24,500, spectating at minute 21, a corrupted
 snapshot, an altered map, upload retry and SIGTERM in a browser).
 
 ### Desync gate rerun (2026-12-23, `eac1525`)
@@ -26,6 +25,7 @@ agreed between the two browsers of each match, and the relay rejected no hashes.
 - Half the matches mixed Chromium, Firefox and WebKit; half were 1v1 and half co-op with two hosted bots.
 - Each ran 2,400 ticks (2 minutes) with chaos disasters and the arena's `rush` bot playing both human slots.
 - Not covered: full-length matches, a bad network, or real Safari. It ran on one Linux machine.
+- The gate's other half, 10k bot matches a night, is `scripts/bot-match-gate.ts` in the Nightly workflow.
 
 ## Findings
 
