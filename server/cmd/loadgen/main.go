@@ -28,22 +28,26 @@ func main() {
 		dropPct   = flag.Float64("drop-pct", 0, "uplink submit drop percentage (0..100)")
 		maxP99Ms  = flag.Float64("max-p99-ms", defaultMaxP99Ms, "maximum allowed turn latency p99 in ms")
 		maxGapMs  = flag.Float64("max-gap-ms", defaultMaxGapMs, "maximum allowed inter-turn gap in ms")
+		longGapMs = flag.Float64("long-gap-ms", 0, "count inter-turn gaps above this many ms against -max-long-gaps (0 = off)")
+		longGaps  = flag.Int("max-long-gaps", 0, "long gaps allowed across all clients when -long-gap-ms is set")
 		asJSON    = flag.Bool("json", false, "print report as JSON")
 	)
 	flag.Parse()
 
 	cfg := Config{
-		Addr:      *addr,
-		InProcess: *inProcess,
-		Matches:   *matches,
-		Players:   *players,
-		Duration:  *duration,
-		CmdRateHz: *cmdRate,
-		Delay:     time.Duration(*delayMs * float64(time.Millisecond)),
-		Jitter:    time.Duration(*jitterMs * float64(time.Millisecond)),
-		DropPct:   *dropPct,
-		MaxP99Ms:  *maxP99Ms,
-		MaxGapMs:  *maxGapMs,
+		Addr:        *addr,
+		InProcess:   *inProcess,
+		Matches:     *matches,
+		Players:     *players,
+		Duration:    *duration,
+		CmdRateHz:   *cmdRate,
+		Delay:       time.Duration(*delayMs * float64(time.Millisecond)),
+		Jitter:      time.Duration(*jitterMs * float64(time.Millisecond)),
+		DropPct:     *dropPct,
+		MaxP99Ms:    *maxP99Ms,
+		MaxGapMs:    *maxGapMs,
+		LongGapMs:   *longGapMs,
+		MaxLongGaps: *longGaps,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -76,10 +80,10 @@ func printSummary(r Report) {
 		status = "FAIL"
 	}
 	fmt.Printf("[%s] matches=%d players=%d dur=%.2fs turns=%d cmds=%d desyncs=%d errors=%d "+
-		"p50=%.2fms p95=%.2fms p99=%.2fms maxGap=%.2fms slip=%.2fms goroutines=%d heap=%.2fMB\n",
+		"p50=%.2fms p95=%.2fms p99=%.2fms maxGap=%.2fms longGaps=%d slip=%.2fms goroutines=%d heap=%.2fMB\n",
 		status, r.Matches, r.PlayersPerMatch, r.DurationSec, r.TurnsReceived, r.CommandsSent,
 		r.Desyncs, r.Errors, r.TurnLatencyP50Ms, r.TurnLatencyP95Ms, r.TurnLatencyP99Ms,
-		r.MaxTurnGapMs, r.ClockSlipMs, r.Goroutines, r.HeapMB)
+		r.MaxTurnGapMs, r.LongGaps, r.ClockSlipMs, r.Goroutines, r.HeapMB)
 	if len(r.Violations) > 0 {
 		fmt.Printf("violations: %s\n", strings.Join(r.Violations, "; "))
 	}

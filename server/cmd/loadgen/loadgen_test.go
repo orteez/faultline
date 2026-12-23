@@ -95,3 +95,43 @@ func TestLoadgenDetectsStall(t *testing.T) {
 		t.Fatalf("expected non-empty violations when broadcast stall is injected (%+v)", rep)
 	}
 }
+
+func TestLongGapBudget(t *testing.T) {
+	cfg := Config{MaxP99Ms: 1000, MaxGapMs: 1000, LongGapMs: 300, MaxLongGaps: 25}
+	run := func(maxGapMs float64, longGaps ...uint64) Report {
+		results := make([]clientStats, len(longGaps))
+		for i, n := range longGaps {
+			results[i] = clientStats{turnsReceived: 1, maxGapMs: maxGapMs, longGaps: n}
+		}
+		return buildReport(cfg, 1, results, 0, 0)
+	}
+	if rep := run(380, 13, 12); !rep.Passed || rep.LongGaps != 25 {
+		t.Fatalf("a run at the budget must pass (%+v)", rep)
+	}
+	if rep := run(380, 13, 13); rep.Passed {
+		t.Fatalf("a run over the budget must fail (%+v)", rep)
+	}
+	if rep := run(1001, 1); rep.Passed {
+		t.Fatalf("one gap over the hard limit must fail (%+v)", rep)
+	}
+}
+
+func TestLongGapsCountedPerClient(t *testing.T) {
+	rep, err := Run(context.Background(), Config{
+		InProcess:   true,
+		Matches:     1,
+		Players:     2,
+		Duration:    1500 * time.Millisecond,
+		MaxP99Ms:    1000,
+		MaxGapMs:    1000,
+		LongGapMs:   300,
+		MaxLongGaps: 1,
+		InjectStall: 400 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if rep.LongGaps != 2 || rep.Passed {
+		t.Fatalf("one 400 ms stall must count once per client and exceed a budget of 1 (%+v)", rep)
+	}
+}

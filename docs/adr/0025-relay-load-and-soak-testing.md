@@ -12,7 +12,7 @@ ADR-0010 makes two claims the relay has never been measured against:
 
 - capacity: "one relay core handles hundreds of matches", with a 50 ms turn clock that must not slip;
 - resilience: a netem soak of 6 clients at 80 ms ± 20 ms and 1% loss for 15 minutes must give 0 desyncs, an input
-  delay `D` ≤ 4 and no turn gap > 300 ms at the clients.
+  delay `D` ≤ 4 and no turn gap > 300 ms at the clients (ADR-0010 has since replaced the gap limit with a budget).
 
 `server/internal/relay/room_test.go` tests room logic in-process. Nothing drives the relay over real WebSockets with
 many concurrent matches, and nothing injects latency, jitter or loss. Both matter before the v0.3 multiplayer alpha,
@@ -63,7 +63,8 @@ over real WebSockets, and use it for a capacity benchmark and a network-impairme
 
 ## Verification
 
-- The soak with the ADR-0010 profile passes: 0 desyncs, `D` ≤ 4, no client turn gap > 300 ms over 15 minutes.
+- The soak with the ADR-0010 profile passes: 0 desyncs, `D` ≤ 4, and over 15 minutes at most 25 client turn
+  gaps > 300 ms and none > 1000 ms (the budget and its reasoning are in ADR-0010).
 - Capacity: ≥ 200 concurrent 1v1 matches on one core at p99 turn latency < 20 ms (the "hundreds of matches" claim);
   the nightly fails on a > 20% drop against the last 7-day median.
 - Loadgen detects an injected relay bug (an artificial 100 ms stall in turn broadcast) as a slip alarm.

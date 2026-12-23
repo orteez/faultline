@@ -53,6 +53,8 @@ type Config struct {
 	DropPct     float64       // uplink Submit drop percentage (0..100)
 	MaxP99Ms    float64       // pass threshold for turn-latency p99 (default 20)
 	MaxGapMs    float64       // pass threshold for max inter-turn gap (default 300)
+	LongGapMs   float64       // count gaps above this as long gaps (0 disables the budget)
+	MaxLongGaps int           // long gaps allowed across all clients when LongGapMs > 0
 	InjectStall time.Duration // artificial broadcast stall injected via loopback proxy
 }
 
@@ -69,6 +71,7 @@ type Report struct {
 	TurnLatencyP95Ms float64  `json:"turnLatencyP95Ms"`
 	TurnLatencyP99Ms float64  `json:"turnLatencyP99Ms"`
 	MaxTurnGapMs     float64  `json:"maxTurnGapMs"`
+	LongGaps         uint64   `json:"longGaps"`
 	ClockSlipMs      float64  `json:"clockSlipMs"`
 	Goroutines       int      `json:"goroutines"`
 	HeapMB           float64  `json:"heapMb"`
@@ -125,6 +128,12 @@ func (c Config) validate() error {
 	}
 	if c.MaxGapMs < 0 {
 		return fmt.Errorf("loadgen: max-gap-ms must be >= 0 (got %g)", c.MaxGapMs)
+	}
+	if c.LongGapMs < 0 {
+		return fmt.Errorf("loadgen: long-gap-ms must be >= 0 (got %g)", c.LongGapMs)
+	}
+	if c.MaxLongGaps < 0 {
+		return fmt.Errorf("loadgen: max-long-gaps must be >= 0 (got %d)", c.MaxLongGaps)
 	}
 	if c.InjectStall < 0 {
 		return fmt.Errorf("loadgen: inject-stall must be >= 0 (got %s)", c.InjectStall)
@@ -274,6 +283,7 @@ type clientStats struct {
 	desyncs       uint64
 	errors        uint64
 	maxGapMs      float64
+	longGaps      uint64
 	maxSlipMs     float64
 	latenciesMs   []float64
 }
@@ -530,6 +540,9 @@ func runClient(ctx context.Context, wsURL, matchID string, cfg Config, seed int6
 				if gapMs > stats.maxGapMs {
 					stats.maxGapMs = gapMs
 				}
+				if cfg.LongGapMs > 0 && gapMs > cfg.LongGapMs {
+					stats.longGaps++
+				}
 			}
 			prevDelivered = deliveredAt
 			haveTurn = true
@@ -642,6 +655,7 @@ func buildReport(cfg Config, durationSec float64, results []clientStats, gorouti
 		report.CommandsSent += r.commandsSent
 		report.Desyncs += r.desyncs
 		report.Errors += r.errors
+		report.LongGaps += r.longGaps
 		if r.maxGapMs > report.MaxTurnGapMs {
 			report.MaxTurnGapMs = r.maxGapMs
 		}
@@ -676,6 +690,10 @@ func buildReport(cfg Config, durationSec float64, results []clientStats, gorouti
 	if report.MaxTurnGapMs > cfg.MaxGapMs {
 		report.Violations = append(report.Violations,
 			fmt.Sprintf("max turn gap %.2fms exceeds max %.2fms", report.MaxTurnGapMs, cfg.MaxGapMs))
+	}
+	if cfg.LongGapMs > 0 && report.LongGaps > uint64(cfg.MaxLongGaps) {
+		report.Violations = append(report.Violations,
+			fmt.Sprintf("%d turn gaps over %.0fms exceed the budget of %d", report.LongGaps, cfg.LongGapMs, cfg.MaxLongGaps))
 	}
 	report.Passed = len(report.Violations) == 0
 	return report
