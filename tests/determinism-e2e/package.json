@@ -9,7 +9,8 @@
     "test": "playwright test",
     "test:determinism": "playwright test test/determinism.spec.ts",
     "test:bridge": "playwright test test/bridge.spec.ts",
-    "test:real-relay": "playwright test -c playwright.relay.config.ts"
+    "test:real-relay": "playwright test -c playwright.relay.config.ts",
+    "test:desync-gate": "playwright test -c playwright.gate.config.ts"
   },
   "dependencies": {
     "@faultline/arena": "workspace:*",
