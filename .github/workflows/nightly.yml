@@ -133,13 +133,16 @@ jobs:
         run: go build -o "$RUNNER_TEMP/loadgen" ./cmd/loadgen
       # netem runs on the loopback of a throwaway network namespace, so the runner's own network is
       # untouched. One-way 40 ms ± 10 ms gives the ADR-0010 round trip of 80 ms ± 20 ms.
+      # A lost packet whose TCP retransmission is also lost holds the stream for over 300 ms. At 1% loss
+      # that happens about 10 times per run, so ADR-0010 budgets those gaps instead of forbidding them.
       - name: 6 clients, 15 minutes, 1% loss
         shell: bash
         run: |
           sudo unshare -n sh -c '
             ip link set lo up &&
             tc qdisc add dev lo root netem delay 40ms 10ms loss 1% &&
-            "$1" --inprocess --matches 1 --players 6 --duration 15m --max-p99-ms 1000 --max-gap-ms 300 --json
+            "$1" --inprocess --matches 1 --players 6 --duration 15m --max-p99-ms 1000 \
+              --max-gap-ms 1000 --long-gap-ms 300 --max-long-gaps 25 --json
           ' sh "$RUNNER_TEMP/loadgen" | tee soak.json
       # Report only: ADR-0025 gives no pass thresholds for this profile.
       - name: Harsh profile (150 ms ± 50 ms round trip, 3% loss), report only
@@ -150,7 +153,8 @@ jobs:
           sudo unshare -n sh -c '
             ip link set lo up &&
             tc qdisc add dev lo root netem delay 75ms 25ms loss 3% &&
-            "$1" --inprocess --matches 1 --players 6 --duration 5m --max-p99-ms 2000 --json
+            "$1" --inprocess --matches 1 --players 6 --duration 5m --max-p99-ms 2000 \
+              --max-gap-ms 2000 --long-gap-ms 300 --json
           ' sh "$RUNNER_TEMP/loadgen" | tee soak-harsh.json
       - uses: actions/upload-artifact@v4
         if: always()
