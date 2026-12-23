@@ -116,6 +116,18 @@ func TestLongGapBudget(t *testing.T) {
 	}
 }
 
+func TestInputDelayLimit(t *testing.T) {
+	results := []clientStats{{turnsReceived: 1, maxDelay: 3}, {turnsReceived: 1, maxDelay: 5}}
+	cfg := Config{MaxP99Ms: 1000, MaxGapMs: 1000}
+	if rep := buildReport(cfg, 1, results, 0, 0); !rep.Passed || rep.MaxInputDelay != 5 {
+		t.Fatalf("no limit is set, so 5 ticks must be reported and pass (%+v)", rep)
+	}
+	cfg.MaxDelay = 4
+	if rep := buildReport(cfg, 1, results, 0, 0); rep.Passed {
+		t.Fatalf("5 ticks must fail a limit of 4 (%+v)", rep)
+	}
+}
+
 func TestLongGapsCountedPerClient(t *testing.T) {
 	rep, err := Run(context.Background(), Config{
 		InProcess:   true,

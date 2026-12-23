@@ -317,8 +317,7 @@ func TestAdaptiveInputDelay(t *testing.T) {
 	if r.InputDelay() != 3 {
 		t.Fatalf("low rtt delay %d", r.InputDelay())
 	}
-	// 300 ms RTT on one player: ceil((300+2*150)/50)+1 = 13 -> clamped to 12.
-	r.ObserveRTT(1, 1000*time.Millisecond)
+	// 300 ms RTT on one player: ceil(300/50)+1 = 7.
 	for i := 0; i < 50; i++ {
 		r.ObserveRTT(1, 300*time.Millisecond)
 	}
@@ -328,8 +327,8 @@ func TestAdaptiveInputDelay(t *testing.T) {
 			hint = d.Ticks
 		}
 	}
-	if hint <= 3 || hint != r.InputDelay() {
-		t.Fatalf("expected increased hint, got %d (delay %d)", hint, r.InputDelay())
+	if hint != 7 || hint != r.InputDelay() {
+		t.Fatalf("expected a hint of 7, got %d (delay %d)", hint, r.InputDelay())
 	}
 	high := r.InputDelay()
 	// RTT recovers: delay shrinks gradually (at most one tick per 5 s).
@@ -348,6 +347,37 @@ func TestAdaptiveInputDelay(t *testing.T) {
 	if r.InputDelay() != 3 {
 		t.Fatalf("delay should settle at floor, got %d", r.InputDelay())
 	}
+}
+
+func TestInputDelayIgnoresLossSpikes(t *testing.T) {
+	const base, spike = 80 * time.Millisecond, 500 * time.Millisecond
+	r, clk := newStartedRoom(t, 2, Config{})
+	observe := func(rtt time.Duration, want int) {
+		t.Helper()
+		r.ObserveRTT(0, base)
+		r.ObserveRTT(1, rtt)
+		step(r, clk)
+		if got := r.InputDelay(); got != want {
+			t.Fatalf("delay %d after a %s sample, want %d", got, rtt, want)
+		}
+	}
+	// A stalled first probe does not count, and neither do 5 stalls in 20 probes.
+	observe(spike, 3)
+	for i := 1; i < 60; i++ {
+		rtt := base
+		if i%4 == 0 {
+			rtt = spike
+		}
+		observe(rtt, 3)
+	}
+	for i := 0; i < rttWindow; i++ {
+		observe(base, 3)
+	}
+	// A lasting change does: the sixth high sample raises the delay at once.
+	for i := 0; i < rttOutliers; i++ {
+		observe(spike, 3)
+	}
+	observe(spike, 11)
 }
 
 func TestSubmitBeforeStart(t *testing.T) {

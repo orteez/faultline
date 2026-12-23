@@ -30,6 +30,7 @@ func main() {
 		maxGapMs  = flag.Float64("max-gap-ms", defaultMaxGapMs, "maximum allowed inter-turn gap in ms")
 		longGapMs = flag.Float64("long-gap-ms", 0, "count inter-turn gaps above this many ms against -max-long-gaps (0 = off)")
 		longGaps  = flag.Int("max-long-gaps", 0, "long gaps allowed across all clients when -long-gap-ms is set")
+		maxDelay  = flag.Int("max-input-delay", 0, "maximum allowed input delay in ticks (0 = off)")
 		asJSON    = flag.Bool("json", false, "print report as JSON")
 	)
 	flag.Parse()
@@ -48,6 +49,7 @@ func main() {
 		MaxGapMs:    *maxGapMs,
 		LongGapMs:   *longGapMs,
 		MaxLongGaps: *longGaps,
+		MaxDelay:    *maxDelay,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -80,10 +82,10 @@ func printSummary(r Report) {
 		status = "FAIL"
 	}
 	fmt.Printf("[%s] matches=%d players=%d dur=%.2fs turns=%d cmds=%d desyncs=%d errors=%d "+
-		"p50=%.2fms p95=%.2fms p99=%.2fms maxGap=%.2fms longGaps=%d slip=%.2fms goroutines=%d heap=%.2fMB\n",
+		"p50=%.2fms p95=%.2fms p99=%.2fms maxGap=%.2fms longGaps=%d maxDelay=%d slip=%.2fms goroutines=%d heap=%.2fMB\n",
 		status, r.Matches, r.PlayersPerMatch, r.DurationSec, r.TurnsReceived, r.CommandsSent,
 		r.Desyncs, r.Errors, r.TurnLatencyP50Ms, r.TurnLatencyP95Ms, r.TurnLatencyP99Ms,
-		r.MaxTurnGapMs, r.LongGaps, r.ClockSlipMs, r.Goroutines, r.HeapMB)
+		r.MaxTurnGapMs, r.LongGaps, r.MaxInputDelay, r.ClockSlipMs, r.Goroutines, r.HeapMB)
 	if len(r.Violations) > 0 {
 		fmt.Printf("violations: %s\n", strings.Join(r.Violations, "; "))
 	}

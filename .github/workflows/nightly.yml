@@ -142,7 +142,7 @@ jobs:
             ip link set lo up &&
             tc qdisc add dev lo root netem delay 40ms 10ms loss 1% &&
             "$1" --inprocess --matches 1 --players 6 --duration 15m --max-p99-ms 1000 \
-              --max-gap-ms 1000 --long-gap-ms 300 --max-long-gaps 25 --json
+              --max-gap-ms 1000 --long-gap-ms 300 --max-long-gaps 25 --max-input-delay 4 --json
           ' sh "$RUNNER_TEMP/loadgen" | tee soak.json
       # Report only: ADR-0025 gives no pass thresholds for this profile.
       - name: Harsh profile (150 ms ± 50 ms round trip, 3% loss), report only

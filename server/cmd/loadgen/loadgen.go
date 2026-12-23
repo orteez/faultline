@@ -55,6 +55,7 @@ type Config struct {
 	MaxGapMs    float64       // pass threshold for max inter-turn gap (default 300)
 	LongGapMs   float64       // count gaps above this as long gaps (0 disables the budget)
 	MaxLongGaps int           // long gaps allowed across all clients when LongGapMs > 0
+	MaxDelay    int           // pass threshold for the announced input delay in ticks (0 = off)
 	InjectStall time.Duration // artificial broadcast stall injected via loopback proxy
 }
 
@@ -72,6 +73,7 @@ type Report struct {
 	TurnLatencyP99Ms float64  `json:"turnLatencyP99Ms"`
 	MaxTurnGapMs     float64  `json:"maxTurnGapMs"`
 	LongGaps         uint64   `json:"longGaps"`
+	MaxInputDelay    int      `json:"maxInputDelayTicks"`
 	ClockSlipMs      float64  `json:"clockSlipMs"`
 	Goroutines       int      `json:"goroutines"`
 	HeapMB           float64  `json:"heapMb"`
@@ -134,6 +136,9 @@ func (c Config) validate() error {
 	}
 	if c.MaxLongGaps < 0 {
 		return fmt.Errorf("loadgen: max-long-gaps must be >= 0 (got %d)", c.MaxLongGaps)
+	}
+	if c.MaxDelay < 0 {
+		return fmt.Errorf("loadgen: max-input-delay must be >= 0 (got %d)", c.MaxDelay)
 	}
 	if c.InjectStall < 0 {
 		return fmt.Errorf("loadgen: inject-stall must be >= 0 (got %s)", c.InjectStall)
@@ -284,6 +289,7 @@ type clientStats struct {
 	errors        uint64
 	maxGapMs      float64
 	longGaps      uint64
+	maxDelay      int
 	maxSlipMs     float64
 	latenciesMs   []float64
 }
@@ -419,6 +425,7 @@ func runClient(ctx context.Context, wsURL, matchID string, cfg Config, seed int6
 	var lastTick atomic.Uint32
 	var inputDelay atomic.Int32
 	inputDelay.Store(int32(max(welcome.InputDelayTicks, 1)))
+	stats.maxDelay = welcome.InputDelayTicks
 
 	// Command producer starts once the relay sends "start".
 	var cmdWG sync.WaitGroup
@@ -503,6 +510,7 @@ func runClient(ctx context.Context, wsURL, matchID string, cfg Config, seed int6
 			case "inputDelay":
 				if env.Ticks > 0 {
 					inputDelay.Store(int32(env.Ticks))
+					stats.maxDelay = max(stats.maxDelay, env.Ticks)
 				}
 			case "desync":
 				stats.desyncs++
@@ -656,6 +664,7 @@ func buildReport(cfg Config, durationSec float64, results []clientStats, gorouti
 		report.Desyncs += r.desyncs
 		report.Errors += r.errors
 		report.LongGaps += r.longGaps
+		report.MaxInputDelay = max(report.MaxInputDelay, r.maxDelay)
 		if r.maxGapMs > report.MaxTurnGapMs {
 			report.MaxTurnGapMs = r.maxGapMs
 		}
@@ -694,6 +703,10 @@ func buildReport(cfg Config, durationSec float64, results []clientStats, gorouti
 	if cfg.LongGapMs > 0 && report.LongGaps > uint64(cfg.MaxLongGaps) {
 		report.Violations = append(report.Violations,
 			fmt.Sprintf("%d turn gaps over %.0fms exceed the budget of %d", report.LongGaps, cfg.LongGapMs, cfg.MaxLongGaps))
+	}
+	if cfg.MaxDelay > 0 && report.MaxInputDelay > cfg.MaxDelay {
+		report.Violations = append(report.Violations,
+			fmt.Sprintf("input delay %d ticks exceeds max %d", report.MaxInputDelay, cfg.MaxDelay))
 	}
 	report.Passed = len(report.Violations) == 0
 	return report
