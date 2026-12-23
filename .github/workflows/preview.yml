@@ -17,6 +17,12 @@ env:
 jobs:
   deploy-playtest:
     name: playtest channel (main)
+    # All three jobs push to gh-pages, and a push fails if another lands first. They take turns here, across
+    # every PR and main; `queue: max` keeps each waiting job instead of only the newest one.
+    concurrency:
+      group: gh-pages
+      cancel-in-progress: false
+      queue: max
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -77,6 +83,10 @@ jobs:
 
   deploy-pr-preview:
     name: PR preview deploy
+    concurrency:
+      group: gh-pages
+      cancel-in-progress: false
+      queue: max
     if: github.event_name == 'pull_request' && github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -159,6 +169,10 @@ jobs:
 
   cleanup-pr-preview:
     name: cleanup closed PR preview
+    concurrency:
+      group: gh-pages
+      cancel-in-progress: false
+      queue: max
     if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
