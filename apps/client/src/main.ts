@@ -11,8 +11,9 @@ import type { OnlineSession } from "./net/online-session.ts";
 import type { RelayClient } from "./net/relay-client.ts";
 import { parseTimeParam } from "./replay/client-replay.ts";
 import type { ReplayMatch } from "./replay/flr.ts";
-import { SimClient, type WorldInfo } from "./sim-client.ts";
+import { createSimWorker, SimClient, type WorldInfo } from "./sim-client.ts";
 import { type LoadedMap, matchConfig, proposeDescriptor } from "./sim-config.ts";
+import type { CatchUpScreen } from "./ui/catch-up-screen.ts";
 import type { MatchMode } from "./ui/match-hud.ts";
 
 const DEFAULT_LOCAL_PLAYER = 0;
@@ -21,6 +22,8 @@ const VALID_LEADERS = new Set(["terra", "rook", "kade", "sylva", "mara", "vex"])
 const VANGUARD_LEADERS = new Set(["terra", "rook", "kade"]);
 const VANGUARD_ROSTER = ["terra", "rook", "kade"] as const;
 const VERDANT_ROSTER = ["mara", "sylva", "vex"] as const;
+/** A slow load holds `hello` back no longer than this; the relay gives up after 15 s. */
+const HELLO_HOLD_MAX_MS = 5000;
 const VALID_BOTS = new Set(["easy", "normal", "hard", "brutal", "terraformer", "rush", "boom", "turtle", "none"]);
 const TWO_PLAYER_MAPS = new Set(["sunlit-canyon", "crystal-marsh"]);
 
@@ -119,7 +122,15 @@ interface ResolvedBoot {
   /** The match setup, and the FMAP to store with it, for recording (ADR-0027). */
   descriptor: MatchDescriptor;
   embedMap?: Uint8Array;
-  online?: { relay: RelayClient; session: OnlineSession; welcome: WelcomeMessage; matchId: string };
+  online?: {
+    relay: RelayClient;
+    session: OnlineSession;
+    welcome: WelcomeMessage;
+    matchId: string;
+    worker: Worker;
+    modules: Awaited<ReturnType<typeof loadOnlineModules>>;
+    matchEndMessage: typeof import("./net/online-session.ts")["matchEndMessage"];
+  };
 }
 
 /** Boots a recorded match. Throws, with a message for the player, rather than show anything else. */
@@ -182,6 +193,11 @@ function fitMapToMode(mapId: string, mode: MatchMode): string {
   return (mode === "2v2" || mode === "coop") && TWO_PLAYER_MAPS.has(mapId) ? "snow-ridge" : mapId;
 }
 
+/** What an online match needs next to the relay: fetched before `hello`, see `RelayClient`'s `helloAfter`. */
+function loadOnlineModules() {
+  return Promise.all([import("./net/api-client.ts"), import("./ui/catch-up-screen.ts")]);
+}
+
 async function resolveOnline(matchParamOrJoined: {
   matchId: string;
   relayUrl: string;
@@ -190,10 +206,8 @@ async function resolveOnline(matchParamOrJoined: {
 }): Promise<ResolvedBoot> {
   const { matchId, relayUrl } = matchParamOrJoined;
   boot.textContent = `FAULTLINE · connecting to match ${matchId}…`;
-  const [{ RelayClient: RelayClientCtor, loadActiveMatch }, { OnlineSession: Session }] = await Promise.all([
-    import("./net/relay-client.ts"),
-    import("./net/online-session.ts"),
-  ]);
+  const [{ RelayClient: RelayClientCtor, loadActiveMatch }, { OnlineSession: Session, matchEndMessage }] =
+    await Promise.all([import("./net/relay-client.ts"), import("./net/online-session.ts")]);
 
   // The stored session is only ever offered back to the relay it came from.
   const stored = loadActiveMatch();
@@ -222,6 +236,17 @@ async function resolveOnline(matchParamOrJoined: {
     refreshTicket = async () => (await api.spectateMatch(matchId)).ticket;
   }
 
+  // Only a guess at the map until `welcome`: right after F5 (`?map=`), and when this client proposed the match.
+  const guessed = proposedMap
+    ? Promise.resolve(proposedMap)
+    : loadRequestedMap(saved?.descriptor?.map.id ?? matchParamOrJoined.mapId).catch(() => null);
+  let guess = null as RequestedMap | null;
+  const loading = loadOnlineModules();
+  const ready = Promise.all([loading, guessed.then((m) => (guess = m))]);
+  // Not waited for: the game view can load while the sim rebuilds.
+  import("./game.ts").catch(() => {}); // `run` imports it again, and reports a failure
+  const worker = createSimWorker();
+
   const session = new Session();
   let welcomed: (w: WelcomeMessage) => void = () => {};
   let refused: (err: Error) => void = () => {};
@@ -242,6 +267,7 @@ async function resolveOnline(matchParamOrJoined: {
     resumeToken: resume ? saved?.resumeToken : undefined,
     playerId: resume ? saved?.playerId : undefined,
     descriptor: proposal,
+    helloAfter: Promise.race([ready, new Promise((r) => setTimeout(r, HELLO_HOLD_MAX_MS))]),
     ...handlers,
     onWelcome: (w) => welcomed(w),
     onReject: (msg, friendly) => {
@@ -253,15 +279,20 @@ async function resolveOnline(matchParamOrJoined: {
     },
   });
   relay.connect();
-  const welcome = await welcomePromise;
+  const welcome = await welcomePromise.catch((err: unknown) => {
+    worker.terminate();
+    throw err;
+  });
 
   const descriptor = welcome.descriptor;
   let map: RequestedMap | null = null;
   try {
     if (descriptor.map.id !== PROCEDURAL_MAP_ID) {
-      // Online play takes starter maps only, and never substitutes another.
-      map = proposedMap?.id === descriptor.map.id ? proposedMap : await loadRequestedMap(descriptor.map.id);
+      // Online play takes starter maps only, and never substitutes another. No `await` when the guess was right:
+      // the turns are queuing up behind `welcome`, and each one would be waited for.
+      map = guess?.id === descriptor.map.id ? guess : await loadRequestedMap(descriptor.map.id);
     }
+    const modules = await loading;
     const config = matchConfig(descriptor, map);
     const isSpectator = isSpectatorParam || welcome.playerId === SPECTATOR_PLAYER_ID;
     const localPlayer = isSpectator ? DEFAULT_LOCAL_PLAYER : welcome.playerId;
@@ -277,10 +308,11 @@ async function resolveOnline(matchParamOrJoined: {
       fog: descriptor.rules.fog,
       isSpectator,
       descriptor,
-      online: { relay, session, welcome, matchId },
+      online: { relay, session, welcome, matchId, worker, modules, matchEndMessage },
     };
   } catch (err) {
     relay.close();
+    worker.terminate();
     throw err;
   }
 }
@@ -331,7 +363,11 @@ async function resolveBoot(): Promise<ResolvedBoot> {
   };
 }
 
+/** Set for online matches: covers the game while the sim catches up. */
+let catchUpScreen: CatchUpScreen | undefined;
+
 function fail(err: unknown): void {
+  catchUpScreen?.dispose();
   boot.hidden = false;
   boot.textContent = `Failed to start: ${err instanceof Error ? err.message : String(err)}`;
   if (isReplayMode || replayIdParam) {
@@ -351,8 +387,8 @@ const resolved = await resolveBoot().catch((err: unknown) => {
   throw err;
 });
 const online = resolved.online;
-// Loaded before the worker starts: nothing may be awaited between creating the sim and attaching the session.
-const onlineApi = online ? new (await import("./net/api-client.ts")).ApiClient({ baseUrl: apiUrlParam }) : undefined;
+// Nothing may be awaited between creating the sim and attaching the session.
+const onlineApi = online && new online.modules[0].ApiClient({ baseUrl: apiUrlParam });
 const sim = new SimClient(resolved.config, resolved.localPlayer, {
   mode: online ? "lockstep" : "local",
   inputDelayTicks: online?.welcome.inputDelayTicks,
@@ -363,7 +399,31 @@ const sim = new SimClient(resolved.config, resolved.localPlayer, {
   replayCheckpoints: resolved.replay?.checkpoints,
   replayEndTick: resolved.replay?.replay.endTick,
   viewAll: resolved.isSpectator || resolved.replay !== undefined,
+  worker: online?.worker,
 });
+
+// Listening before `attach`, which starts a resume's rebuild.
+if (online) {
+  const [, { CatchUpScreen, createCatchUpView, leaveMatchUrl }] = online.modules;
+  const leave = () => {
+    online.relay.close(true);
+    location.href = leaveMatchUrl(location.href);
+  };
+  const screen = new CatchUpScreen({
+    tracker: sim.catchUp,
+    view: createCatchUpView({ leave, reload: () => location.reload() }),
+    status: () => {
+      const { rejectText, matchEnd } = online.session;
+      return {
+        connection: online.relay.state,
+        endText: rejectText ?? (matchEnd ? online.matchEndMessage(matchEnd) : null),
+      };
+    },
+  });
+  catchUpScreen = screen;
+  sim.catchUp.onChange = () => screen.update();
+  sim.onError = (message) => screen.fail(message);
+}
 
 if (online && onlineApi) {
   online.session.attach(sim, online.relay, {
@@ -429,9 +489,11 @@ async function run(): Promise<void> {
     session: online?.session,
     apiUrl: apiUrlParam,
     joinCode: online || resolved.replay ? undefined : (joinParam ?? undefined),
+    onFirstFrame: () => {
+      boot.hidden = true;
+      canvas.focus();
+    },
   });
-  boot.hidden = true;
-  canvas.focus();
 }
 
 run().catch(fail);

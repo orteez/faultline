@@ -171,6 +171,11 @@ export interface RelayClientOptions {
   /** Sent on a first join; only an unverified development relay reads it (ADR-0026). */
   descriptor?: MatchDescriptor;
   autoReconnect?: boolean;
+  /**
+   * The open socket sends no `hello` before this settles. A resume's whole history follows `hello` at once, so whatever
+   * the game has yet to load is loaded first (the relay waits 15 s).
+   */
+  helloAfter?: Promise<unknown>;
   /** A new spectate ticket, asked for before each spectator reconnect: tickets expire in seconds (ADR-0028). */
   refreshTicket?: () => Promise<string>;
   createSocket?: (url: string) => SocketLike;
@@ -575,7 +580,11 @@ export class RelayClient {
         playerId: playerId !== undefined && playerId !== null ? playerId : undefined,
         role: this.opts.role,
       });
-      ws.send(JSON.stringify(hello));
+      const send = () => {
+        if (this.socket === ws && ws.readyState === READY_STATE_OPEN) ws.send(JSON.stringify(hello));
+      };
+      if (this.opts.helloAfter) void this.opts.helloAfter.then(send, send);
+      else send();
     };
 
     ws.onmessage = (event) => {

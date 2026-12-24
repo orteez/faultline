@@ -740,3 +740,38 @@ describe("spectator reconnect tickets", () => {
     expect(sockets).toHaveLength(1);
   });
 });
+
+describe("RelayClient helloAfter", () => {
+  it("opens the socket at once and holds hello until the game is loaded", async () => {
+    const sent: string[] = [];
+    const socket = {
+      binaryType: "",
+      readyState: 1,
+      onopen: null as ((e: unknown) => void) | null,
+      onmessage: null,
+      onclose: null,
+      onerror: null,
+      send: (data: unknown) => sent.push(data as string),
+      close: () => {},
+    };
+    let loaded: (value: unknown) => void = () => {};
+    const relay = new RelayClient({
+      relayUrl: "ws://relay/ws",
+      matchId: "m1",
+      simVersion: 1,
+      contentVersion: 1,
+      sessionStorage: null,
+      createSocket: () => socket,
+      helloAfter: new Promise((resolve) => {
+        loaded = resolve;
+      }),
+    });
+    relay.connect();
+    socket.onopen?.({});
+    await Promise.resolve();
+    expect(sent).toEqual([]);
+    loaded(null);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sent.map((s) => JSON.parse(s).type)).toEqual(["hello"]);
+  });
+});

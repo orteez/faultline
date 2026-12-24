@@ -46,6 +46,12 @@ export class TickClock {
     this.resetMs = opts.resetMs ?? this.tickMs * 2;
   }
 
+  /** Forget the fitted schedule: the next snapshot anchors it anew. */
+  reset(): void {
+    this.offset = Number.NaN;
+    this.lastTick = -1;
+  }
+
   /** The newest tick seen by `onSnapshot`. */
   get tick(): number {
     return this.lastTick;
@@ -99,6 +105,11 @@ export class SnapshotHistory {
     this.ticks = new Array<number>(capacity).fill(-1);
     const empty = this.slots[0] as Int32Array;
     this.pair = { from: empty, to: empty, alpha: 1 };
+  }
+
+  /** Forget every snapshot, so that nothing is interpolated from before a jump. */
+  reset(): void {
+    this.order = [];
   }
 
   get size(): number {

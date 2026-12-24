@@ -31,6 +31,8 @@ export interface ClientHook {
     info: { width: number; height: number } | null;
   };
   matchHud: { opts: { localPlayer: number } };
+  terrain: { dirty: { pending: number } };
+  units: { drawCalls: number };
 }
 
 /** Wide enough for the whole top bar. */
@@ -286,6 +288,20 @@ export async function launchLobby(
   await launch.click();
   await expect.poll(() => reply?.descriptor, { message: "launch reply" }).toBeTruthy();
   return reply as unknown as Lobby;
+}
+
+/** The catch-up screen is gone, and what is drawn is the present: nothing left to remesh, the host's terrain. */
+export async function expectWorldShown(host: Client, guest: Client, label: string): Promise<void> {
+  await expect(guest.page.locator("#catch-up-screen"), label).toBeHidden();
+  await expect(guest.page.locator("#boot"), label).toBeHidden();
+  const read = () => {
+    const fl = (window as unknown as { __faultline: ClientHook }).__faultline;
+    return { pending: fl.terrain.dirty.pending, drawCalls: fl.units.drawCalls, heights: Array.from(fl.sim.heights) };
+  };
+  await expect.poll(async () => (await guest.page.evaluate(read)).drawCalls, { message: label }).toBeGreaterThan(0);
+  const shown = await guest.page.evaluate(read);
+  expect(shown.pending, `${label}: chunks left to remesh`).toBe(0);
+  expect(shown.heights, `${label}: terrain`).toEqual((await host.page.evaluate(read)).heights);
 }
 
 /** The guest is level with the host: every recent checkpoint agrees and its commands go through the relay again. */

@@ -138,6 +138,12 @@ function instrument({ record, noRender }: { record: ResumeRecord; noRender: bool
         raf((t) => {
           if (log.marks.open !== undefined && log.marks.control === undefined) log.frames++;
           callback(t);
+          // The first frame after `control` with nothing covering the world: what the player waits for.
+          if (log.marks.control === undefined || log.marks.shown !== undefined) return;
+          const cover = document.getElementById("catch-up-screen");
+          if (document.getElementById("boot")?.hidden && (!cover || cover.style.display === "none")) {
+            raf(() => mark("shown"));
+          }
         });
   if (PerformanceObserver.supportedEntryTypes.includes("longtask")) {
     new PerformanceObserver((list) => {
@@ -181,6 +187,8 @@ interface Sample {
   turnsDelivered: number;
   caughtUp: number;
   control: number;
+  /** The world is on screen. 0 with `norender`. */
+  shown: number;
   /** Navigation start to socket open: page load, not part of the budget. */
   pageLoad: number;
   renderedFrames: number;
@@ -212,6 +220,13 @@ async function sample(
       undefined,
       { timeout: 600_000, polling: 250 },
     );
+    if (!group.noRender) {
+      await page.waitForFunction(
+        () => (window as unknown as { __rejoin: { marks: { shown?: number } } }).__rejoin.marks.shown !== undefined,
+        undefined,
+        { timeout: 30_000 },
+      );
+    }
     // Let a few checkpoints pass, to compare the rebuilt state with the bots' sim.
     await sleep(6000);
     const log = await page.evaluate(() => {
@@ -253,6 +268,7 @@ async function sample(
         turnsDelivered: at("turnsDelivered"),
         caughtUp: at("caughtUp"),
         control: at("control"),
+        shown: group.noRender ? 0 : at("shown"),
         pageLoad: Math.round(open),
         renderedFrames: log.frames,
         longTaskMs: Math.round(log.longTaskMs),
@@ -364,9 +380,9 @@ async function main(): Promise<void> {
     save();
 
     console.log(
-      "\n| Turns | CPU | Browser | n | Socket open → control, ms (min / median / max) | Turns delivered (median) | Units / entities | Turns sampled (median) |",
+      "\n| Turns | CPU | Browser | n | Socket open → control, ms (min / median / max) | World shown (median) | Turns delivered (median) | Units / entities | Turns sampled (median) |",
     );
-    console.log("| --- | --- | --- | --- | --- | --- | --- | --- |");
+    console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for (const { samples: _, ...g } of groups) {
       const s = samples.filter(
         (x) => x.browser === g.browser && x.profile === g.profile && x.noRender === g.noRender && x.target === g.target,
@@ -374,7 +390,7 @@ async function main(): Promise<void> {
       const control = s.map((x) => x.control);
       console.log(
         `| ${g.target} | ${g.profile}${g.noRender ? ", no render" : ""} | ${g.browser} | ${s.length} | ${Math.min(...control)} / ${median(control)} / ${Math.max(...control)} ` +
-          `| ${median(s.map((x) => x.turnsDelivered))} | ${median(s.map((x) => x.units))} / ${median(s.map((x) => x.entities))} | ${median(s.map((x) => x.turns))} |`,
+          `| ${median(s.map((x) => x.shown))} | ${median(s.map((x) => x.turnsDelivered))} | ${median(s.map((x) => x.units))} / ${median(s.map((x) => x.entities))} | ${median(s.map((x) => x.turns))} |`,
       );
     }
     console.log("bare rebuild in Node, ms:", bare, "\nwritten:", file);

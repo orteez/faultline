@@ -212,6 +212,11 @@ export class SimHost {
         this.turns.set(msg.tick, msg.commands);
         this.schedule(0);
         return;
+      case "turns":
+        if (this.mode !== "lockstep") return;
+        for (const t of msg.turns) this.turns.set(t.tick, t.commands);
+        this.schedule(0);
+        return;
       case "botHost":
         this.hostBot(msg.slot, msg.bot);
         return;
@@ -769,7 +774,11 @@ export class SimHost {
     }
     if (stepped > 0) this.publishFrame(s, stepMs);
     // After the frame: the slice that drains the backlog is still history to whoever reads it.
-    if (this.catchingUp && !this.turns.has(s.tick) && !this.farFromResumeTarget(s)) this.catchingUp = false;
+    if (this.catchingUp && !this.turns.has(s.tick) && !this.farFromResumeTarget(s)) {
+      this.catchingUp = false;
+      // Tells the page that history is over: a finished match posts no later state that could say so.
+      this.env.post({ type: "historyEnd", tick: s.tick });
+    }
     if (this.replayDone(s)) return;
 
     if (this.hidden && now >= this.nextHeartbeatAt) {

@@ -199,6 +199,16 @@ export class TerrainRenderer {
     if (this.fresh.update(nowMs)) this.freshTex.needsUpdate = true;
   }
 
+  /**
+   * Remeshes everything queued, past the frame budget, and drops the fresh-dirt tint: for the first frame after a
+   * catch-up, whose edits are old news.
+   */
+  settle(nowMs: number): void {
+    for (let ch = this.dirty.next(); ch >= 0; ch = this.dirty.next()) this.buildChunk(ch);
+    this.fresh.clear();
+    this.update(nowMs);
+  }
+
   private buildChunk(ch: number): void {
     const { chunksX, chunk } = this.opts;
     const g = buildChunkGeometry(this.view, ch % chunksX, Math.floor(ch / chunksX), chunk, this.palette);

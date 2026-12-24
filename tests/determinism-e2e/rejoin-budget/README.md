@@ -40,6 +40,7 @@ All times are milliseconds after socket open:
 | `turnsDelivered` | The last turn of the history reaches the main thread          |
 | `caughtUp`       | The worker has run the history                                |
 | `control`        | The sim shows the player in control again (the budgeted time) |
+| `shown`          | The first frame of the world after `control` is drawn         |
 
 `turns` is how long the match was when the sample started. A group whose earlier groups overran samples later than its
 target, so check it. `bareRebuildMsNode` is the step loop alone, in Node.

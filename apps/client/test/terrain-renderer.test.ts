@@ -37,6 +37,23 @@ describe("TerrainRenderer", () => {
     t.dispose();
   });
 
+  it("settles every queued chunk at once after a catch-up, with no fresh-dirt tint left", () => {
+    const v = world(64, 4);
+    const t = new TerrainRenderer(new Scene(), v, { chunk: 16, chunksX: 4, chunksY: 4, maxChunksPerFrame: 4 });
+    const geos = t.meshes.map((m) => m.geometry);
+    for (let ch = 0; ch < 16; ch++) v.heights[(Math.floor(ch / 4) * 16 + 8) * 64 + (ch % 4) * 16 + 8] = 7;
+    t.onTerrain(
+      Array.from({ length: 16 }, (_, i) => i),
+      0,
+    );
+    t.settle(0);
+    expect(t.dirty.pending).toBe(0);
+    expect(t.meshes.filter((m, i) => m.geometry === geos[i])).toEqual([]);
+    expect(t.fresh.activeCount).toBe(0);
+    expect(t.fresh.data.some((value) => value > 0)).toBe(false);
+    t.dispose();
+  });
+
   it("spreads large edits over frames (≤ maxChunksPerFrame per update)", () => {
     const v = world(64, 4);
     const t = new TerrainRenderer(new Scene(), v, { chunk: 16, chunksX: 4, chunksY: 4, maxChunksPerFrame: 4 });

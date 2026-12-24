@@ -276,6 +276,81 @@ describe("OnlineSession", () => {
     expect(t.control()).toEqual(role === "player" ? [claim] : []);
   });
 
+  it("hides the world from a rebuild until the sim is level, with progress that only grows", () => {
+    const t = setup();
+    t.json(welcome(TOKEN_A));
+    const sim = t.attach();
+    t.turns(0, 60);
+    expect(sim.catchUp.active).toBe(false);
+    const seen: number[] = [];
+    sim.catchUp.onChange = () => seen.push(sim.catchUp.progress);
+    t.json({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: 600 });
+    expect(sim.catchUp.active).toBe(true);
+    for (let from = 0; from < 560; from += 80) t.turns(from, from + 80);
+    expect(sim.catchUp.active).toBe(true);
+    t.turns(560, 600);
+    expect(sim.catchUp.active).toBe(false);
+    expect(seen).toEqual(seen.slice().sort((a, b) => a - b));
+    expect(seen.length).toBeGreaterThan(4);
+    expect(seen.at(-1)).toBe(1);
+    expect(sim.cur[0]).toBe(600);
+  });
+
+  it.each([0, 30])("uncovers the world after a rebuild too short for history mode (%i turns)", (turns) => {
+    const t = setup({ resume: true });
+    t.json(welcome(TOKEN_B));
+    const sim = t.attach();
+    t.json({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: turns });
+    expect(sim.catchUp.active).toBe(turns > 0);
+    t.turns(0, turns);
+    expect(sim.catchUp.active).toBe(false);
+  });
+
+  it("hides the world again when a second resume interrupts a rebuild", () => {
+    const t = setup({ resume: true });
+    t.json(welcome(TOKEN_B));
+    const sim = t.attach();
+    t.json({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: 600 });
+    t.turns(0, 300);
+    t.json({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: 700 });
+    expect(sim.catchUp.active).toBe(true);
+    expect(sim.catchUp.progress).toBe(0);
+    t.turns(0, 700);
+    expect(sim.catchUp.active).toBe(false);
+  });
+
+  it("hides the world while a tab that fell behind catches up", () => {
+    const t = setup();
+    t.json(welcome(TOKEN_A));
+    const sim = t.attach();
+    const progress: number[] = [];
+    sim.catchUp.onChange = () => progress.push(sim.catchUp.progress);
+    for (let tick = 0; tick < 500; tick++) t.worker.postMessage({ type: "turn", tick, commands: [] });
+    expect(sim.catchUp.active).toBe(false); // nothing has run yet
+    t.worker.drain();
+    expect(progress.length).toBeGreaterThan(1);
+    expect(sim.catchUp.active).toBe(false);
+    expect(sim.cur[0]).toBe(500);
+  });
+
+  it("uncovers a match that finished during the history it replayed", () => {
+    const t = setup();
+    t.json(welcome(TOKEN_A));
+    const sim = t.attach();
+    // A config of its own: the match times out halfway through the history.
+    t.worker.postMessage({
+      type: "init",
+      config: { ...CONFIG, maxTicks: 300 },
+      mode: "lockstep",
+      localPlayer: 0,
+      inputDelayTicks: 3,
+    });
+    t.json({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: 600 });
+    t.turns(0, 600);
+    expect(sim.matchState?.outcome?.reason).toBe("timeout");
+    expect(sim.catchUp.active).toBe(false);
+  });
+
   it("uploads the desync report by itself and clears the banner once resynced", () => {
     const t = setup();
     t.json(welcome(TOKEN_A));

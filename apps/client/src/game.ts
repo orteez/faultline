@@ -105,6 +105,8 @@ export interface StartGameOptions {
   apiUrl?: string;
   /** `?join=CODE`: open the lobby panel and join. */
   joinCode?: string;
+  /** The world has been drawn for the first time. */
+  onFirstFrame?: () => void;
 }
 
 export interface GameHandle {
@@ -169,6 +171,8 @@ export async function startGame(
     sim.send = () => {};
   } else if (relay) {
     sim.send = (cmds) => {
+      // Nothing to act on while the world is hidden, and the sim's tick is history.
+      if (sim.catchUp.active) return;
       const targetTick = (sim.cur[0] ?? 0) + sim.inputDelayTicks;
       relay.submit(targetTick, cmds);
     };
@@ -335,7 +339,7 @@ export async function startGame(
   sim.onTerrain = (chunks) => {
     terrain.onTerrain(chunks, performance.now());
     previewer.syncChunks(chunks, sim.heights, sim.terrain, sim.flags);
-    minimap.refreshTerrain(sim.heights, sim.terrain, sim.flags);
+    if (!sim.catchUp.active) minimap.refreshTerrain(sim.heights, sim.terrain, sim.flags);
   };
 
   // ---------------------------------------------------------------- ghost preview (FL-031) + juice (FL-036)
@@ -450,7 +454,7 @@ export async function startGame(
     syncPlayerTeams(state);
     // While catching up, only remember the state: these builds and captures happened long ago.
     const play = (cue: "buildStart" | "buildComplete" | "cpCapture") => {
-      if (!state.catchingUp) gameSfx.play(cue);
+      if (!sim.catchUp.active) gameSfx.play(cue);
     };
     for (const hub of state.hubs) {
       if (hub.owner !== localPlayer) continue;
@@ -977,6 +981,7 @@ export async function startGame(
       camera,
       previewer,
       juice,
+      terrain,
       sfx,
       gameSfx,
       perf,
@@ -1007,11 +1012,41 @@ export async function startGame(
   let fpsTime = 0;
   let fps = 0;
   let frameMs = 0;
+  /** The catch-up the view has been brought up to date after. */
+  let settledCatchUp = 0;
+  let firstFrame = true;
+  let warmed = false;
+  /** Brings what was left alone during a catch-up up to date, so that the next frame shows the present. */
+  const settle = (now: number): void => {
+    history.reset();
+    tickClock.reset();
+    terrain.settle(now);
+    minimap.refreshTerrain(sim.heights, sim.terrain, sim.flags);
+    combatVfx.clearTracers();
+    juice.clear();
+  };
   renderer.setAnimationLoop(() => {
     const now = performance.now();
     const intervalMs = now - last;
     const dt = Math.min(0.1, intervalMs / 1000);
     last = now;
+    // A match the relay ends (abandoned, time limit, ...) has no sim event, nor does an outcome reached while catching
+    // up.
+    if (session && (session.matchEnd || sim.matchState?.outcome)) saveToHistory();
+    // The world is not drawn while the sim runs history: the catch-up screen, or the last frame, stays up.
+    if (sim.catchUp.active) {
+      if (firstFrame && !warmed) {
+        // A page that has drawn nothing yet builds its shaders now rather than after the catch-up.
+        warmed = true;
+        rts.update(0);
+        void renderer.compileAsync(scene, camera);
+      }
+      return;
+    }
+    if (settledCatchUp !== sim.catchUp.count) {
+      settledCatchUp = sim.catchUp.count;
+      settle(now);
+    }
     fpsFrames++;
     fpsTime += dt;
     if (fpsTime >= 0.5) {
@@ -1042,7 +1077,7 @@ export async function startGame(
 
     // Throttled combat audio cue when any unit is actively firing.
     const count = shown[1] ?? 0;
-    for (let i = 0; i < count && !sim.matchState?.catchingUp; i++) {
+    for (let i = 0; i < count; i++) {
       const flags = shown[SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE + SnapField.Flags] ?? 0;
       if (flags & SnapEntityFlag.Engaged) {
         gameSfx.play("shot", now);
@@ -1078,12 +1113,13 @@ export async function startGame(
       });
     }
     replayBar?.update(cur[0] ?? 0);
-    // A match the relay ends (abandoned, time limit, ...) has no sim event, nor does an outcome reached while catching
-    // up.
-    if (session && (session.matchEnd || sim.matchState?.outcome)) saveToHistory();
     minimap.render(shown, shownState, rts.targetX, rts.targetZ, 36, now);
 
     renderer.render(scene, camera);
+    if (firstFrame) {
+      firstFrame = false;
+      opts.onFirstFrame?.();
+    }
     const cpuMs = performance.now() - t0;
     frameMs = frameMs * 0.9 + cpuMs * 0.1;
     perf.record({
