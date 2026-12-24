@@ -295,11 +295,14 @@ function inspectEnemy(view: BotView): EnemyProfile {
   return { air, vehicles, infantry, turrets, hubs, totalCombat: air + vehicles + infantry };
 }
 
-/** Picks unit roles countering the observed enemy force, filtered to completed producers. */
-function counterRoles(view: BotView, enemy: EnemyProfile, aggressive: boolean): string[] {
+/**
+ * Picks unit roles countering the observed enemy force, filtered to completed producers.
+ * `artilleryLed` (Brutal) fields two artillery per main tank unless the enemy is air-heavy.
+ */
+function counterRoles(view: BotView, enemy: EnemyProfile, artilleryLed: boolean): string[] {
   const hasBarracks = view.myBuildings("barracks", true).length > 0;
   const hasFoundry = view.myBuildings("foundry", true).length > 0;
-  const fortified = enemy.turrets >= 2 || enemy.hubs >= 2 || (aggressive && enemy.turrets >= 1);
+  const fortified = enemy.turrets >= 2 || enemy.hubs >= 2 || (artilleryLed && enemy.turrets >= 1);
   const airHeavy = enemy.air >= 2 && enemy.air * 3 >= Math.max(1, enemy.totalCombat);
   const vehicleHeavy = enemy.vehicles >= 2 && enemy.vehicles >= enemy.infantry;
 
@@ -310,6 +313,9 @@ function counterRoles(view: BotView, enemy: EnemyProfile, aggressive: boolean): 
     roles = fortified
       ? ["antiAir", "antiAir", "artillery", "mainTank"]
       : ["antiAir", "antiAir", "mainTank", "mainTank"];
+  } else if (artilleryLed) {
+    roles = ["mainTank", "artillery", "artillery"];
+    if (enemy.air >= 1) roles.push("antiAir");
   } else if (vehicleHeavy) {
     roles = fortified
       ? ["mainTank", "mainTank", "artillery", "artillery"]
@@ -402,7 +408,7 @@ function bestClusterTarget(
 }
 
 /** Smarter power usage for hard/brutal: cluster targeting for AoE and timing for buffs. */
-function castPowersSmart(view: BotView, plan: Plan, aggressive: boolean): void {
+function castPowersSmart(view: BotView, plan: Plan): void {
   const army = view.myArmy();
   const own = [...army, ...view.myHubs(false)];
   const front = view.centroid(army) ?? homeCell(view);
@@ -431,11 +437,10 @@ function castPowersSmart(view: BotView, plan: Plan, aggressive: boolean): void {
     } else if (harmful) {
       const cluster = bestClusterTarget(view, enemies, pw.def.rangeM, own, isGlobal);
       if (!cluster) continue;
-      const minHits = aggressive ? 1 : 2;
-      if (cluster.count < minHits && cluster.score < 240) continue;
+      if (cluster.count < 2 && cluster.score < 240) continue;
       target = cluster.target;
     } else {
-      if (army.length < (aggressive ? 2 : 4)) continue;
+      if (army.length < 4) continue;
       if (!withinPowerRange(view, front, pw.def.rangeM, own)) continue;
       target = front;
     }
@@ -678,13 +683,14 @@ export function hard(view: BotView, ctx: BotContext): Command[] {
     sendArmyExcluding(view, plan, army, expander, cp ?? stagingPoint(view, 0.38));
   }
 
-  castPowersSmart(view, plan, false);
+  castPowersSmart(view, plan);
   return plan.cmds;
 }
 
 /**
- * Brutal AI: thinks every 4 ticks, aggressive economy-first macro + multi-hub expansion +
- * fast Tier 3 super-unit + adaptive counters + relentless CP control + terraform + smart powers.
+ * Brutal AI: Hard's economy with an artillery-led army, earlier Tier 3, more forward
+ * positioning and a single high-ground terraform play, so supply goes into units. Its think
+ * interval (4 ticks) is below the hosts' 10-tick bot cadence, so it acts no faster than Hard.
  */
 export function brutal(view: BotView, ctx: BotContext): Command[] {
   if (!shouldThink(view, ctx, 4)) return [];
@@ -739,7 +745,7 @@ export function brutal(view: BotView, ctx: BotContext): Command[] {
     if (count(view, "foundry") > 0 && dozers.length < 2 && made < 3) {
       if (tryTrain(view, plan, view.unitForRole("terraformer"), 1)) ctx.mem.dozersMade = made + 1;
     }
-    runTerraformPlays(view, ctx, plan, ["plateau", "ridge", "ramp", "flank"], 0.42, 2, 60);
+    runTerraformPlays(view, ctx, plan, ["plateau"], 0.42, 2, 60);
   }
 
   const contest = threat ? null : controlThreat(view);
@@ -760,6 +766,6 @@ export function brutal(view: BotView, ctx: BotContext): Command[] {
     sendArmyExcluding(view, plan, army, expander, cp ?? stagingPoint(view, 0.42));
   }
 
-  castPowersSmart(view, plan, true);
+  castPowersSmart(view, plan);
   return plan.cmds;
 }
