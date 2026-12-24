@@ -57,6 +57,9 @@ FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, throwaway keys
   last `welcome`; the reply is always `welcome`, `resumeState` (`data: null` without a snapshot), then the turns.
   `snapshotRejected` gets an older one. An AI-held slot returns on `caughtUp`, or on a `HASH`, that matches a
   checkpoint at most 100 ticks behind the live turn.
+- **Handshake:** the upgrade request and then `hello` each have 15 s to arrive. A lossy path needs seconds of TCP
+  retransmissions for either, and the client does not retry a first connection, so one dropped player keeps the whole
+  match from starting.
 - **Lifecycle (ADR-0030):** `forming -> running -> ended`. A room is released after 60 s without starting; it ends
   as `result` (strict majority of connected humans sent the same `matchResult`), `unresolved` (10 s after the first
   report; up to 30 s while a connected client is rebuilding, see below), `abandoned` (no human for 30 s), `desync`, `time_limit` (72,000 ticks) or `relay_shutdown`. `matchEnd` is

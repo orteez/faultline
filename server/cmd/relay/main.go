@@ -56,6 +56,9 @@ var version = "dev"
 const (
 	defaultDrainTimeout = 25 * time.Minute
 	spoolFlushTimeout   = 30 * time.Second
+	// A lossy path needs seconds of TCP retransmissions to deliver the upgrade
+	// request, and a client does not retry a first connection.
+	readHeaderTimeout = 15 * time.Second
 )
 
 func main() {
@@ -219,6 +222,10 @@ func (rs *relayServer) drain(log *slog.Logger, again <-chan os.Signal) {
 	}
 }
 
+func newHTTPServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: readHeaderTimeout}
+}
+
 func run() error {
 	log := env.Logger()
 	slog.SetDefault(log)
@@ -232,7 +239,7 @@ func run() error {
 	go rs.spool.Run(uploadCtx)
 
 	addr := env.String("RELAY_ADDR", ":8080")
-	srv := &http.Server{Addr: addr, Handler: rs.handler(), ReadHeaderTimeout: 5 * time.Second}
+	srv := newHTTPServer(addr, rs.handler())
 
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
