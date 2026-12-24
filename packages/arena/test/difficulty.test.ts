@@ -1,9 +1,11 @@
+import { CONTENT } from "@faultline/content";
 import { Rng } from "@faultline/fixed";
 import { CommandKind } from "@faultline/protocol";
-import { EntityType, Sim } from "@faultline/sim";
+import { EntityType, Sim, TerrainType } from "@faultline/sim";
 import { describe, expect, it } from "vitest";
+import { hasEffectAt } from "../src/bots/common.ts";
 import { BOT_NAMES, BOTS, type BotContext, DIFFICULTY_NAMES, getBot } from "../src/bots/index.ts";
-import { runMatch } from "../src/match.ts";
+import { createMatchSim, runMatch } from "../src/match.ts";
 import { BotView } from "../src/view.ts";
 
 const cellCenter = (c: number) => (c * 2 * 65536 + 65536) | 0;
@@ -113,6 +115,27 @@ describe("AI difficulty ladder (easy, normal, hard, brutal)", () => {
       }).stats.map((s) => s.buildingsBuilt.hub ?? 0),
     );
     expect(Math.max(...hubs)).toBeGreaterThan(0);
+  });
+
+  it("does not waste Mara's Freeze where there is no water", () => {
+    const { sim } = createMatchSim({
+      seed: 1,
+      players: [
+        { leader: "mara", bot: "normal" },
+        { leader: "terra", bot: "normal" },
+      ],
+    });
+    const view = new BotView(sim, 0);
+    const freeze = CONTENT.powers.find((p) => p.id === "mara_freeze");
+    const riptide = CONTENT.powers.find((p) => p.id === "mara_riptide");
+    if (!freeze || !riptide) throw new Error("missing Mara powers");
+    const at = { x: 10, y: 10 };
+    const cell = at.y * sim.world.width + at.x;
+    sim.world.terrain[cell] = TerrainType.Grass;
+    expect(hasEffectAt(view, freeze.effects, at)).toBe(false);
+    expect(hasEffectAt(view, riptide.effects, at)).toBe(true);
+    sim.world.terrain[cell] = TerrainType.Water;
+    expect(hasEffectAt(view, freeze.effects, at)).toBe(true);
   });
 
   it("hard beats easy >= 6/8 and brutal beats easy >= 5/6 across paired slots", () => {

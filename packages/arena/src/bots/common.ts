@@ -3,9 +3,10 @@
  * (BotView) plus its own seeded Rng, params and memory → Command[]. Bots act only through
  * @faultline/protocol commands, which the arena enqueues exactly like player input.
  */
+import type { Effect } from "@faultline/content";
 import type { Rng } from "@faultline/fixed";
 import { type Command, CommandKind, MAX_UNITS_PER_COMMAND } from "@faultline/protocol";
-import { FLAG_ATTACK_MOVE, Order, SOCKET_UPGRADE } from "@faultline/sim";
+import { FLAG_ATTACK_MOVE, Order, SOCKET_UPGRADE, TERRAIN_NAMES } from "@faultline/sim";
 import type { BotView, CellPoint } from "../view.ts";
 
 export type BotParams = Record<string, unknown>;
@@ -237,6 +238,16 @@ function withinRange(view: BotView, target: CellPoint, rangeM: number, own: read
 }
 
 /**
+ * False when a power would do nothing at `target`: every effect converts terrain that is not
+ * there (Mara's Freeze on dry land), so casting it only wastes Command Energy.
+ */
+export function hasEffectAt(view: BotView, effects: readonly Effect[], target: CellPoint): boolean {
+  const w = view.sim.world;
+  const terrain = TERRAIN_NAMES[w.terrain[target.y * w.width + target.x]];
+  return effects.some((e) => e.kind !== "setTerrain" || !e.onlyOn || e.onlyOn.some((t) => t === terrain));
+}
+
+/**
  * Casts every ready power at a sensible target derived from its effects:
  * harmful effects at the enemy cluster nearest my army, buffs / raises / spawns on my army.
  */
@@ -264,6 +275,7 @@ export function castPowers(view: BotView, plan: Plan): void {
     if (pw.targeting === "enemyBase") target = attackTarget(view);
     if (!target) continue;
     if (pw.targeting === "pointWithVision" && !view.isCellVisible(target.x, target.y)) continue;
+    if (!hasEffectAt(view, pw.effects, target)) continue;
     if (harmful && foe < 0 && pw.targeting !== "enemyBase" && pw.targeting !== "global") continue;
     if (pw.targeting !== "global" && pw.targeting !== "enemyBase" && pw.targeting !== "self") {
       if (!withinRange(view, target, pw.def.rangeM, own)) continue;
