@@ -202,6 +202,73 @@ unused snapshot messages can be deleted at the next `PROTOCOL_VERSION` bump.
   and divergent. Add ticks with a pending Dozer edit together with that bug's fix; they fail today.
 - `pnpm fl golden check` and `pnpm fl versions check --base origin/main` pass with no bump.
 
+## Measured rejoin times (2026-12-24)
+
+**Result: the 25-minute budget is met in Chromium and missed in Firefox and WebKit.** The 12-minute low-tier budget is
+still unverified, because no low-tier device was available; the CPU-limited proxies below miss it in some cases. The
+decision above is unchanged.
+
+**Method.** `pnpm --filter @faultline/determinism-e2e measure:rejoin`
+([instructions](../../tests/determinism-e2e/rejoin-budget/README.md)) on the code of commit `bd0447c`. Real api and
+relay on localhost, a production client build, and a headless browser at 1920×1080 with the default renderer. A 3v3 on
+`overgrown-city` (disasters and fog off) was played live by the arena's `easy` bots, changed to stay at home and ignore
+control points, because matches between unchanged bots mostly end well before 25 minutes. The browser resumed one slot
+after the AI had taken it over. Times run from socket open until the sim shows the player in control again. Every
+rebuilt state matched the bots' checkpoint hashes. Machine: Ryzen 5 PRO 6650U (12 logical CPUs, 30 GiB, Linux),
+otherwise near idle (1-minute load 0.2–4.8 during samples, the measurement included). The relay and the bots ran on the
+same machine.
+
+**25 minutes, not CPU-limited** (30,300–32,500 turns, 74–81 units, 117–126 entities, 8 samples each, budget 5 s):
+
+| Browser | Median (range) | Client start before the rebuild | Rebuild | Against 5 s | Without drawing (3 samples) |
+| --- | --- | --- | --- | --- | --- |
+| Chromium | 3.8 s (3.7–4.0) | 0.7 s | 3.0 s | Met, 24% spare | 3.5 s |
+| Firefox | 7.2 s (6.8–7.4) | 2.4 s | 4.6 s | **Missed** | 6.5 s |
+| WebKit | 5.4 s (5.1–5.9) | 0.4 s | 4.8 s | **Missed** | 3.5 s |
+
+**12 minutes** (14,700–18,600 turns, 71–73 units, 102–108 entities, 3 samples each, budget 10 s on the low tier).
+The proxies cap the whole browser process tree with a cgroup CPU quota; the GPU is not limited.
+
+| CPU | Chromium | Firefox | WebKit |
+| --- | --- | --- | --- |
+| Not limited (not low tier) | 1.9 s (1.8–2.0) | 3.3 s (3.3–3.3) | 2.5 s (2.4–2.8) |
+| Proxy A: two cores, 66% quota | 7.9 s (7.1–8.6) | **13.4 s** (12.6–13.9) | 9.3 s (8.8–**10.6**) |
+| Proxy B: one logical CPU, 33% quota | **34 s** (33–36) | **68 s** (59–72) | **31 s** (26–33) |
+
+A single-threaded loop ran 1.6–2.9 times slower under proxy A and 3.4–11 times slower under proxy B. A lets one thread
+run faster than a low-end core would, and B makes every thread of the browser share a third of one, so a real device
+should fall between them. That is an assumption, not a measurement.
+
+**Where the time goes.**
+
+- **Turn delivery** is not a network limit here, but the rebuild does not start before the turns are in: in Chromium and
+  Firefox the client posted the rebuild only when, or just after, the last of the one-turn messages had reached the main
+  thread (0.7 s and 2.1 s of a 25-minute match). In Firefox this is a third of the whole time.
+- **Sim.** The bare step loop in Node took 2.2–2.4 s for 30,000 turns and 0.9–1.0 s for 14,400. The browser workers
+  needed 3.0 s (Chromium), 4.6 s (Firefox) and 4.8 s (WebKit), which includes receiving the turns and the checkpoint
+  hashes.
+- **Drawing** during the rebuild cost about 1.9 s in WebKit, 0.7 s in Firefox and 0.3 s in Chromium, comparing medians
+  of separate runs.
+- **Under proxy A** (12 minutes), client start plus rebuild was 2.1 + 5.7 s in Chromium, 4.1 + 9.1 s in Firefox and
+  1.1 + 7.2 s in WebKit (medians). Turn delivery took all but 0.1–0.2 s of the start in Chromium and WebKit; Firefox had
+  0.9 s of other start-up after it.
+- Page load before the socket opens (0.05–0.3 s here, on localhost) is not part of the budget.
+
+**Limits.** Headless Playwright builds on Linux, not shipped Firefox or Safari. This laptop is newer than the 2020 iGPU
+reference of ADR-0015, so reference hardware should be slower. No latency or bandwidth limit on the link. The bots fight
+and give orders less than players would, and the armies are below the population cap (about 150 units), so heavier
+matches will take longer. There is still no rejoin-time metric from real clients.
+
+**Options**, none of them tried except as noted:
+
+1. Draw nothing until caught up. The run without drawing suggests this alone brings WebKit within 5 s, not Firefox.
+2. Start the map load and sim worker without waiting behind the burst of turns, or take the turns off the main thread.
+   Client only. This targets Firefox's 2.4 s start.
+3. Send and post turns in batches instead of one message each. A wire change needs a `PROTOCOL_VERSION` bump.
+4. Keep the client's own sim across a socket drop (already allowed above). It helps drops, not reloads.
+5. Alternative (c), an agreed snapshot digest, which keeps rejoin time nearly constant.
+6. Change the budgets or the supported browsers for long team games.
+
 ## Revisit when
 
 - p95 rejoin time exceeds 5 s (this needs a rejoin-time metric, which does not exist yet), low-tier devices become a
