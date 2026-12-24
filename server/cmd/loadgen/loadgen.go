@@ -38,6 +38,9 @@ const (
 	defaultSilence      = 10 * time.Second
 	loadgenSimVersion   = 1
 	loadgenContentVer   = uint32(1)
+	// A browser waits far longer than this for a connection, and one client that
+	// gives up stops its match from starting.
+	dialTimeout = 30 * time.Second
 )
 
 // Config tunes a loadgen run against an external or embedded relay.
@@ -304,7 +307,7 @@ type queuedFrame struct {
 func runClient(ctx context.Context, wsURL, matchID string, cfg Config, seed int64, proxy *stallProxy) (stats clientStats) {
 	rng := rand.New(rand.NewSource(seed))
 
-	dialCtx, dialCancel := context.WithTimeout(ctx, 5*time.Second)
+	dialCtx, dialCancel := context.WithTimeout(ctx, dialTimeout)
 	ws, _, err := websocket.Dial(dialCtx, wsURL, nil)
 	dialCancel()
 	if err != nil {

@@ -2,8 +2,16 @@ package main
 
 import (
 	"context"
+	"io"
+	"log/slog"
+	"net"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/orteez/faultline/server/internal/relay"
+	"github.com/orteez/faultline/server/internal/wsserver"
 )
 
 func TestLoadgenCapacitySmoke(t *testing.T) {
@@ -145,5 +153,64 @@ func TestLongGapsCountedPerClient(t *testing.T) {
 	}
 	if rep.LongGaps != 2 || rep.Passed {
 		t.Fatalf("one 400 ms stall must count once per client and exceed a budget of 1 (%+v)", rep)
+	}
+}
+
+// A connection that takes a few seconds to set up, as on a lossy path, does not
+// lose the client and with it the whole match.
+func TestSlowConnectStillStartsMatch(t *testing.T) {
+	t.Parallel()
+	srv := wsserver.New(wsserver.Options{
+		Room:           relay.Config{Players: 2},
+		OriginPatterns: []string{"*"},
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	hs := httptest.NewServer(srv)
+	defer hs.Close()
+	defer srv.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var accepted atomic.Int32
+	go func() {
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var wait time.Duration
+			if accepted.Add(1) == 1 {
+				wait = 6 * time.Second
+			}
+			go func() {
+				defer client.Close()
+				time.Sleep(wait)
+				upstream, err := net.Dial("tcp", hs.Listener.Addr().String())
+				if err != nil {
+					return
+				}
+				defer upstream.Close()
+				go func() { _, _ = io.Copy(upstream, client) }()
+				_, _ = io.Copy(client, upstream)
+			}()
+		}
+	}()
+
+	report, err := Run(context.Background(), Config{
+		Addr:     "ws://" + ln.Addr().String() + "/ws",
+		Matches:  1,
+		Players:  2,
+		Duration: 8 * time.Second,
+		MaxP99Ms: 100_000,
+		MaxGapMs: 100_000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Errors != 0 || report.TurnsReceived == 0 {
+		t.Fatalf("errors = %d, turns = %d", report.Errors, report.TurnsReceived)
 	}
 }
