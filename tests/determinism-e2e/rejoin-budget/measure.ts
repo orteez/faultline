@@ -6,7 +6,7 @@
  * browser resume slot 0 of it after the AI took the slot over. Times run from the page's socket open.
  */
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus, loadavg, release, totalmem } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -20,8 +20,11 @@ const { values: args } = parseArgs({
     browsers: { type: "string", default: "chromium,firefox,webkit" },
     /** `<turns>:<samples>:<cpu profile>[:norender]`, comma separated. `norender` draws no frames. */
     groups: { type: "string", default: "30000:5:full,14400:3:full,14400:3:2core,14400:3:1core" },
-    /** Each sample first waits for the 1-minute load to drop to this, to keep other work out of the timings. */
-    "max-load": { type: "string", default: "Infinity" },
+    /**
+     * Each sample first waits until other processes use at most this many CPUs. Not the load average: our own samples
+     * raise it, and the live match plays on during the wait.
+     */
+    "max-outside-cpu": { type: "string", default: "Infinity" },
   },
 });
 
@@ -50,6 +53,57 @@ const root = resolve(import.meta.dirname, "../../..");
 const outDir = resolve(import.meta.dirname, "results");
 const types: Record<string, BrowserType> = { chromium, firefox, webkit };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** A sample taken further past its target is not the case being measured. */
+const MAX_TURN_EXCESS = 0.1;
+/** Linux reports CPU times in 1/100 s. */
+const CLOCK_TICKS = 100;
+
+/** CPU seconds used so far by this process and everything it started. */
+function ownCpuSeconds(): Map<number, number> {
+  const all = new Map<number, { parent: number; seconds: number }>();
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
+      // The fields after the command, which may hold spaces: state, parent, …, utime (12th), stime (13th).
+      const f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      all.set(Number(entry), { parent: Number(f[1]), seconds: (Number(f[11]) + Number(f[12])) / CLOCK_TICKS });
+    } catch {
+      // The process has ended.
+    }
+  }
+  const own = new Map<number, number>();
+  for (const [pid, { seconds }] of all) {
+    for (let p = pid; p > 1; p = all.get(p)?.parent ?? 0) {
+      if (p !== process.pid) continue;
+      own.set(pid, seconds);
+      break;
+    }
+  }
+  return own;
+}
+
+/** Busy CPU seconds of the whole machine, short-lived processes included. */
+function machineCpuSeconds(): number {
+  const [user, nice, system, , , irq, softirq] = readFileSync("/proc/stat", "utf8")
+    .split("\n")[0]
+    .split(/ +/)
+    .slice(1)
+    .map(Number);
+  return (user + nice + system + irq + softirq) / CLOCK_TICKS;
+}
+
+/** CPUs kept busy by processes that are not ours, over the next few seconds. */
+async function outsideCpu(): Promise<number> {
+  const before = { own: ownCpuSeconds(), all: machineCpuSeconds(), at: performance.now() };
+  await sleep(3000);
+  const own = ownCpuSeconds();
+  let used = 0;
+  for (const [pid, seconds] of own) used += seconds - (before.own.get(pid) ?? 0);
+  const elapsed = (performance.now() - before.at) / 1000;
+  return Math.max(0, (machineCpuSeconds() - before.all - used) / elapsed);
+}
 
 /** Chromium's headless default renders in software; ask it for the GPU. */
 const launchArgs = (name: string) =>
@@ -183,6 +237,8 @@ interface Sample {
   units: number;
   entities: number;
   load1: number;
+  /** CPUs used by other processes just before the sample. */
+  outsideCpu: number;
   /** ms after socket open. */
   welcome: number;
   simReady: number;
@@ -205,8 +261,11 @@ async function sample(
   record: ResumeRecord,
   group: { browser: string; profile: Profile; noRender: boolean; target: number },
 ): Promise<{ result: Sample; record: ResumeRecord; renderer: string }> {
-  while (loadavg()[0] > Number(args["max-load"])) await sleep(5000);
   await sleep(AWAY_MS);
+  let outside = await outsideCpu();
+  while (outside > Number(args["max-outside-cpu"]) && match.tick <= group.target * (1 + MAX_TURN_EXCESS)) {
+    outside = await outsideCpu();
+  }
   const browser = await launch(group.browser, group.profile);
   try {
     const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
@@ -267,6 +326,7 @@ async function sample(
         turns,
         ...army,
         load1,
+        outsideCpu: Math.round(outside * 100) / 100,
         welcome: at("welcome"),
         simReady: at("simReady"),
         rebuildStart: at("rebuildStart"),
@@ -372,6 +432,12 @@ async function main(): Promise<void> {
       for (let i = 0; i < count; i++) {
         const taken = await sample(match, record, key);
         record = taken.record;
+        const { turns } = taken.result;
+        if (turns > key.target * (1 + MAX_TURN_EXCESS)) {
+          // Later samples of this match would only be longer.
+          console.log(`discarded ${key.browser} ${key.profile} ${key.target}: ${turns} turns; ${count - i} not taken`);
+          break;
+        }
         renderers[group.browser] = taken.renderer;
         samples.push(taken.result);
         console.log(JSON.stringify(taken.result));
@@ -392,6 +458,7 @@ async function main(): Promise<void> {
       const s = samples.filter(
         (x) => x.browser === g.browser && x.profile === g.profile && x.noRender === g.noRender && x.target === g.target,
       );
+      if (s.length === 0) continue;
       const control = s.map((x) => x.control);
       console.log(
         `| ${g.target} | ${g.profile}${g.noRender ? ", no render" : ""} | ${g.browser} | ${s.length} | ${Math.min(...control)} / ${median(control)} / ${Math.max(...control)} ` +

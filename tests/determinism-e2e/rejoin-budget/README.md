@@ -17,7 +17,8 @@ pnpm --filter @faultline/determinism-e2e measure:rejoin --browsers chromium --gr
 ```
 
 `--groups` is a comma-separated list of `<turns>:<samples>:<cpu>[:norender]`. The default is
-`30000:5:full,14400:3:full,14400:3:2core,14400:3:1core`. `--max-load 1.5` makes each sample wait for a 1-minute load of at most 1.5. Matches run in real time (20 turns a second), so a group of
+`30000:5:full,14400:3:full,14400:3:2core,14400:3:1core`. `--max-outside-cpu 1` makes each sample wait until other processes use at most one CPU. A sample more than 10% past
+its target turn count is discarded, along with the rest of its group. Matches run in real time (20 turns a second), so a group of
 30,000 turns takes at least 25 minutes. `norender` draws no frames, to show what drawing costs.
 
 | `cpu`   | Browser process tree           |
