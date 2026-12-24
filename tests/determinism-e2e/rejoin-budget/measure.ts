@@ -44,7 +44,8 @@ const TICK_MS = 50;
 const SAMPLE_ESTIMATE_MS: Record<Profile, number> = { full: 24_000, "2core": 45_000, "1core": 80_000 };
 
 const root = resolve(import.meta.dirname, "../../..");
-const outDir = resolve(import.meta.dirname, "../test-results/rejoin-budget");
+// Not under `test-results/`: every Playwright run in this package empties that.
+const outDir = resolve(import.meta.dirname, "results");
 const types: Record<string, BrowserType> = { chromium, firefox, webkit };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

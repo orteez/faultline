@@ -31,7 +31,8 @@ single-threaded loop takes under each, so that a run can be compared with anothe
 
 ## Output
 
-A table on stdout and `../test-results/rejoin-budget/results-<time>.json` (not committed), with one record per sample.
+A table on stdout and `results/results-<time>.json` (not committed), with one record per sample. Keep the machine idle
+and check `load1` in each record: a sample taken under other load is not comparable.
 All times are milliseconds after socket open:
 
 | Field            | Moment                                                        |
