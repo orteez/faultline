@@ -30,6 +30,11 @@ const (
 	defaultSpectatorDelayTicks = 600     // 30 s at 20 Hz (ADR-0014 §5)
 	defaultMaxSpectators       = 50
 	defaultEndLinger           = 60 * time.Second
+	// The hello timeout starts when the upgrade reply is sent, so it covers
+	// delivering both that reply and the hello. A lossy path needs seconds of
+	// TCP retransmissions for that, and a client does not retry a first
+	// connection, so one dropped player stops the whole match from starting.
+	defaultHelloTimeout = 15 * time.Second
 	// tombstoneTTL outlives any ticket, so a claimed slot cannot be claimed
 	// again after its room is released.
 	tombstoneTTL = 2 * auth.TicketTTL
@@ -76,7 +81,7 @@ type Options struct {
 
 func (o Options) withDefaults() Options {
 	if o.HelloTimeout <= 0 {
-		o.HelloTimeout = 5 * time.Second
+		o.HelloTimeout = defaultHelloTimeout
 	}
 	if o.PingInterval <= 0 {
 		o.PingInterval = time.Second
