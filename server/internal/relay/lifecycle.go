@@ -26,15 +26,22 @@ func (r *Room) ReportResult(id PlayerID, m protocol.MatchResult) ([]Event, error
 		return nil, ErrNotStarted
 	}
 	k := resultKey{tick: m.Tick, winner: m.WinnerTeam, reason: m.Reason, hash: m.Hash}
-	// No match is decided at tick 0, or before a tick already judged.
-	if k.tick == 0 || k.tick < r.judged || k.tick > r.nextTurn || s.locked || s.result != nil || r.contradictedLocked(k) {
+	// No match is decided at tick 0, or before a tick already judged, unless the
+	// claim agrees with one that still stands: a rebuilding client may report
+	// after the others' later checkpoints were judged.
+	if k.tick == 0 || k.tick < r.judged && !r.standingLocked(k) || k.tick > r.nextTurn || s.locked || s.result != nil || r.contradictedLocked(k) {
 		return nil, ErrBadResult
 	}
 	if own, ok := r.reportAtLocked(k.tick, id); ok && own != k.hash {
 		return nil, ErrBadResult
 	}
 	s.result, s.resultAt = &k, s.lastSeen
+	s.rebuilding = false // it has simulated to the outcome
 	return r.evaluateResultLocked(), nil
+}
+
+func (r *Room) standingLocked(k resultKey) bool {
+	return slices.ContainsFunc(r.slots, func(s *slot) bool { return s.result != nil && *s.result == k })
 }
 
 func (r *Room) reportAtLocked(tick uint32, id PlayerID) (uint32, bool) {
@@ -124,17 +131,29 @@ func (r *Room) evaluateResultLocked() []Event {
 	return nil
 }
 
-// resultExpiredLocked reports whether the result deadline passed. It is held
-// open while a disconnected human still awaits takeover, which is bounded by
-// SilenceTimeout.
+// resultExpiredLocked reports whether the result deadline passed. Two things
+// hold it open, and the later one counts:
+//   - a disconnected human who still awaits takeover, which is bounded by
+//     SilenceTimeout;
+//   - a connected human who is still rebuilding and so has not had the chance to
+//     report, until ResultHoldMax after the first claim.
+//
+// A rebuilding client that disconnects or is taken over stops rebuilding.
 func (r *Room) resultExpiredLocked(now time.Time) bool {
 	if r.resultBy.IsZero() || now.Before(r.resultBy) {
 		return false
 	}
-	pending := slices.ContainsFunc(r.slots, func(s *slot) bool {
+	dropped := slices.ContainsFunc(r.slots, func(s *slot) bool {
 		return s.claimed && !s.connected && !s.ai && !s.locked
 	})
-	return !pending || !now.Before(r.resultBy.Add(r.cfg.SilenceTimeout+time.Second))
+	if dropped && now.Before(r.resultBy.Add(r.cfg.SilenceTimeout+time.Second)) {
+		return false
+	}
+	rebuilding := slices.ContainsFunc(r.slots, func(s *slot) bool {
+		return s.rebuilding && s.connected && !s.locked && s.result == nil
+	})
+	first := r.resultBy.Add(-r.cfg.ResultTimeout)
+	return !rebuilding || !now.Before(first.Add(r.cfg.ResultHoldMax))
 }
 
 func (r *Room) endLocked(reason string, winner int8, tick uint32) []Event {

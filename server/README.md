@@ -59,9 +59,24 @@ FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, throwaway keys
   checkpoint at most 100 ticks behind the live turn.
 - **Lifecycle (ADR-0030):** `forming -> running -> ended`. A room is released after 60 s without starting; it ends
   as `result` (strict majority of connected humans sent the same `matchResult`), `unresolved` (10 s after the first
-  report), `abandoned` (no human for 30 s), `desync`, `time_limit` (72,000 ticks) or `relay_shutdown`. `matchEnd` is
+  report; up to 30 s while a connected client is rebuilding, see below), `abandoned` (no human for 30 s), `desync`, `time_limit` (72,000 ticks) or `relay_shutdown`. `matchEnd` is
   sent, sockets close after 60 s.
-- **Delivery:** the command log keeps every non-empty turn. At the end the result and replay are written to
+- **Delivery (ADR-0034 §7):** turns are not queued per connection. Each socket's writer reads them from the log by
+  position, one `TURN` per message, and every other frame keeps its place among them, so `matchEnd` and the close
+  never overtake a turn. A slow client falls behind and is not disconnected for it. A write that makes no room for
+  5 s (plus the frame's size at 16 KiB/s) drops the socket; the kernel send buffer is 64 KiB (128 KiB as Linux
+  counts it), so this needs about 70 kbit/s while catching up. A connection holds at most 256 queued control frames
+  and 16 MiB of them, a batch of 128 turns and that send buffer.
+- **Rebuilding and the result (ADR-0034 §8):** a client counts as rebuilding from a resume, resync or rejected
+  snapshot until it reports a `HASH` or `caughtUp` at most 100 ticks behind the live turn, or a `matchResult`; a
+  disconnect or AI takeover ends it too. While one is, the result deadline is held for up to 30 s from the first
+  claim, and its RTT samples do not move the input delay.
+- **Log budget:** each slot may log 4 MiB of commands, less in rooms of 4 (3.75 MiB) and 6 (2.5 MiB) so that the
+  replay fits its 16 MiB cap. Past it the relay drops the slot's orders, the player is not told, and it logs
+  `command log budget exhausted`. Honest play stays far below: headless arena bots logged at most 27 KB per slot
+  (54 B/s in their busiest minute), and a human at 600 APM for the full 60 minutes with 25 units per order about
+  2.3 MB.
+- **Recording:** the command log keeps every non-empty turn. At the end the result and replay are written to
   `RELAY_SPOOL_DIR`, then `POST /v1/matches/{id}/result` and `PUT /v1/replays/{id}` are retried with backoff until
   2xx or 409. The replay is gzipped FLR2 (`application/x-faultline-replay`, ADR-0027).
 - **Tickets (ADR-0028):** a ticket seats one account in one slot, once, and carries the match descriptor. Spectators
@@ -71,8 +86,8 @@ FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, throwaway keys
   short checkpoints, spool depth and age, and upload failures.
 - **Rate limits:** per-player token bucket (20 cmd/s sustained, burst 40), at most 16 commands per
   player per turn, `targetTick` at most 40 ticks ahead, body at most 512 B, binary frame at most
-  64 KiB, text frame at most 4 MiB (for base64 `snapshotUpload`). A send queue overflow (stalled
-  reader) drops that socket instead of blocking the turn loop.
+  64 KiB, text frame at most 4 MiB (for base64 `snapshotUpload`). No socket write blocks the turn
+  loop; a stalled reader is dropped as under Delivery.
 - **Handshake:** see `packages/protocol/WIRE.md` section 2.
 
 ### Relay-defined JSON control messages (not in the deterministic stream)
