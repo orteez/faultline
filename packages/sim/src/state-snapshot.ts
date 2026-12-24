@@ -240,6 +240,8 @@ export function serializeSimState(sim: Sim): Uint8Array {
   const eCols = e.hashColumns();
   w.u16(eCols.length);
   for (let i = 0; i < eCols.length; i++) w.typedArray(eCols[i]);
+  // Not hashed, but a unit that is held this tick is compared with its distance from an earlier one.
+  w.typedArray(sim.sepGrid.tickDist.subarray(0, e.highWater));
 
   // Players
   const pCols = sim.players.hashColumns();
@@ -411,6 +413,7 @@ export function deserializeSimState(bytes: Uint8Array, content?: GameContent): S
   const eColCount = r.u16();
   const eColBytes: Uint8Array[] = [];
   for (let i = 0; i < eColCount; i++) eColBytes.push(r.bytes());
+  const tickDist = r.readI32();
 
   // Players
   const pColCount = r.u16();
@@ -582,6 +585,10 @@ export function deserializeSimState(bytes: Uint8Array, content?: GameContent): S
     }
     new Uint8Array(dst.buffer, dst.byteOffset, dst.byteLength).set(src);
   }
+
+  if (tickDist.length !== e.highWater) throw new Error("state snapshot goal distance length mismatch");
+  sim.sepGrid.tickDist.fill(0);
+  sim.sepGrid.tickDist.set(tickDist);
 
   // Restore players
   const pCols = sim.players.hashColumns() as TypedArrayView[];

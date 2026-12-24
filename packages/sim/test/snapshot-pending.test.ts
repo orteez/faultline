@@ -5,8 +5,8 @@
  */
 import { type Command, CommandKind, NO_UNIT } from "@faultline/protocol";
 import { describe, expect, it } from "vitest";
-import { NEUTRAL_PLAYER } from "../src/constants.ts";
-import { EntityType } from "../src/entities.ts";
+import { NEUTRAL_PLAYER, STATUS_SLOTS } from "../src/constants.ts";
+import { EntityType, Order, StatusSlot } from "../src/entities.ts";
 import { cellsInSquare, chunkOfCell } from "../src/heightfield.ts";
 import type { PathingSnapshotData } from "../src/pathing/pathing.ts";
 import type { PortalGraph } from "../src/pathing/portal-graph.ts";
@@ -293,4 +293,26 @@ describe("snapshot decoding of the pathing differences", () => {
     bytes[4] = 2;
     expect(() => deserializeSimState(bytes)).toThrow(/formatVersion 2/);
   });
+});
+
+it("a held unit in a crowd keeps the goal distance of its last step", () => {
+  const sim = marching();
+  const e = sim.world.entities;
+  const [mover, settled] = idsOf(sim, 0, [EntityType.Unit]);
+  expect(e.moving[mover]).toBe(1);
+  expect(sim.sepGrid.tickDist[mover]).toBeGreaterThan(0);
+  // An ally that has arrived, touching the mover on the side of its goal; the mover is then stunned.
+  e.posX[settled] = e.posX[mover] + Math.sign(e.targetX[mover] - e.posX[mover]) * 65536;
+  e.posY[settled] = e.posY[mover];
+  e.moving[settled] = 0;
+  e.order[settled] = Order.Idle;
+  e.stuck[mover] = 8;
+  e.statusUntil[mover * STATUS_SLOTS + StatusSlot.Stun] = sim.tick + 20;
+  // Far enough back that the unit counts as progressing, as a restored 0 would not.
+  sim.sepGrid.tickDist[mover] += e.speed[mover];
+  const restored = deserializeSimState(serializeSimState(sim), sim.content.source);
+  sim.step([]);
+  expect(e.stuck[mover], "progress was judged against the old distance").toBe(7);
+  restored.step([]);
+  expect(restored.stateHash()).toBe(sim.stateHash());
 });
