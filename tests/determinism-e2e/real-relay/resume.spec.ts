@@ -9,8 +9,9 @@ test("F5 resumes the slot: before a snapshot, after an AI takeover and from a sn
   await Promise.all([host, guest].map((c) => c.waitForMatchTick(200)));
 
   const expectControl = async (label: string, startedAt: number, offset: number) => {
-    await expectInControl(host, guest, offset, label);
+    await guest.waitForMatchTick(await host.tick());
     info.annotations.push({ type: "resume", description: `${label}: ${Date.now() - startedAt} ms` });
+    await expectInControl(host, guest, offset, label);
   };
 
   // 1. F5 before the first snapshot: the client rebuilds tick 0 from the descriptor.
