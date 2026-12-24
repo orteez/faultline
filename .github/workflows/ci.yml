@@ -164,12 +164,14 @@ jobs:
   real-relay:
     name: real relay (browsers against the Go relay and api)
     runs-on: ubuntu-latest
-    # Matches run in real time and browsers render in software: about 10 minutes per engine.
+    # Matches run in real time and browsers render in software: 15 to 18 minutes per engine, so each engine's tests
+    # are split over three runners. Playwright assigns them, so a new spec is always in exactly one shard.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         browser: [chromium, firefox, webkit]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -187,11 +189,11 @@ jobs:
       - name: Lobby, spectate, resume, desync and match end (ADR-0026, 0028, 0029, 0030)
         env:
           FIREFOX_HEADED: ${{ matrix.browser == 'firefox' && '1' || '' }}
-        run: xvfb-run -a pnpm --filter @faultline/determinism-e2e test:real-relay --project=${{ matrix.browser }}
+        run: xvfb-run -a pnpm --filter @faultline/determinism-e2e test:real-relay --project=${{ matrix.browser }} --fully-parallel --shard=${{ matrix.shard }}/3
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: real-relay-report-${{ matrix.browser }}
+          name: real-relay-report-${{ matrix.browser }}-${{ matrix.shard }}
           path: |
             tests/determinism-e2e/playwright-report
             tests/determinism-e2e/test-results
