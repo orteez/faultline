@@ -57,15 +57,19 @@ export class PortalGraph {
   /** Per cell: half-step cost for this class, as of the last refresh. */
   readonly cc: Uint8Array;
 
-  private readonly t: PathTerrain;
+  private t: PathTerrain;
   private readonly chunksY: number;
   private readonly cellCost: Uint8Array;
   private readonly search: ChunkSearch;
   private readonly runA = new Int32Array(POS);
   private readonly runB = new Int32Array(POS);
 
-  constructor(t: PathTerrain, cls: MoveClass, cellCost: Uint8Array, search: ChunkSearch) {
-    this.t = t;
+  /**
+   * `built` is the terrain the graph is first computed from, when that differs from the live terrain
+   * `t` that later `update` calls read (snapshot restore). Same dimensions.
+   */
+  constructor(t: PathTerrain, cls: MoveClass, cellCost: Uint8Array, search: ChunkSearch, built: PathTerrain = t) {
+    this.t = built;
     this.cls = cls;
     this.cellCost = cellCost;
     this.search = search;
@@ -73,7 +77,7 @@ export class PortalGraph {
     const chunks = t.chunksX * t.chunksY;
     this.mask = new Uint8Array(t.width * t.height);
     this.cc = new Uint8Array(t.width * t.height);
-    for (let c = 0; c < chunks; c++) refreshChunkCells(t, cellCost, c, this.mask, this.cc);
+    for (let c = 0; c < chunks; c++) refreshChunkCells(built, cellCost, c, this.mask, this.cc);
     this.nodeCap = chunks * NODES_PER_CHUNK_SPACE;
     this.nodeCell = new Int32Array(this.nodeCap).fill(-1);
     this.crossCost = new Uint16Array(this.nodeCap >> 1);
@@ -90,6 +94,7 @@ export class PortalGraph {
       this.scanBorder(c, 1);
     }
     for (let c = 0; c < chunks; c++) this.rebuildChunk(c);
+    this.t = t;
   }
 
   get chunkCount(): number {

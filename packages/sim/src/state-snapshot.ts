@@ -3,21 +3,24 @@
  *
  * Serializes every piece of mutable simulation state needed to resume bit-identically
  * (reconnect, refresh, replay seeking, background-tab jump). Flow-field caches and
- * graph epochs are preserved so `deserializeSimState(serializeSimState(sim)).stateHash()
- * === sim.stateHash()` and continuation ticks match identically.
+ * graph epochs are preserved, and portal graphs and route distances are rebuilt as they were even
+ * when the terrain has changed since they were computed (see pathing.ts), so
+ * `deserializeSimState(serializeSimState(sim))` has the same `stateHash()` and continues identically.
+ * Queued commands (`Sim.enqueue`) and `MatchStats` are not state and are not saved.
  *
  * Zero banned APIs (ADR-0003/0004) and zero DOM dependencies.
  */
-import { MAX_PENDING_EFFECTS, MAX_PLAYERS, SLOTS_PER_HUB } from "./constants.ts";
+import { MAX_DESTS, MAX_PENDING_EFFECTS, MAX_PLAYERS, SLOTS_PER_HUB } from "./constants.ts";
 import { disasterModeName } from "./disasters.ts";
 import { NO_ENTITY } from "./entities.ts";
 import type { GameContent } from "./game-content.ts";
 import type { SimMap } from "./mapload.ts";
+import { MOVE_CLASS_COUNT } from "./pathing/classes.ts";
 import type { PathingSnapshotData } from "./pathing/pathing.ts";
 import { Sim } from "./sim.ts";
 
 export const STATE_SNAPSHOT_MAGIC = "FLS1";
-export const STATE_SNAPSHOT_FORMAT_VERSION = 2;
+export const STATE_SNAPSHOT_FORMAT_VERSION = 3;
 
 const MAGIC_BYTES = [0x46, 0x4c, 0x53, 0x31] as const;
 
@@ -329,6 +332,17 @@ export function serializeSimState(sim: Sim): Uint8Array {
   w.typedArray(pd.routeReqCounts);
   w.typedArray(pd.fieldReqKeys);
   w.typedArray(pd.fieldReqCounts);
+  w.typedArray(pd.pendingKeys.cells);
+  w.typedArray(pd.pendingKeys.keys);
+  for (const diff of pd.graphKeys) {
+    w.typedArray(diff.cells);
+    w.typedArray(diff.keys);
+  }
+  w.u16(pd.routeSeeds.length);
+  for (const r of pd.routeSeeds) {
+    w.u16(r.dest);
+    w.typedArray(r.seeds);
+  }
 
   // Fog of war (empty when off)
   w.typedArray(sim.vis.visible);
@@ -491,6 +505,12 @@ export function deserializeSimState(bytes: Uint8Array, content?: GameContent): S
   const routeReqCounts = r.readU16();
   const fieldReqKeys = r.readI32();
   const fieldReqCounts = r.readU16();
+  const pendingKeys = { cells: r.readI32(), keys: r.readU16() };
+  const graphKeys = Array.from({ length: MOVE_CLASS_COUNT }, () => ({ cells: r.readI32(), keys: r.readU16() }));
+  const routeSeedCount = r.u16();
+  if (routeSeedCount > MAX_DESTS) throw new Error(`invalid snapshot route seed count ${routeSeedCount}`);
+  const routeSeeds: { dest: number; seeds: Uint32Array }[] = [];
+  for (let i = 0; i < routeSeedCount; i++) routeSeeds.push({ dest: r.u16(), seeds: r.readU32() });
 
   // Fog of war
   const fogVisible = r.readU32();
@@ -651,6 +671,9 @@ export function deserializeSimState(bytes: Uint8Array, content?: GameContent): S
     routeReqCounts,
     fieldReqKeys,
     fieldReqCounts,
+    pendingKeys,
+    graphKeys,
+    routeSeeds,
   };
   sim.pathing.restoreSnapshotData(pd, tick);
 
