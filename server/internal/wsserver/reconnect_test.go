@@ -3,7 +3,6 @@ package wsserver
 import (
 	"context"
 	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -46,7 +45,7 @@ func newHarness(t *testing.T, mutate func(*Options)) *harness {
 	}
 	h := &harness{t: t, signer: signer, records: make(chan replay.Record, 8)}
 	opts := Options{
-		Room:                relay.Config{TickInterval: 5 * time.Millisecond, HashInterval: 10, SnapshotInterval: 20, SilenceTimeout: 2 * time.Second},
+		Room:                relay.Config{TickInterval: 5 * time.Millisecond, HashInterval: 10, SilenceTimeout: 2 * time.Second},
 		Tickets:             verifier,
 		SpectatorDelayTicks: -1,
 		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -274,7 +273,7 @@ func TestDesyncAtFirstCheckpoint(t *testing.T) {
 	}
 }
 
-func TestResumeSnapshotRejectAndHandBack(t *testing.T) {
+func TestResumeRebuildAndHandBack(t *testing.T) {
 	h := newHarness(t, nil)
 	a, b, _, wb := h.seat(descriptor("m-res"))
 	gate(t, h.ctx, a, b)
@@ -282,20 +281,7 @@ func TestResumeSnapshotRejectAndHandBack(t *testing.T) {
 	bctx, bcancel := context.WithCancel(h.ctx)
 	player(bctx, b, same)
 
-	// Player 0 answers snapshot requests.
-	var last uint32
-	for last < 40 {
-		req := await(t, ca, jsonType("snapshotRequest"))
-		tick := uint32(req["tick"].(float64))
-		if tick%10 != 0 {
-			t.Fatalf("request for %d", tick)
-		}
-		await(t, ca, func(tr protocol.Turn) bool { return tr.Tick >= tick })
-		sendJSONMsg(t, h.ctx, a, protocol.SnapshotUpload{
-			Type: "snapshotUpload", Tick: tick, Hash: same(tick), DataBase64: base64.StdEncoding.EncodeToString([]byte("snap")),
-		})
-		last = tick
-	}
+	await(t, ca, func(tr protocol.Turn) bool { return tr.Tick >= 40 })
 	bcancel()
 	_ = b.CloseNow()
 	await(t, ca, controlTurn(1, protocol.ControlAI)) // silence takeover
@@ -303,30 +289,12 @@ func TestResumeSnapshotRejectAndHandBack(t *testing.T) {
 	resume := hello("m-res")
 	resume.Resume, resume.ResumeToken = true, wb["resumeToken"].(string)
 	b2, w := h.connect("m-res", resume)
-	if w["type"] != "welcome" || w["playerId"].(float64) != 1 || w["resumeToken"] == wb["resumeToken"] {
+	if w["type"] != "welcome" || w["playerId"].(float64) != 1 || w["resumeToken"] == wb["resumeToken"] || w["startTick"].(float64) != 0 {
 		t.Fatalf("welcome = %v", w)
 	}
 	rs := readJSON(t, h.ctx, b2)
-	tick := uint32(rs["tick"].(float64))
-	if rs["type"] != "resumeState" || tick < 20 || uint32(rs["hash"].(float64)) != same(tick) ||
-		rs["data"] != base64.StdEncoding.EncodeToString([]byte("snap")) {
+	if rs["type"] != "resumeState" || rs["tick"].(float64) != 0 || rs["data"] != nil || rs["currentTurn"].(float64) < 40 {
 		t.Fatalf("resumeState = %v", rs)
-	}
-	sendJSONMsg(t, h.ctx, b2, protocol.SnapshotRejected{Type: "snapshotRejected", Tick: tick, Hash: same(tick)})
-	var older uint32
-	for {
-		typ, data, err := b2.Read(h.ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var m map[string]any
-		if typ == websocket.MessageText && json.Unmarshal(data, &m) == nil && m["type"] == "resumeState" {
-			older = uint32(m["tick"].(float64))
-			break
-		}
-	}
-	if older >= tick {
-		t.Fatalf("retry tick %d, was %d", older, tick)
 	}
 
 	// The HASH reports of a caught-up client are enough to hand the slot back.

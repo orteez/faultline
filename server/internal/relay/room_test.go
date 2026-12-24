@@ -408,17 +408,13 @@ func TestForbiddenPlayerControlSubmit(t *testing.T) {
 
 // A client with zero latency reports checkpoint T right after TURN(T-1), while
 // the relay's next turn is exactly T (ADR-0029).
-func TestHashAndSnapshotAtCheckpointBoundary(t *testing.T) {
+func TestHashAtCheckpointBoundary(t *testing.T) {
 	r, clk := newStartedRoom(t, 2, Config{})
 	for range 50 {
 		step(r, clk)
 	}
 	if _, err := r.ReportHash(0, protocol.Hash{Tick: 100, StateHash: 1}); !errors.Is(err, ErrBadHashTick) {
 		t.Fatalf("future checkpoint: %v", err)
-	}
-	r.slots[0].askedSnap = 50
-	if err := r.StoreSnapshot(0, 50, 1, []byte{1}); err != nil {
-		t.Fatalf("snapshot at boundary: %v", err)
 	}
 	var evs []Event
 	for i, p := range []PlayerID{0, 1} {

@@ -134,14 +134,10 @@ export class SimClient {
   /** Emitted when a full `FLS1` snapshot is captured (automatic every 600 ticks or requested). */
   onStateSnapshot: (snap: { tick: number; hash: number; snapshot: Uint8Array; automatic: boolean }) => void = () => {};
 
-  /** A `restore` was applied. */
+  /** A `rebuild` or `restoreState` was applied. */
   onRestored: (res: { tick: number; hash: number }) => void = () => {};
-  /** A `restore` snapshot failed verification; the running sim was kept. */
-  onRestoreRejected: (res: { tick: number; hash: number }) => void = () => {};
-  /** The sim reached a `restore`'s `catchUpTick`. */
+  /** The sim reached a `rebuild`'s `catchUpTick`. */
   onCaughtUp: (res: { tick: number; hash: number }) => void = () => {};
-  /** Answer to `requestSnapshot`. */
-  onCheckpointSnapshot: (snap: { tick: number; hash: number; snapshot: Uint8Array }) => void = () => {};
   /** Answer to `requestDesyncDump`. */
   onDesyncDump: (dump: DesyncDump) => void = () => {};
   /** The match outcome, once, as the sim first reaches it. */
@@ -263,24 +259,12 @@ export class SimClient {
   }
 
   /**
-   * Replaces the simulation with a verified snapshot, or with tick 0 when `snapshot` is null. Turns handed to
-   * `turn` afterwards apply on top. See the `restoreState` worker message.
+   * Replaces the simulation with tick 0 of the match, for a `resumeState`. Turns handed to `turn` afterwards apply on
+   * top, and `onCaughtUp` fires once they reach `catchUpTick`. It takes no state: none from the network may be
+   * loaded (ADR-0034).
    */
-  restore(opts: {
-    snapshot: Uint8Array | null;
-    expected?: { tick: number; hash: number };
-    catchUpTick?: number;
-  }): void {
-    const copy = opts.snapshot ? (opts.snapshot.slice().buffer as ArrayBuffer) : null;
-    this.post(
-      { type: "restoreState", snapshot: copy, expected: opts.expected, catchUpTick: opts.catchUpTick },
-      copy ? [copy] : [],
-    );
-  }
-
-  /** Asks for the snapshot after exactly `tick` ticks (answered via `onCheckpointSnapshot`). */
-  requestSnapshot(tick: number): void {
-    this.post({ type: "captureCheckpoint", tick });
+  rebuild(catchUpTick?: number): void {
+    this.post({ type: "restoreState", snapshot: null, catchUpTick });
   }
 
   /** Asks for desync diagnostics (answered via `onDesyncDump`). */
@@ -440,14 +424,8 @@ export class SimClient {
         }
         return;
       }
-      case "restoreRejected":
-        this.onRestoreRejected({ tick: msg.tick, hash: msg.hash });
-        return;
       case "caughtUp":
         this.onCaughtUp({ tick: msg.tick, hash: msg.hash });
-        return;
-      case "checkpointSnapshot":
-        this.onCheckpointSnapshot({ tick: msg.tick, hash: msg.hash, snapshot: new Uint8Array(msg.snapshot) });
         return;
       case "desyncDump": {
         const { type: _type, state, lastSnapshot, ...rest } = msg;

@@ -52,11 +52,12 @@ FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, throwaway keys
   player until `caughtUp` returns control (`mode = 0`) in-TURN. `TakeoverEvent` is kept for logging
   only; the legacy JSON `takeover` message is no longer broadcast. The hidden-tab case is covered
   because the relay clock never waits for anyone.
-- **Snapshots and reconnect:** every 1200 ticks one human is asked for the next checkpoint. An upload is pending
-  until its checkpoint is judged; the last four that agreed are kept. `hello.resume` needs the `resumeToken` from the
-  last `welcome`; the reply is always `welcome`, `resumeState` (`data: null` without a snapshot), then the turns.
-  `snapshotRejected` gets an older one. An AI-held slot returns on `caughtUp`, or on a `HASH`, that matches a
-  checkpoint at most 100 ticks behind the live turn.
+- **Reconnect (ADR-0034):** the relay keeps no simulation state and passes none between clients. `hello.resume` needs
+  the `resumeToken` from the last `welcome`; the reply is always `welcome`, `resumeState` (`data: null`), then every
+  turn from 0, which the client runs to rebuild the match. A desync resync and a spectator join are the same, the
+  latter up to the delayed position. An AI-held slot returns on `caughtUp`, or on a `HASH`, that matches a checkpoint at
+  most 100 ticks behind the live turn. Older clients may still send `snapshotUpload` or `snapshotRejected`; both are
+  ignored.
 - **Lifecycle (ADR-0030):** `forming -> running -> ended`. A room is released after 60 s without starting; it ends
   as `result` (strict majority of connected humans sent the same `matchResult`), `unresolved` (10 s after the first
   report; up to 30 s while a connected client is rebuilding, see below), `abandoned` (no human for 30 s), `desync`, `time_limit` (72,000 ticks) or `relay_shutdown`. `matchEnd` is
@@ -66,9 +67,8 @@ FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, throwaway keys
   never overtake a turn. A slow client falls behind and is not disconnected for it. A write that makes no room for
   5 s (plus the frame's size at 16 KiB/s) drops the socket; the kernel send buffer is 64 KiB (128 KiB as Linux
   counts it), so this needs about 70 kbit/s while catching up. A connection holds at most 256 queued control frames
-  and 16 MiB of them, a batch of 128 turns and that send buffer.
-- **Rebuilding and the result (ADR-0034 §8):** a client counts as rebuilding from a resume, resync or rejected
-  snapshot until it reports a `HASH` or `caughtUp` at most 100 ticks behind the live turn, or a `matchResult`; a
+  and 1 MiB of them, a batch of 128 turns and that send buffer.
+- **Rebuilding and the result (ADR-0034 §8):** a client counts as rebuilding from a resume or resync until it reports a `HASH` or `caughtUp` at most 100 ticks behind the live turn, or a `matchResult`; a
   disconnect or AI takeover ends it too. While one is, the result deadline is held for up to 30 s from the first
   claim, and its RTT samples do not move the input delay.
 - **Log budget:** each slot may log 4 MiB of commands, less in rooms of 4 (3.75 MiB) and 6 (2.5 MiB) so that the
@@ -86,7 +86,8 @@ FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, throwaway keys
   short checkpoints, spool depth and age, and upload failures.
 - **Rate limits:** per-player token bucket (20 cmd/s sustained, burst 40), at most 16 commands per
   player per turn, `targetTick` at most 40 ticks ahead, body at most 512 B, binary frame at most
-  64 KiB, text frame at most 4 MiB (for base64 `snapshotUpload`). No socket write blocks the turn
+  64 KiB. A text frame over 64 KiB is dropped unread; over 4 MiB it closes the socket (the limit leaves room for an
+  older client's `snapshotUpload`). No socket write blocks the turn
   loop; a stalled reader is dropped as under Delivery.
 - **Handshake:** see `packages/protocol/WIRE.md` section 2.
 
@@ -98,8 +99,6 @@ FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, throwaway keys
 | `inputDelay` | S→C | `ticks` | adaptive delay hint changed |
 | `desync` | S→C | `tick`, `hashes[{playerId,hash}]` | checkpoint mismatch |
 | `quickPing` | C→S→all | `playerId`, `kind`, `x`, `y`, `tick` | tactical ping (`attack`/`defend`/`terraform`/`omw`/`danger`); relay overwrites `playerId` and `tick` |
-| `snapshotRequest` | S→1C | `tick` | names a future checkpoint, round-robin among connected humans |
-| `snapshotUpload` | C→S | `tick`, `hash`, `dataBase64` | reply to `snapshotRequest` (raw data ≤ 2 MiB) |
 
 `resumeState`, `snapshotRejected`, `caughtUp`, `matchResult` and `matchEnd` are specified in WIRE.md section 2.3.
 

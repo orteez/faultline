@@ -44,14 +44,18 @@ computed it, a snapshot is usable only at an agreed checkpoint, and a desync alw
    than connected humans. Rejections log at `warn`.
 3. **Snapshot capture.** `snapshotRequest{tick}` names a future checkpoint. The worker captures on reaching exactly that
    tick, reusing its automatic 600-tick capture where the ticks line up.
+   - *Amended 2026-12-23 by [ADR-0034](0034-rebuild-online-resumes-from-tick-0.md).* The relay requests no snapshots.
 4. **Snapshot trust.** The relay holds an upload as *pending* until its checkpoint is judged, and keeps it only if the
    hash agrees. The receiver deserializes, recomputes `stateHash()` and compares it with the hash the relay sent. On a
    mismatch it reports `snapshotRejected`, and the relay deletes that snapshot and retries with an older one.
+   - *Amended 2026-12-23 by [ADR-0034](0034-rebuild-online-resumes-from-tick-0.md).* No client loads another client's state. The hash check could be passed by altered state, so uploads are refused.
 5. **Retention.** The relay keeps the last four verified snapshots, plus every turn since the oldest of them. An `FLS1`
    snapshot measured 113 KB raw and 4.5 KB gzipped early in a match. The replay log is stored separately and is never
    evicted (ADR-0030).
+   - *Amended 2026-12-23 by [ADR-0034](0034-rebuild-online-resumes-from-tick-0.md).* The relay keeps no snapshots; it keeps every turn.
 6. **Resume framing.** After a resume or spectate `welcome`, the relay **always** sends `resumeState{tick, hash, data}`.
    `data` is null when there is no snapshot, and the client then builds tick 0 from the descriptor (ADR-0026).
+   - *Amended 2026-12-23 by [ADR-0034](0034-rebuild-online-resumes-from-tick-0.md).* `data` is always null. A client refuses anything else.
 7. **Handing control back.** `caughtUp` carries a checkpoint tick and hash. The relay returns the slot to the human only
    if the hash matches the judged value. Today it ignores both fields.
 8. **Desync response**, the same for casual and ranked:
@@ -61,6 +65,8 @@ computed it, a snapshot is usable only at an agreed checkpoint, and a desync alw
    | Strict majority agrees (2v2, 3v3) | Outliers get `resumeState` from the last verified snapshot before `T`; the AI holds the slot until `caughtUp` |
    | Same slot diverges again in the match | The slot stays with the AI; in ranked it is an ADR-0017 L2 loss |
    | No strict majority (every 1v1) | The match ends as no contest |
+
+   *Amended 2026-12-23 by [ADR-0034](0034-rebuild-online-resumes-from-tick-0.md).* An outlier rebuilds from tick 0, not from a snapshot.
 
    In every case each client uploads its report automatically, with the state dump (ADR-0021) and last snapshot. The
    current report is sent only when the player clicks a button, and omits commands and state.
@@ -73,6 +79,7 @@ New and changed control messages go into the shared `PROTOCOL_VERSION` 3 bump. `
    and still depends on timing.
 2. **Run the sim beside the relay to verify snapshots.** *Rejected because* ADR-0010 keeps the relay free of game state.
    A hash check by the receiver gives the same assurance at no server cost.
+   - *Amended 2026-12-23 by [ADR-0034](0034-rebuild-online-resumes-from-tick-0.md).* This reason does not hold: the hash check does not give that assurance.
 3. **Always end the match on desync.** Simplest. *Rejected because* one faulty client would end a six-player match.
 4. **Resync 1v1 matches from one player's state.** *Rejected because* with two disagreeing clients nobody knows who is
    right, and picking one rewards a modified client.
@@ -85,6 +92,7 @@ New and changed control messages go into the shared `PROTOCOL_VERSION` 3 bump. `
   count as evidence.**
 - Reconnect, refresh and spectating share one framing that works at any tick.
 - A malicious snapshot can waste a retry but cannot corrupt a match.
+  - *Amended 2026-12-23 by [ADR-0034](0034-rebuild-online-resumes-from-tick-0.md).* This is false; see that ADR's context.
 
 **Negative / costs**
 

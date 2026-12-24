@@ -25,8 +25,6 @@ import {
   type RejectMessage,
   type ResumeStateControlMessage,
   type SnapshotRejectedControlMessage,
-  type SnapshotRequestControlMessage,
-  type SnapshotUploadControlMessage,
   type StartControlMessage,
   type TurnPacket,
   validateDescriptor,
@@ -43,15 +41,6 @@ const READY_STATE_CONNECTING = 0;
 const READY_STATE_OPEN = 1;
 const STALE_PING_MS = 10_000;
 const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const BASE64_LOOKUP = buildBase64Lookup();
-
-function buildBase64Lookup(): Int16Array {
-  const table = new Int16Array(128).fill(-1);
-  for (let i = 0; i < BASE64_ALPHABET.length; i++) {
-    table[BASE64_ALPHABET.charCodeAt(i)] = i;
-  }
-  return table;
-}
 
 /**
  * Pure RFC 4648 base64 encoder safe for multi-megabyte buffers (never uses spread args or call stack).
@@ -85,54 +74,6 @@ export function bytesToBase64(bytes: Uint8Array): string {
     chunks.push(out);
   }
   return chunks.join("");
-}
-
-/**
- * Pure RFC 4648 base64 decoder safe for multi-megabyte strings. Ignores ASCII whitespace.
- */
-export function base64ToBytes(b64: string): Uint8Array {
-  if (b64.length === 0) return new Uint8Array(0);
-  // First pass: validate length and compute exact decoded byte count.
-  let validChars = 0;
-  let padChars = 0;
-  for (let i = 0; i < b64.length; i++) {
-    const code = b64.charCodeAt(i);
-    if (code === 32 || code === 10 || code === 13 || code === 9) continue;
-    if (code === 61) {
-      padChars++;
-      validChars++;
-      continue;
-    }
-    if (padChars > 0 || code >= 128 || BASE64_LOOKUP[code] === -1) {
-      throw new Error(`Invalid base64 character at index ${i}`);
-    }
-    validChars++;
-  }
-  if (validChars === 0) return new Uint8Array(0);
-  if (validChars % 4 !== 0 || padChars > 2) {
-    throw new Error("Invalid base64 length or padding");
-  }
-
-  const outLen = (validChars / 4) * 3 - padChars;
-  const out = new Uint8Array(outLen);
-  let outPos = 0;
-  let acc = 0;
-  let groupCount = 0;
-  for (let i = 0; i < b64.length; i++) {
-    const code = b64.charCodeAt(i);
-    if (code === 32 || code === 10 || code === 13 || code === 9) continue;
-    const val = code === 61 ? 0 : BASE64_LOOKUP[code];
-    acc = (acc << 6) | val;
-    groupCount++;
-    if (groupCount === 4) {
-      if (outPos < outLen) out[outPos++] = (acc >> 16) & 0xff;
-      if (outPos < outLen) out[outPos++] = (acc >> 8) & 0xff;
-      if (outPos < outLen) out[outPos++] = acc & 0xff;
-      acc = 0;
-      groupCount = 0;
-    }
-  }
-  return out;
 }
 
 export interface StorageLike {
@@ -244,12 +185,12 @@ export interface RelayClientOptions {
   onInputDelay?: (msg: InputDelayControlMessage) => void;
   onDesync?: (msg: DesyncControlMessage) => void;
   onQuickPing?: (msg: QuickPingControlMessage) => void;
-  onSnapshotRequest?: (msg: SnapshotRequestControlMessage) => void;
   /**
-   * `resumeState`: after a resume or spectate welcome, or unprompted to resync. `snapshotBytes` is null when the
-   * match has to be rebuilt from tick 0. Buffered turns follow through `onTurn`.
+   * `resumeState`: after a resume or spectate welcome, or unprompted to resync. The match is rebuilt from tick 0
+   * (ADR-0034): any `data` is another client's state and is never decoded or loaded. Buffered turns follow through
+   * `onTurn`.
    */
-  onResume?: (snapshotBytes: Uint8Array | null, meta: ResumeStateControlMessage) => void;
+  onResume?: (meta: ResumeStateControlMessage) => void;
   onMatchEnd?: (msg: MatchEndControlMessage) => void;
   /** Run the bot in `msg.slot` (ADR-0032). */
   onBotHost?: (msg: BotHostControlMessage) => void;
@@ -414,7 +355,6 @@ export type RelayClientHandlers = Pick<
   | "onInputDelay"
   | "onDesync"
   | "onQuickPing"
-  | "onSnapshotRequest"
   | "onResume"
   | "onMatchEnd"
   | "onBotHost"
@@ -560,16 +500,6 @@ export class RelayClient {
 
   sendQuickPing(kind: QuickPingKind, x: number, y: number): boolean {
     const msg: QuickPingControlMessage = { type: "quickPing", kind, x, y };
-    return this.sendJson(msg);
-  }
-
-  sendSnapshot(tick: number, hash: number, bytes: Uint8Array): boolean {
-    const msg: SnapshotUploadControlMessage = {
-      type: "snapshotUpload",
-      tick,
-      hash: hash >>> 0,
-      dataBase64: bytesToBase64(bytes),
-    };
     return this.sendJson(msg);
   }
 
@@ -816,16 +746,10 @@ export class RelayClient {
         this.opts.onQuickPing?.(msg as unknown as QuickPingControlMessage);
         break;
       }
-      case "snapshotRequest": {
-        this.opts.onSnapshotRequest?.(msg as unknown as SnapshotRequestControlMessage);
-        break;
-      }
       case "resumeState": {
         let resume: ResumeStateControlMessage;
-        let snapshotBytes: Uint8Array | null;
         try {
           resume = parseControlMessage(text) as ResumeStateControlMessage;
-          snapshotBytes = resume.data === null ? null : base64ToBytes(resume.data);
         } catch (err) {
           this.opts.onError?.(err instanceof Error ? err : new Error("Invalid resumeState from relay"));
           return;
@@ -839,7 +763,7 @@ export class RelayClient {
         if (resume.currentTurn - 1 > this._highestTurnTick) {
           this._highestTurnTick = resume.currentTurn - 1;
         }
-        this.opts.onResume?.(snapshotBytes, resume);
+        this.opts.onResume?.(resume);
         for (const turn of flushed) this.opts.onTurn?.(turn);
         break;
       }

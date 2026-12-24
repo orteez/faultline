@@ -138,7 +138,7 @@ and `ParseControl` (Go). Integers are u32 unless stated. `tick` and `hash` follo
 | `type`             | Direction      | Fields                              | Notes                                                                                                                            |
 | ------------------ | -------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `resumeState`      | relay → client | `tick` `hash` `data` `currentTurn`  | See below                                                                                                                        |
-| `snapshotRejected` | client → relay | `tick` `hash`                       | Snapshot did not hash to the `hash` sent with it                                                                                 |
+| `snapshotRejected` | client → relay | `tick` `hash`                       | `resumeState` carried `data`, which was not loaded; see below                                                                    |
 | `caughtUp`         | client → relay | `tick` `hash`                       | Slot returns to the human only if the hash matches                                                                               |
 | `matchResult`      | client → relay | `tick` `winnerTeam` `reason` `hash` | `winnerTeam` -1..7 (-1 draw); `reason`: `elimination`, `control`, `timeout`                                                      |
 | `matchEnd`         | relay → client | `reason` `winnerTeam` `tick`        | No TURNs follow. `reason`: `result`, `unresolved`, `abandoned`, `desync`, `time_limit`, `relay_shutdown`; `winnerTeam` -1 = none |
@@ -146,17 +146,22 @@ and `ParseControl` (Go). Integers are u32 unless stated. `tick` and `hash` follo
 | `botHostEnd`       | relay → client | `slot`                              | Stop running it                                                                                                                  |
 
 `resumeState` **always** follows a resume or spectate `welcome`, and may arrive on a live connection to resync an
-outlier. `data` is a base64 snapshot (at most 2 MiB decoded) or `null`; when `null`, `tick` and `hash` are 0 and the
-client builds tick 0 from the descriptor. TURNs `tick .. currentTurn - 1` follow. The receiver recomputes the state
-hash and answers `snapshotRejected` if it differs (ADR-0029).
+outlier. The relay always sends `data: null`, `tick: 0` and `hash: 0`, followed by TURNs `0 .. currentTurn - 1`; the
+client builds tick 0 from the descriptor and runs them (ADR-0034). A client never loads state from the network.
+
+The message still allows `data`, a base64 snapshot (at most 2 MiB decoded), because relays from before ADR-0034 send
+it. A client answers it with `snapshotRejected` (the received `tick` and `hash`) and waits for the next `resumeState`;
+such a relay then falls back to older snapshots and finally to `null`. A relay from after ADR-0034 ignores
+`snapshotRejected`.
 
 **Bot host (ADR-0032).** One connected human runs every `controller: "bot"` slot: at first the lowest human slot. It
 keeps them while it stays connected and in control of its own slot, then the relay picks the lowest one that is. A
 dropped socket ends the role, so a resumed client runs no bot until it gets `botHost` again. Bot slots send no tick-0
 hash, checkpoint hashes or results, and do not count toward any quorum.
 
-`start`, `inputDelay`, `desync`, `quickPing`, `snapshotRequest{tick}` (names a future checkpoint),
-`snapshotUpload{tick, hash, dataBase64}`, `chat`, ... are unchanged and defined by the relay. The legacy JSON
+`start`, `inputDelay`, `desync`, `quickPing`, `chat`, ... are unchanged and defined by the relay.
+`snapshotRequest{tick}` and `snapshotUpload{tick, hash, dataBase64}` are no longer used (ADR-0034): the relay asks for
+no snapshot and ignores uploads, and a client ignores requests. Both go at the next `PROTOCOL_VERSION` bump. The legacy JSON
 `takeover` message from v0.1 is superseded by the in-TURN `playerControl` command (`kind = 8`) so replays and reconnect
 fast-forward reproduce AI takeovers bit-identically.
 

@@ -59,13 +59,8 @@ type Config struct {
 	MaxCommandsPerTurn int           // per player per turn
 	MaxFutureTicks     uint32        // reject targetTick further ahead than this
 	MaxLogBytes        int           // command log budget per player (4 MiB, capped to fit the replay)
-	SnapshotInterval   uint32        // request a snapshot every N ticks (1200)
-	SnapshotRing       int           // verified snapshots kept (4)
 	Seed               uint32        // stand-in descriptor only
 }
-
-// maxSnapshotBytes is the maximum accepted snapshot payload size (2 MiB).
-const maxSnapshotBytes = protocol.MaxSnapshotBytes
 
 // defaultMaxLogBytes is the command log budget of one slot (ADR-0034 §7). It
 // bounds how large a log a client can force everyone to rebuild from, and
@@ -86,13 +81,6 @@ const defaultMaxLogBytes = 4 << 20
 // replayHeadroom is the part of the replay cap kept for everything but player
 // commands: descriptor, turn framing, system commands and checkpoints.
 const replayHeadroom = 1 << 20
-
-// Snapshot is a simulation snapshot used to resume players.
-type Snapshot struct {
-	Tick uint32
-	Hash uint32
-	Data []byte // immutable once stored
-}
 
 // DefaultConfig returns production defaults (see docs/adr netcode ADR).
 func DefaultConfig() Config {
@@ -115,8 +103,6 @@ func DefaultConfig() Config {
 		MaxCommandsPerTurn: 16,
 		MaxFutureTicks:     40,
 		MaxLogBytes:        defaultMaxLogBytes,
-		SnapshotInterval:   1200,
-		SnapshotRing:       4,
 	}
 }
 
@@ -150,8 +136,6 @@ func (c Config) withDefaults() Config {
 	c.MaxCommandsPerTurn = orDefault(max(c.MaxCommandsPerTurn, 0), d.MaxCommandsPerTurn)
 	c.MaxFutureTicks = orDefault(c.MaxFutureTicks, d.MaxFutureTicks)
 	c.MaxLogBytes = orDefault(max(c.MaxLogBytes, 0), d.MaxLogBytes)
-	c.SnapshotInterval = orDefault(c.SnapshotInterval, d.SnapshotInterval)
-	c.SnapshotRing = orDefault(max(c.SnapshotRing, 0), d.SnapshotRing)
 	return c
 }
 
@@ -168,8 +152,6 @@ var (
 	ErrCommandTooLarge  = errors.New("relay: command body too large")
 	ErrMalformedCommand = errors.New("relay: malformed command")
 	ErrForbiddenCommand = errors.New("relay: forbidden command kind")
-	ErrSnapshotInvalid  = errors.New("relay: invalid snapshot")
-	ErrSnapshotConflict = errors.New("relay: snapshot hash conflicts with checkpoint")
 	ErrBadResult        = errors.New("relay: invalid match result")
 	ErrNotCaughtUp      = errors.New("relay: caughtUp does not match a recent checkpoint")
 	ErrNotBotHost       = errors.New("relay: only the bot host may submit for a bot slot")
@@ -208,14 +190,11 @@ type slot struct {
 	hasPrev   bool
 
 	hash0      *uint32
-	minCatchUp uint32    // earliest checkpoint that can hand control back
-	claim      *Snapshot // caughtUp claim awaiting judgement (no data)
-	pending    *Snapshot // uploaded snapshot awaiting judgement
-	sentSnap   uint32    // tick of the snapshot last sent to this slot
+	minCatchUp uint32         // earliest checkpoint that can hand control back
+	claim      *protocol.Hash // caughtUp claim awaiting judgement
 	result     *resultKey
 	resultAt   time.Time
 	lastHash   uint32 // newest checkpoint tick this slot reported
-	askedSnap  uint32 // tick of the snapshot requested from this slot; 0 = none
 }
 
 type checkpoint struct {
@@ -266,7 +245,6 @@ type Room struct {
 	log      []protocol.Turn  // append-only, non-empty turns only
 
 	checkpoints map[uint32]*checkpoint
-	snapshots   []*Snapshot // verified, ascending, at most SnapshotRing
 
 	judged    uint32    // newest judged checkpoint tick
 	resultBy  time.Time // zero while no matchResult stands
@@ -275,10 +253,9 @@ type Room struct {
 	finalHash uint32
 	desyncs   []replayDesync
 
-	lastSnapRR int // round-robin cursor for SnapshotRequestEvent
-	delay      int
-	lastDrop   uint32 // turn of last input-delay decrease (hysteresis)
-	stats      Stats
+	delay    int
+	lastDrop uint32 // turn of last input-delay decrease (hysteresis)
+	stats    Stats
 }
 
 // NewRoom creates a forming room. cfg.Descriptor, when set, must be valid.
@@ -488,31 +465,12 @@ func newResumeToken() (string, [32]byte, error) {
 }
 
 // CatchUp is what a resumed, resynced or spectating client needs: a welcome,
-// the resumeState contents and which turns follow. The turns are read from the
-// log as they are sent (TurnsFrom).
+// and turns 0 .. CurrentTurn-1, from which it builds the match itself. The relay
+// holds no simulation state, so none can reach another client (ADR-0034). The
+// turns are read from the log as they are sent (TurnsFrom).
 type CatchUp struct {
 	Welcome     protocol.Welcome
-	Snapshot    *Snapshot // nil: build tick 0 from the descriptor
-	From        uint32    // first turn to send: the snapshot tick or 0
-	CurrentTurn uint32    // turns From .. CurrentTurn-1 are due
-}
-
-// snapshotBeforeLocked returns the newest verified snapshot with Tick < limit.
-func (r *Room) snapshotBeforeLocked(limit uint64) *Snapshot {
-	for i := len(r.snapshots) - 1; i >= 0; i-- {
-		if uint64(r.snapshots[i].Tick) < limit {
-			return r.snapshots[i]
-		}
-	}
-	return nil
-}
-
-func (r *Room) catchUpLocked(snap *Snapshot, upTo uint32) CatchUp {
-	var from uint32
-	if snap != nil {
-		from = min(snap.Tick, upTo)
-	}
-	return CatchUp{Snapshot: snap, From: from, CurrentTurn: upTo}
+	CurrentTurn uint32
 }
 
 // TurnsFrom appends the sent turns from, from+1, ... to dst, stopping before to
@@ -571,15 +529,7 @@ func (r *Room) Rejoin(h protocol.Hello) (CatchUp, error) {
 	if r.botHost == id {
 		r.botHost = noHost // the new connection has not been told; choose again
 	}
-
-	snap := r.snapshotBeforeLocked(math.MaxUint64)
-	c := r.catchUpLocked(snap, r.nextTurn)
-	s.sentSnap = 0
-	if snap != nil {
-		s.sentSnap = snap.Tick
-	}
-	c.Welcome = r.welcomeLocked(uint8(id), token, c.From)
-	return c, nil
+	return CatchUp{Welcome: r.welcomeLocked(uint8(id), token, 0), CurrentTurn: r.nextTurn}, nil
 }
 
 // Confirm retires the previous resume token once the client has spoken on its
@@ -592,10 +542,8 @@ func (r *Room) Confirm(id PlayerID) {
 	}
 }
 
-// SpectatorCatchUp returns the view delayTicks behind the live turn, from the
-// newest verified snapshot at or before that point and older than skipFrom
-// (0 = no limit; used after a spectator rejected a snapshot).
-func (r *Room) SpectatorCatchUp(delayTicks, skipFrom uint32) (CatchUp, error) {
+// SpectatorCatchUp returns the view delayTicks behind the live turn.
+func (r *Room) SpectatorCatchUp(delayTicks uint32) (CatchUp, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	switch r.phase {
@@ -608,13 +556,7 @@ func (r *Room) SpectatorCatchUp(delayTicks, skipFrom uint32) (CatchUp, error) {
 	if r.nextTurn > delayTicks {
 		cutoff = r.nextTurn - delayTicks
 	}
-	limit := uint64(cutoff) + 1
-	if skipFrom > 0 {
-		limit = min(limit, uint64(skipFrom))
-	}
-	c := r.catchUpLocked(r.snapshotBeforeLocked(limit), cutoff)
-	c.Welcome = r.welcomeLocked(SpectatorPlayerID, "", c.From)
-	return c, nil
+	return CatchUp{Welcome: r.welcomeLocked(SpectatorPlayerID, "", 0), CurrentTurn: cutoff}, nil
 }
 
 // Touch records liveness for any inbound message (ping, hash, submit, ...).
@@ -839,16 +781,6 @@ func (r *Room) Tick() []Event {
 			return evs
 		}
 	}
-	for _, s := range r.slots {
-		if s.pending != nil && r.nextTurn >= s.pending.Tick+r.cfg.HashWindow {
-			s.pending = nil // never judged
-		}
-	}
-
-	if ev, ok := r.snapshotRequestLocked(); ok {
-		evs = append(evs, ev)
-	}
-
 	evs = append(evs, r.hostBotsLocked()...)
 
 	// System commands travel before player commands of the same turn.
@@ -865,27 +797,6 @@ func (r *Room) Tick() []Event {
 	r.nextTurn++
 	r.stats.Turns++
 	return evs
-}
-
-// snapshotRequestLocked names the next checkpoint one interval before every
-// SnapshotInterval ticks and asks one connected human for it.
-func (r *Room) snapshotRequestLocked() (Event, bool) {
-	step := r.cfg.HashInterval
-	every := (r.cfg.SnapshotInterval + step - 1) / step * step
-	target := r.nextTurn + step
-	if target%every != 0 {
-		return nil, false
-	}
-	n := len(r.slots)
-	for i := range n {
-		idx := (r.lastSnapRR + i) % n
-		if s := r.slots[idx]; s.connected && !s.ai {
-			r.lastSnapRR = (idx + 1) % n
-			s.askedSnap = target
-			return SnapshotRequestEvent{Player: PlayerID(idx), Tick: target}, true
-		}
-	}
-	return nil, false
 }
 
 // String is for logs.

@@ -16,7 +16,6 @@ import {
   ACTIVE_MATCH_STORAGE_KEY,
   ApiClient,
   ApiError,
-  base64ToBytes,
   buildDesyncReport,
   bytesToBase64,
   GUEST_TOKEN_STORAGE_KEY,
@@ -147,36 +146,13 @@ const MOVE_CMD: Command = {
 };
 
 describe("base64 helpers", () => {
-  it("round-trips empty and short boundary lengths", () => {
+  it("encodes empty, short boundary and multi-megabyte buffers", () => {
     expect(bytesToBase64(new Uint8Array(0))).toBe("");
-    expect(base64ToBytes("")).toEqual(new Uint8Array(0));
-
-    for (const len of [1, 2, 3, 4, 5, 17, 64]) {
+    for (const len of [1, 2, 3, 4, 5, 17, 64, 1_250_003]) {
       const src = new Uint8Array(len);
-      for (let i = 0; i < len; i++) src[i] = (i * 37 + 13) & 0xff;
-      const encoded = bytesToBase64(src);
-      expect(encoded).toBe(Buffer.from(src).toString("base64"));
-      expect(base64ToBytes(encoded)).toEqual(src);
+      for (let i = 0; i < len; i++) src[i] = (i * 131 + (i >> 8) + 13) & 0xff;
+      expect(bytesToBase64(src)).toBe(Buffer.from(src).toString("base64"));
     }
-  });
-
-  it("round-trips buffers larger than 1 MB without stack overflow", () => {
-    const size = 1_250_003; // Intentionally non-multiple of 3
-    const src = new Uint8Array(size);
-    for (let i = 0; i < size; i++) src[i] = (i * 131 + (i >> 8)) & 0xff;
-    const encoded = bytesToBase64(src);
-    const decoded = base64ToBytes(encoded);
-    expect(decoded.byteLength).toBe(size);
-    expect(decoded[0]).toBe(src[0]);
-    expect(decoded[size >> 1]).toBe(src[size >> 1]);
-    expect(decoded[size - 1]).toBe(src[size - 1]);
-  });
-
-  it("ignores ASCII whitespace and rejects malformed base64", () => {
-    const decoded = base64ToBytes(" SGVs\nbG8= ");
-    expect(new TextDecoder().decode(decoded)).toBe("Hello");
-    expect(() => base64ToBytes("abc")).toThrow();
-    expect(() => base64ToBytes("a!b=")).toThrow();
   });
 });
 
@@ -415,7 +391,7 @@ describe("RelayClient", () => {
     const sockets: FakeSocket[] = [];
     const timers = createFakeTimers();
     const directTurns: TurnPacket[] = [];
-    const resumed: { bytes: Uint8Array | null; meta: ResumeStateControlMessage }[] = [];
+    const resumed: ResumeStateControlMessage[] = [];
 
     const client = new RelayClient({
       relayUrl: "ws://localhost:8080/ws",
@@ -432,7 +408,7 @@ describe("RelayClient", () => {
         return s;
       },
       onTurn: (t) => directTurns.push(t),
-      onResume: (bytes, meta) => resumed.push({ bytes, meta }),
+      onResume: (meta) => resumed.push(meta),
     });
 
     client.connect();
@@ -469,19 +445,11 @@ describe("RelayClient", () => {
     expect(directTurns).toHaveLength(1);
     expect(client.bufferedTurnCount).toBe(2);
 
-    const snapBytes = new Uint8Array([0x46, 0x4c, 0x53, 0x31, 1, 2, 3, 4]);
-    sockets[2].emitJson({
-      type: "resumeState",
-      tick: 10,
-      hash: 0x11223344,
-      data: bytesToBase64(snapBytes),
-      currentTurn: 12,
-    });
+    sockets[2].emitJson({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: 12 });
 
     expect(resumed).toHaveLength(1);
-    expect(resumed[0].bytes).toEqual(snapBytes);
     expect(directTurns.map((t) => t.tick)).toEqual([1, 11, 12]);
-    expect(resumed[0].meta.currentTurn).toBe(12);
+    expect(resumed[0].currentTurn).toBe(12);
     expect(client.bufferedTurnCount).toBe(0);
     expect(client.reconnectAttempts).toBe(0);
 
@@ -506,10 +474,9 @@ describe("RelayClient", () => {
     expect(client.state).toBe("closed");
   });
 
-  it("handles quickPing and snapshotRequest/sendSnapshot", () => {
+  it("handles quickPing", () => {
     const sockets: FakeSocket[] = [];
     const pings: QuickPingControlMessage[] = [];
-    const snapRequests: number[] = [];
 
     const client = new RelayClient({
       relayUrl: "ws://localhost:8080/ws",
@@ -523,7 +490,6 @@ describe("RelayClient", () => {
         return s;
       },
       onQuickPing: (p) => pings.push(p),
-      onSnapshotRequest: (r) => snapRequests.push(r.tick),
     });
 
     client.connect();
@@ -541,18 +507,6 @@ describe("RelayClient", () => {
 
     ws.emitJson({ type: "quickPing", playerId: 0, kind: "attack", x: 10, y: 20, tick: 55 });
     expect(pings).toEqual([{ type: "quickPing", playerId: 0, kind: "attack", x: 10, y: 20, tick: 55 }]);
-
-    ws.emitJson({ type: "snapshotRequest", tick: 600 });
-    expect(snapRequests).toEqual([600]);
-
-    const payload = new Uint8Array([9, 8, 7, 6, 5]);
-    expect(client.sendSnapshot(600, -1, payload)).toBe(true);
-    expect(JSON.parse(ws.sent[2] as string)).toEqual({
-      type: "snapshotUpload",
-      tick: 600,
-      hash: 0xffffffff,
-      dataBase64: bytesToBase64(payload),
-    });
   });
 });
 

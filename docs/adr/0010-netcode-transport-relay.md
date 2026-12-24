@@ -91,6 +91,7 @@ clock is not throttled the way `setTimeout` on the main thread is.
   `tick`, the last 2 snapshots, per-system sub-hashes (units, terrain, pathing, PRNG states), and the
   UA string. Size ≤ 1 MB gzipped. It goes to `POST /v1/desync` on the API (ADR-0011).
 - The match then ends as "no contest" in ranked. In casual matches the majority continues and outliers resync from a majority snapshot.
+  - *Amended 2026-12-23 by [ADR-0034](0034-rebuild-online-resumes-from-tick-0.md).* Outliers resync by rebuilding from tick 0 and the turn log.
 
 ### 6. Wire format summary
 

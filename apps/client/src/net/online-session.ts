@@ -4,14 +4,13 @@
  * The relay connects before the sim can be built (the descriptor arrives in `welcome`), so everything that needs the
  * sim is queued, in arrival order, until `attach`.
  */
-import {
-  type Command,
-  type DesyncControlMessage,
-  MAX_SNAPSHOT_BYTES,
-  type MatchEndControlMessage,
-  type QuickPingControlMessage,
-  type ResumeStateControlMessage,
-  type TurnPacket,
+import type {
+  Command,
+  DesyncControlMessage,
+  MatchEndControlMessage,
+  QuickPingControlMessage,
+  ResumeStateControlMessage,
+  TurnPacket,
 } from "@faultline/protocol";
 import { HASH_INTERVAL_TICKS } from "@faultline/sim";
 import type { DesyncDump, SimClient } from "../sim-client.ts";
@@ -31,17 +30,14 @@ export type SessionSim = Pick<
   | "botHost"
   | "botHostEnd"
   | "onBotCommands"
-  | "restore"
-  | "requestSnapshot"
+  | "rebuild"
   | "requestDesyncDump"
   | "matchState"
   | "hashes"
   | "onHash"
   | "onHeartbeat"
   | "onRestored"
-  | "onRestoreRejected"
   | "onCaughtUp"
-  | "onCheckpointSnapshot"
   | "onDesyncDump"
   | "onMatchResult"
 >;
@@ -95,8 +91,8 @@ export class OnlineSession {
   private readonly quickPings: QuickPingControlMessage[] = [];
   private turns: { tick: number; commands: Command[] }[] = [];
   private desyncHashes: DesyncControlMessage["hashes"] = [];
-  /** The `resumeState` being restored. */
-  private restoring: ResumeStateControlMessage | null = null;
+  /** A `resumeState` rebuild is under way. */
+  private rebuilding = false;
   /** Set after `caughtUp` while the AI may still hold our slot. */
   private handBack: { tick: number; hash: number; previous: number | null; retries: number } | null = null;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
@@ -109,11 +105,7 @@ export class OnlineSession {
     return {
       onTurn: (turn) => this.onTurn(turn),
       onInputDelay: (msg) => this.run((sim) => sim.setInputDelay(msg.ticks)),
-      onResume: (bytes, meta) => this.onResume(bytes, meta),
-      onSnapshotRequest: (msg) =>
-        this.run((sim) => {
-          if (!this.context?.isSpectator) sim.requestSnapshot(msg.tick);
-        }),
+      onResume: (meta) => this.onResume(meta),
       onDesync: (msg) => {
         // The relay tells everyone, but a player in the strict majority stays in sync and gets no resync to
         // clear a banner (ADR-0029 §8). They still report.
@@ -162,20 +154,10 @@ export class OnlineSession {
     sim.onHeartbeat = () => {
       relay.sendHeartbeat();
     };
-    sim.onCheckpointSnapshot = (snap) => {
-      if (player && snap.snapshot.byteLength <= MAX_SNAPSHOT_BYTES) {
-        relay.sendSnapshot(snap.tick, snap.hash, snap.snapshot);
-      }
-    };
     sim.onRestored = () => {
-      // A restored unprompted `resumeState` puts us back on the agreed timeline.
-      if (this.restoring) this.desyncTick = null;
-      this.restoring = null;
-    };
-    sim.onRestoreRejected = () => {
-      const refused = this.restoring;
-      this.restoring = null;
-      if (refused) relay.sendSnapshotRejected(refused.tick, refused.hash);
+      // A rebuild from an unprompted `resumeState` puts us back on the agreed timeline.
+      if (this.rebuilding) this.desyncTick = null;
+      this.rebuilding = false;
     };
     sim.onCaughtUp = ({ tick, hash }) => {
       if (!player) return;
@@ -205,15 +187,20 @@ export class OnlineSession {
     this.run((sim) => sim.turn(turn.tick, turn.commands));
   }
 
-  private onResume(bytes: Uint8Array | null, meta: ResumeStateControlMessage): void {
+  /**
+   * The match is rebuilt from tick 0 and the relay's turns; state from the network is never loaded (ADR-0034). A
+   * relay from before that decision sends a snapshot: refusing it makes it fall back, finally to tick 0.
+   */
+  private onResume(meta: ResumeStateControlMessage): void {
     this.run((sim) => {
-      this.restoring = meta;
+      if (meta.data !== null) {
+        this.relay?.sendSnapshotRejected(meta.tick, meta.hash);
+        return;
+      }
+      this.rebuilding = true;
       this.handBack = null;
-      sim.restore({
-        snapshot: bytes,
-        expected: bytes ? { tick: meta.tick, hash: meta.hash } : undefined,
-        catchUpTick: this.context?.isSpectator ? undefined : meta.currentTurn,
-      });
+      // Spectators take the target too, so that they also catch up without replaying old events.
+      sim.rebuild(meta.currentTurn);
     });
   }
 

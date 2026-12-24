@@ -37,12 +37,6 @@ type ResyncEvent struct {
 	CatchUp CatchUp
 }
 
-// SnapshotRequestEvent asks one connected human player to upload a snapshot for Tick.
-type SnapshotRequestEvent struct {
-	Player PlayerID
-	Tick   uint32
-}
-
 // EndEvent is the last event of a room. SetupMismatch means the tick-0 hashes
 // differed: clients get a reject instead of matchEnd.
 type EndEvent struct {
@@ -55,11 +49,10 @@ type EndEvent struct {
 // ReasonSetupMismatch is the end reason of a room that failed the tick-0 gate.
 const ReasonSetupMismatch = string(protocol.RejectSetupMismatch)
 
-func (StartEvent) isEvent()           {}
-func (TurnEvent) isEvent()            {}
-func (InputDelayEvent) isEvent()      {}
-func (TakeoverEvent) isEvent()        {}
-func (DesyncEvent) isEvent()          {}
-func (ResyncEvent) isEvent()          {}
-func (SnapshotRequestEvent) isEvent() {}
-func (EndEvent) isEvent()             {}
+func (StartEvent) isEvent()      {}
+func (TurnEvent) isEvent()       {}
+func (InputDelayEvent) isEvent() {}
+func (TakeoverEvent) isEvent()   {}
+func (DesyncEvent) isEvent()     {}
+func (ResyncEvent) isEvent()     {}
+func (EndEvent) isEvent()        {}

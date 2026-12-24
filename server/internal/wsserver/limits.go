@@ -15,33 +15,30 @@ const (
 	classPong
 	classText // any small text frame, charged before it is parsed
 	classQuickPing
-	classSnapshot
+	classSnapshot // an older client's snapshot messages, ignored
 	classCaughtUp
-	classSnapshotRejected
 	classResult
 	classBad     // undecodable or unknown
 	classWarning // not a message: bounds warnings a client can provoke
 	classCount
 )
 
-// largeTextBytes: only a snapshotUpload is bigger than this, so larger frames
-// are charged as one before any parsing.
+// largeTextBytes: no message the relay acts on is bigger than this.
 const largeTextBytes = 64 << 10
 
 var classLimits = [classCount]struct{ perSecond, burst float64 }{
 	classSubmit: {60, 120},
 	// A resumed client replaying a long match reports many checkpoints at once.
-	classHash:             {20, 200},
-	classPing:             {5, 20},
-	classPong:             {10, 20},
-	classText:             {20, 60},
-	classQuickPing:        {1, 5},
-	classSnapshot:         {1, 4},
-	classCaughtUp:         {5, 20},
-	classSnapshotRejected: {1, 8},
-	classResult:           {1, 5},
-	classBad:              {1, 5},
-	classWarning:          {0.2, 3},
+	classHash:      {20, 200},
+	classPing:      {5, 20},
+	classPong:      {10, 20},
+	classText:      {20, 60},
+	classQuickPing: {1, 5},
+	classSnapshot:  {1, 4},
+	classCaughtUp:  {5, 20},
+	classResult:    {1, 5},
+	classBad:       {1, 5},
+	classWarning:   {0.2, 3},
 }
 
 // limiter is used by one reader goroutine only.

@@ -2,8 +2,8 @@ package wsserver
 
 import "testing"
 
-func TestMarshalResumeStateWithoutSnapshot(t *testing.T) {
-	b, err := marshalResumeState(nil, 9)
+func TestMarshalResumeState(t *testing.T) {
+	b, err := marshalResumeState(9)
 	if err != nil {
 		t.Fatal(err)
 	}

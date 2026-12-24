@@ -88,8 +88,8 @@ Principles: one new concept per 30–45 s; teach by doing, max 12 words per hint
 | Peer stall 0.5–3 s | Game keeps rendering (interpolation, ambient), units ease to halt; small "waiting for Alex…" | Lockstep stall; no frozen frame |
 | Peer silent 3–10 s | Banner with countdown "Alex lost connection — AI takes over in 7 s" | |
 | Peer silent ≥ 10 s | "AI is commanding Alex's army" badge on that player; match resumes | AI takeover (hold & defend profile, review R33) |
-| Peer returns | "Alex is back" toast; control returns at next turn | Snapshot + fast-forward |
-| You disconnect | Full-screen "Reconnecting…" with progress; auto-retry with backoff; resume via snapshot + fast-forward (target ≤ 10 s) | Snapshot every 30 s |
+| Peer returns | "Alex is back" toast; control returns at next turn | Rebuild from the turn log ([ADR-0034](../adr/0034-rebuild-online-resumes-from-tick-0.md)) |
+| You disconnect | Full-screen "Reconnecting…" with progress; auto-retry with backoff; resume by rebuilding the match from its turn log (target ≤ 10 s) | [ADR-0034](../adr/0034-rebuild-online-resumes-from-tick-0.md) |
 | Tab hidden | Sim keeps running in worker; on return, catch-up fast-forward with "Catching up" shimmer | [ADR-0006](../adr/0006-sim-worker-and-render-bridge.md) |
 | Desync | "Match out of sync — saving report" then both resolve from host-agnostic re-sim if possible; otherwise match voided (no rank loss) | [ADR-0014](../adr/0014-replays-snapshots-reconnect.md) |
 | Leaver (ranked) | ≥ 180 s absent = forfeit; remaining team continues with AI ally | |

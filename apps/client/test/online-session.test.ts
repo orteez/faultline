@@ -9,11 +9,24 @@ import {
 } from "@faultline/protocol";
 import { type FromWorker, SIM_VERSION, Sim, serializeSimState, type ToWorker } from "@faultline/sim";
 import { SimHost } from "@faultline/sim/worker";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { bytesToBase64, type DesyncReport, loadActiveMatch, RelayClient } from "../src/net/index.ts";
 import { OnlineSession } from "../src/net/online-session.ts";
 import { SimClient } from "../src/sim-client.ts";
 import { matchConfig, proposeDescriptor } from "../src/sim-config.ts";
+
+// Watches the worker's snapshot decoder, which online play must never reach (ADR-0034).
+const decoded = vi.hoisted(() => ({ calls: 0 }));
+vi.mock("../../../packages/sim/src/state-snapshot.ts", async (original) => {
+  const real = await original<typeof import("../../../packages/sim/src/state-snapshot.ts")>();
+  return {
+    ...real,
+    deserializeSimState: (...args: Parameters<typeof real.deserializeSimState>) => {
+      decoded.calls++;
+      return real.deserializeSimState(...args);
+    },
+  };
+});
 
 const TOKEN_A = "a".repeat(32);
 const TOKEN_B = "b".repeat(32);
@@ -52,13 +65,22 @@ function reference(ticks: number): Sim {
 class InProcessWorker {
   onmessage: ((ev: MessageEvent<FromWorker>) => void) | null = null;
   private pending: (() => void)[] = [];
+  readonly received: ToWorker[] = [];
+  readonly posted: FromWorker[] = [];
   private readonly host = new SimHost({
     now: () => 0,
     wake: (fn) => this.pending.push(fn),
     cancel: () => {},
-    post: (msg) => this.onmessage?.({ data: msg } as MessageEvent<FromWorker>),
+    post: (msg) => {
+      this.posted.push(msg);
+      this.onmessage?.({ data: msg } as MessageEvent<FromWorker>);
+    },
   });
+  get tick(): number {
+    return this.host.sim?.tick ?? -1;
+  }
   postMessage(msg: ToWorker): void {
+    this.received.push(msg);
     this.host.handle(msg);
   }
   terminate(): void {}
@@ -144,6 +166,7 @@ function setup(opts: { resume?: boolean; role?: "player" | "spectator" } = {}) {
     reports,
     attach,
     json,
+    worker,
     hello: () => JSON.parse(sent[0] as string),
     control: () => sent.slice(1).flatMap((f) => (typeof f === "string" ? [JSON.parse(f)] : [])),
     hashes: () =>
@@ -162,6 +185,10 @@ function setup(opts: { resume?: boolean; role?: "player" | "spectator" } = {}) {
 }
 
 describe("OnlineSession", () => {
+  beforeEach(() => {
+    decoded.calls = 0;
+  });
+
   it("offers its descriptor on a first join, sends the tick-0 hash and keeps the session out of the URL", () => {
     const t = setup();
     expect(t.hello()).toMatchObject({ protocolVersion: PROTOCOL_VERSION, descriptor: DESCRIPTOR, token: "ticket-1" });
@@ -185,18 +212,68 @@ describe("OnlineSession", () => {
     expect(sim.lastHashTick).toBe(100);
   });
 
-  it("reports a snapshot that fails verification, then accepts the retry", () => {
-    const t = setup({ resume: true });
-    t.json(welcome(TOKEN_B));
+  it.each(["player", "spectator"] as const)(
+    "refuses state from the relay, also an unaltered valid snapshot, and never decodes it (%s)",
+    (role) => {
+      const t = setup(role === "player" ? { resume: true } : { role });
+      t.json(welcome(role === "player" ? TOKEN_B : ""));
+      t.attach();
+      t.json({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: 30 });
+      t.turns(0, 30);
+      const rebuilds = () => t.worker.received.filter((m) => m.type === "restoreState");
+      expect(rebuilds()).toEqual([{ type: "restoreState", snapshot: null, catchUpTick: 30 }]);
+
+      // What a relay from before ADR-0034 sends, and what a malicious one could.
+      const at100 = reference(100);
+      const data = bytesToBase64(serializeSimState(at100));
+      t.json({ type: "resumeState", tick: 100, hash: at100.stateHash(), data, currentTurn: 110 });
+      expect(decoded.calls).toBe(0);
+      expect(t.control().filter((m) => m.type === "snapshotRejected")).toEqual([
+        { type: "snapshotRejected", tick: 100, hash: at100.stateHash() },
+      ]);
+      expect(rebuilds()).toHaveLength(1);
+      expect(t.worker.tick).toBe(30);
+
+      // Such a relay then falls back to tick 0, which is rebuilt as usual.
+      t.json({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: 110 });
+      t.turns(0, 110);
+      expect(t.worker.tick).toBe(110);
+      expect(rebuilds()).toHaveLength(2);
+      expect(decoded.calls).toBe(0);
+    },
+  );
+
+  // ADR-0034's long cases, too slow to reach in a browser: a rejoin at tick 24,500, a spectator at minute 21.
+  it.each([
+    ["player", 24_480],
+    ["spectator", 25_200],
+  ] as const)("rebuilds a long match in catch-up mode (%s, %i turns)", (role, turns) => {
+    const t = setup(role === "player" ? { resume: true } : { role });
+    t.json(role === "player" ? welcome(TOKEN_B) : { ...welcome(""), playerId: 0xfe });
     t.attach();
-    const at100 = reference(100);
-    const data = bytesToBase64(serializeSimState(at100));
-    const bad = (at100.stateHash() ^ 1) >>> 0;
-    t.json({ type: "resumeState", tick: 100, hash: bad, data, currentTurn: 110 });
-    expect(t.control()).toEqual([{ type: "snapshotRejected", tick: 100, hash: bad }]);
-    t.json({ type: "resumeState", tick: 100, hash: at100.stateHash(), data, currentTurn: 110 });
-    t.turns(100, 110);
-    expect(t.control().at(-1)).toEqual({ type: "caughtUp", tick: 100, hash: at100.stateHash() });
+    t.json({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: turns });
+    t.worker.posted.length = 0;
+    // Delivered in pieces that each leave the worker with nothing to run.
+    for (let from = 0; from < turns; from += 80) t.turns(from, from + 80);
+    // Catch-up ends 100 ticks short of the target; from there on the worker is loud again.
+    const quiet = turns - 100;
+    const states = t.worker.posted.flatMap((m) => (m.type === "matchState" ? [m] : []));
+    expect(states.length).toBeGreaterThan(0);
+    expect(states.filter((m) => m.tick < quiet && !m.catchingUp)).toEqual([]);
+    const loud = t.worker.posted.filter((m) => (m.type === "events" || m.type === "stateSnapshot") && m.tick < quiet);
+    expect(loud.map((m) => m.type)).toEqual([]);
+    expect(t.worker.tick).toBe(turns);
+    const ref = new Sim(CONFIG);
+    const expected: { tick: number; hash: number }[] = [{ tick: 0, hash: ref.stateHash() }];
+    while (ref.tick < turns) {
+      ref.step([]);
+      if (ref.tick % 50 === 0) expected.push({ tick: ref.tick, hash: ref.stateHash() });
+    }
+    // A spectator reports nothing and claims nothing.
+    const checkpoint = turns - (turns % 50);
+    const claim = { type: "caughtUp", tick: checkpoint, hash: expected.at(-1)?.hash };
+    expect(t.hashes()).toEqual(role === "player" ? expected : []);
+    expect(t.control()).toEqual(role === "player" ? [claim] : []);
   });
 
   it("uploads the desync report by itself and clears the banner once resynced", () => {
@@ -228,13 +305,13 @@ describe("OnlineSession", () => {
     expect(t.reports).toHaveLength(1);
   });
 
-  it("uploads a snapshot for the requested checkpoint, and forgets the session when the match ends", () => {
+  it("ignores an older relay's snapshotRequest, and forgets the session when the match ends", () => {
     const t = setup();
     t.json(welcome(TOKEN_A));
     t.json({ type: "snapshotRequest", tick: 50 });
     t.attach();
     t.turns(0, 70);
-    expect(t.control()).toMatchObject([{ type: "snapshotUpload", tick: 50, hash: reference(50).stateHash() }]);
+    expect(t.control()).toEqual([]);
     t.json({ type: "matchEnd", reason: "result", winnerTeam: 1, tick: 70 });
     expect(t.session.matchEnd?.winnerTeam).toBe(1);
     expect(loadActiveMatch(t.storage)).toBeNull();

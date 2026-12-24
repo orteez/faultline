@@ -42,6 +42,7 @@ gzip on top; served as application/octet-stream
 - Snapshot hash = state hash at that tick. It must equal the replay's hash for that tick.
 - Clients keep the last 2 snapshots in memory. The relay asks one healthy client (round-robin) to upload a snapshot
   every 60 s to the relay's memory. This is used for reconnects and spectator joins, and only the hash is checked.
+- *Amended 2026-12-23 by [ADR-0034](0034-rebuild-online-resumes-from-tick-0.md).* There is no upload. Clients keep their own snapshots, for local use only.
 
 ### 3. Reconnect = snapshot + fast-forward in the worker
 
@@ -51,6 +52,8 @@ gzip on top; served as application/octet-stream
 3. Worker loads S(t0), runs ticks as fast as possible (no render, no interpolation) until caught up
 4. Relay issues PLAYER_CONTROL{slot, HUMAN} once the client reports "caught up" (hash match at a hash tick)
 ```
+
+*Amended 2026-12-23 by [ADR-0034](0034-rebuild-online-resumes-from-tick-0.md).* Steps 2 and 3: the relay sends every turn from 0, and the worker builds tick 0 from the match descriptor and runs them.
 
 - Fast-forward speed target: **≥ 30× real time** on mid-tier (a 1v1 sim tick ~1.5 ms avg), so 60 s behind
   catches up in < 2 s. A progress bar shows "Rejoining… 72%".
@@ -76,6 +79,7 @@ gzip on top; served as application/octet-stream
   (anti-ghosting), 30 s in casual, and 0 s in custom games if the host allows it.
 - Join flow equals reconnect: the delayed snapshot + turns. Spectators are counted in the relay's fan-out budget (max 50 per
   match on one relay. Above that, broadcast via CDN-segmented replay chunks every 10 s, i.e. "HLS-style" replay streaming, post-1.0).
+  - *Amended 2026-12-23 by [ADR-0034](0034-rebuild-online-resumes-from-tick-0.md).* There is no snapshot in the join flow: turns from 0 up to the delayed position.
 - Spectator UI: full vision toggle, per-player fog, production tabs, army value graph. All of it is derived from sim state locally.
 
 ## Alternatives considered
@@ -84,6 +88,7 @@ gzip on top; served as application/octet-stream
 - **Snapshots only (no command log):** Rejected. 30 × 300 KB = 9 MB per match. It also cannot verify ranked actions.
 - **Reconnect by asking a peer for full state on demand:** Rejected. It adds a peer-dependency stall and
   trust issues. The relay-held, hash-verified snapshot is neutral.
+  - *Amended 2026-12-23 by [ADR-0034](0034-rebuild-online-resumes-from-tick-0.md).* A hash-verified snapshot is not neutral: altered state can pass the check.
 - **Client-written replays as the source of truth:** Rejected. They are forgeable. The relay log is authoritative.
 
 ## Consequences

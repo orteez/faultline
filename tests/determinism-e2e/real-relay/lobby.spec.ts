@@ -74,11 +74,10 @@ test("lobby with different leaders and chaos disasters: equal hashes, and a spec
   await spectator.modal.getByPlaceholder("Match ID").fill(matchId);
   await spectator.modal.getByRole("button", { name: "Spectate Match" }).click();
   await spectator.page.waitForURL(/spectate=1/);
-  // It starts at tick 0, or at the verified snapshot of tick 1200 if the players are far enough ahead by now.
+  // It rebuilds from tick 0 to the delayed position, however far the players are (ADR-0034).
   await expect.poll(() => spectator.resumeStates.length, { timeout: 90_000 }).toBeGreaterThan(0);
-  const start = spectator.resumeStates[0].tick;
-  const [from, to] = [start === 0 ? 0 : start + 50, start + 400];
-  expect(await spectator.hashes(from, to)).toEqual(await host.hashes(from, to));
+  expect(spectator.resumeStates[0]).toMatchObject({ tick: 0, data: null });
+  expect(await spectator.hashes(0, END_TICK - 600)).toEqual(await host.hashes(0, END_TICK - 600));
   await expect(spectator.page.locator("#replay-bar")).toContainText("SPECTATOR");
   await expect(spectator.page.locator("#hud-command-card")).toBeHidden();
   expect(spectator.page.url()).not.toMatch(/token|ticket/i);

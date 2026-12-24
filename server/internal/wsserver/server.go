@@ -4,7 +4,6 @@ package wsserver
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -27,7 +26,7 @@ import (
 
 const (
 	defaultMaxBinaryBytes      = 64 << 10
-	defaultMaxTextBytes        = 4 << 20 // fits base64-encoded 2 MiB snapshotUpload frames
+	defaultMaxTextBytes        = 4 << 20 // an old client's snapshotUpload is read and ignored, not closed on
 	defaultSpectatorDelayTicks = 600     // 30 s at 20 Hz (ADR-0014 §5)
 	defaultMaxSpectators       = 50
 	defaultEndLinger           = 60 * time.Second
@@ -548,7 +547,7 @@ func (s *Server) attach(cancel context.CancelFunc, ws *websocket.Conn, matchID s
 		if reason := m.room.CheckVersions(hello.Versions()); reason != "" {
 			return nil, nil, reason
 		}
-		cu, err := m.room.SpectatorCatchUp(uint32(s.opts.SpectatorDelayTicks), 0)
+		cu, err := m.room.SpectatorCatchUp(uint32(s.opts.SpectatorDelayTicks))
 		if errors.Is(err, relay.ErrNotStarted) {
 			return nil, nil, protocol.RejectMatchNotFound
 		} else if err != nil {
@@ -559,7 +558,6 @@ func (s *Server) attach(cancel context.CancelFunc, ws *websocket.Conn, matchID s
 		}
 		c = s.newConn(ws, cancel, relay.PlayerID(relay.SpectatorPlayerID))
 		c.spectator = true
-		c.sentSnap = snapshotTick(cu)
 	case resume:
 		cu, err := m.room.Rejoin(hello)
 		if err != nil {
@@ -600,25 +598,15 @@ func (s *Server) attach(cancel context.CancelFunc, ws *websocket.Conn, matchID s
 	return m, c, nil
 }
 
-func snapshotTick(cu relay.CatchUp) uint32 {
-	if cu.Snapshot == nil {
-		return 0
-	}
-	return cu.Snapshot.Tick
+// marshalResumeState frames resumeState. Its data is always null: clients build
+// the match from tick 0 (ADR-0034).
+func marshalResumeState(currentTurn uint32) ([]byte, error) {
+	return json.Marshal(protocol.ResumeState{Type: "resumeState", CurrentTurn: currentTurn})
 }
 
-// marshalResumeState frames resumeState, sent even without a snapshot (ADR-0029).
-func marshalResumeState(snap *relay.Snapshot, currentTurn uint32) ([]byte, error) {
-	msg := protocol.ResumeState{Type: "resumeState", CurrentTurn: currentTurn}
-	if snap != nil {
-		msg.Tick, msg.Hash, msg.Data = snap.Tick, snap.Hash, snap.Data
-	}
-	return json.Marshal(msg)
-}
-
-// catchUpItem is a resume or resync: the frames and where the turns start.
+// catchUpItem is a resume or resync: the frames, then the turns from 0.
 func catchUpItem(cu relay.CatchUp, welcome bool) (outItem, error) {
-	it := outItem{replay: true, from: cu.From, upTo: cu.CurrentTurn}
+	it := outItem{replay: true, upTo: cu.CurrentTurn}
 	if welcome {
 		f, err := textFrame(cu.Welcome)
 		if err != nil {
@@ -626,7 +614,7 @@ func catchUpItem(cu relay.CatchUp, welcome bool) (outItem, error) {
 		}
 		it.frames = append(it.frames, f)
 	}
-	b, err := marshalResumeState(cu.Snapshot, cu.CurrentTurn)
+	b, err := marshalResumeState(cu.CurrentTurn)
 	if err != nil {
 		return outItem{}, err
 	}
@@ -678,8 +666,15 @@ func (m *match) apply(c *conn, what string, fn func() ([]relay.Event, error)) {
 }
 
 func (m *match) handleText(c *conn, data []byte) {
-	large := len(data) > largeTextBytes
-	if large && !c.limits.allow(classSnapshot) || !large && !c.limits.allow(classText) {
+	// Nothing a client may send is this large. An older client's snapshotUpload
+	// can be: it is dropped unparsed, and the socket stays open.
+	if len(data) > largeTextBytes {
+		if c.limits.allow(classBad) {
+			m.log.Debug("oversized text frame ignored", "player", c.id, "bytes", len(data))
+		}
+		return
+	}
+	if !c.limits.allow(classText) {
 		return
 	}
 	var env struct {
@@ -695,19 +690,16 @@ func (m *match) handleText(c *conn, data []byte) {
 	switch env.Type {
 	case "quickPing":
 		class = classQuickPing
-	case "snapshotUpload":
+	case "snapshotUpload", "snapshotRejected":
+		// An older client's snapshot messages. The relay keeps no snapshots and
+		// sends no state, so there is nothing to store or resend (ADR-0034).
 		class = classSnapshot
 	case "caughtUp":
 		class = classCaughtUp
-	case "snapshotRejected":
-		class = classSnapshotRejected
 	case "matchResult":
 		class = classResult
 	}
-	switch {
-	case large && class != classSnapshot:
-		return
-	case !large && !c.limits.allow(class):
+	if !c.limits.allow(class) {
 		return
 	}
 	switch env.Type {
@@ -730,21 +722,9 @@ func (m *match) handleText(c *conn, data []byte) {
 			return
 		}
 		m.broadcastDroppable(f)
-	case "snapshotUpload":
-		var up protocol.SnapshotUpload
-		if err := json.Unmarshal(data, &up); err != nil {
-			m.log.Debug("bad snapshotUpload", "player", c.id, "err", err)
-			return
-		}
-		raw, err := base64.StdEncoding.DecodeString(up.DataBase64)
-		if err != nil {
-			m.log.Debug("bad snapshotUpload base64", "player", c.id, "err", err)
-			return
-		}
-		if err := m.room.StoreSnapshot(c.id, up.Tick, up.Hash, raw); err != nil {
-			m.log.Debug("snapshot rejected", "player", c.id, "tick", up.Tick, "err", err)
-		}
-	case "caughtUp", "snapshotRejected", "matchResult":
+	case "snapshotUpload", "snapshotRejected":
+		m.log.Debug("snapshot message ignored", "player", c.id, "type", env.Type)
+	case "caughtUp", "matchResult":
 		msg, err := protocol.ParseControl(data)
 		if err != nil {
 			m.log.Debug("bad control message", "player", c.id, "err", err)
@@ -755,44 +735,12 @@ func (m *match) handleText(c *conn, data []byte) {
 			if err := m.room.CaughtUp(c.id, v.Tick, v.Hash); err != nil {
 				m.log.Debug("caughtUp rejected", "player", c.id, "tick", v.Tick, "err", err)
 			}
-		case protocol.SnapshotRejected:
-			m.log.Warn("snapshot failed verification", "player", c.id, "tick", v.Tick)
-			m.apply(c, "snapshotRejected", func() ([]relay.Event, error) { return m.room.RejectSnapshot(c.id, v.Tick, v.Hash) })
 		case protocol.MatchResult:
 			m.apply(c, "matchResult", func() ([]relay.Event, error) { return m.room.ReportResult(c.id, v) })
 		}
 	default:
 		m.log.Debug("unexpected json message", "player", c.id, "type", env.Type)
 	}
-}
-
-// spectatorText lets a spectator reject a snapshot; the ring keeps it (a
-// spectator cannot take it from the players) and an older one is sent.
-func (m *match) spectatorText(c *conn, data []byte) {
-	if len(data) > largeTextBytes || !c.limits.allow(classSnapshotRejected) {
-		return
-	}
-	msg, err := protocol.ParseControl(data)
-	v, ok := msg.(protocol.SnapshotRejected)
-	if err != nil || !ok {
-		return
-	}
-	m.dispatchMu.Lock()
-	defer m.dispatchMu.Unlock()
-	if v.Tick == 0 || v.Tick != c.sentSnap {
-		return
-	}
-	cu, err := m.room.SpectatorCatchUp(uint32(m.srv.opts.SpectatorDelayTicks), v.Tick)
-	if err != nil {
-		return
-	}
-	it, err := catchUpItem(cu, false)
-	if err != nil {
-		m.log.Error("encode catch-up", "err", err)
-		return
-	}
-	c.sentSnap = snapshotTick(cu)
-	c.enqueue(it)
 }
 
 func (m *match) current(c *conn) bool {
@@ -807,12 +755,8 @@ func (m *match) reader(ctx context.Context, c *conn) {
 		if err != nil {
 			return
 		}
-		if c.spectator {
-			if typ == websocket.MessageText {
-				m.spectatorText(c, data)
-				continue
-			}
-			if len(data) > defaultMaxBinaryBytes {
+		if c.spectator { // read-only: only pings are answered
+			if typ == websocket.MessageText || len(data) > defaultMaxBinaryBytes {
 				continue
 			}
 			if msg, err := protocol.Decode(data); err == nil {
@@ -953,11 +897,6 @@ func (m *match) dispatch(evs []relay.Event) {
 		case relay.TakeoverEvent:
 			// AI takeover travels in-TURN as KindPlayerControl (ADR-0010 §4).
 			m.log.Warn("ai takeover", "player", v.Player, "tick", v.Tick, "reason", v.Reason)
-		case relay.SnapshotRequestEvent:
-			f, err := textFrame(protocol.SnapshotRequest{Type: "snapshotRequest", Tick: v.Tick})
-			if err == nil {
-				m.sendTo(v.Player, f)
-			}
 		case relay.BotHostEvent:
 			m.log.Info("bot host", "player", v.Player, "slot", v.Slot, "bot", v.Bot)
 			f, err := textFrame(protocol.BotHost{Type: "botHost", Slot: v.Slot, Bot: v.Bot})

@@ -28,9 +28,9 @@ import (
 )
 
 const (
-	// maxControlBytes holds every catch-up a connection can ask for in a row,
-	// each with a snapshot of the largest size.
-	maxControlBytes = 16 << 20
+	// maxControlBytes bounds the queued control frames. They are all small, so
+	// only a peer that stopped reading comes near it.
+	maxControlBytes = 1 << 20
 	// A batch of turns shares one write deadline, so it is bounded in turns and
 	// bytes.
 	turnBatch      = 128
@@ -46,12 +46,12 @@ type outFrame struct {
 // move to another turn position, or a close.
 type outItem struct {
 	frames []outFrame
-	// replay: after the frames the turns from .. upTo-1 follow (a catch-up).
-	replay     bool
-	from, upTo uint32
-	close      websocket.StatusCode // 0 keeps the socket open
-	reason     string
-	at         uint32 // turns below at are written before the frames
+	// replay: after the frames the turns 0 .. upTo-1 follow (a catch-up).
+	replay bool
+	upTo   uint32
+	close  websocket.StatusCode // 0 keeps the socket open
+	reason string
+	at     uint32 // turns below at are written before the frames
 }
 
 func (it outItem) size() (n int) {
@@ -69,7 +69,6 @@ type conn struct {
 	once      sync.Once
 	confirmed bool    // reader goroutine only
 	limits    limiter // reader goroutine only
-	sentSnap  uint32  // spectators; guarded by match.dispatchMu
 
 	writeTimeout time.Duration
 	minWriteRate int // bytes per second
@@ -182,7 +181,7 @@ func (c *conn) writer(ctx context.Context, turns func(dst []protocol.Turn, from,
 				}
 			}
 			if it.replay {
-				next = it.from
+				next = 0
 			}
 			if it.close != 0 {
 				c.close(it.close, it.reason)

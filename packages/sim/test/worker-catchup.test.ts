@@ -352,24 +352,6 @@ describe("SimHost catch-up mode (ADR-0034 §6)", () => {
     expect(w.env.of("matchState").at(-1)).toMatchObject({ outcome: { reason: "timeout" }, catchingUp: true });
   });
 
-  it("still answers a capture request for an exact tick, also on an automatic snapshot tick", () => {
-    const w = start();
-    w.host.handle({ type: "captureCheckpoint", tick: 150 });
-    w.host.handle({ type: "captureCheckpoint", tick: 600 });
-    w.flood(0, 650);
-    w.env.drain();
-    const reference = new Sim(CONFIG);
-    const hashes: number[] = [];
-    while (reference.tick < 600) {
-      reference.step(commandsAt(CONFIG, reference.tick));
-      if (reference.tick === 150 || reference.tick === 600) hashes.push(reference.stateHash());
-    }
-    expect(w.env.of("checkpointSnapshot").map((m) => [m.tick, m.hash])).toEqual([
-      [150, hashes[0]],
-      [600, hashes[1]],
-    ]);
-  });
-
   it("starts over when a resume is resent in the middle of a catch-up", () => {
     const w = start();
     w.flood(0, 400);
