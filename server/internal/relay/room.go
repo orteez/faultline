@@ -745,9 +745,10 @@ func (r *Room) ObserveRTT(id PlayerID, rtt time.Duration) {
 // RTT samples behind the adaptive delay. Probes run once a second, so the window
 // covers 20 s. A lost packet stalls the TCP stream and inflates a few samples up
 // to several times the real RTT; those must not raise everyone's input delay.
+// Seven are ignored because five were too few for a lossy link (ADR-0010 §3).
 const (
 	rttWindow     = 20
-	rttOutliers   = 5 // highest samples ignored
+	rttOutliers   = 7 // highest samples ignored
 	rttMinSamples = 3 // below this one stalled probe could still set the delay
 )
 
