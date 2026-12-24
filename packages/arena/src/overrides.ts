@@ -9,13 +9,48 @@
  *
  * An id key may also be a unique suffix after "_" ("hammer_tank" → "vg_hammer_tank");
  * ambiguous suffixes are an error. CLI form: `units.hammer_tank.hp=300`.
+ *
+ * Unknown keys are an error: the sim ignores fields it does not know, so a typo would otherwise
+ * run the unpatched game and look like a balance change with no effect. Arrays are replaced whole,
+ * and keys inside them are not checked.
  */
-import { canonicalJson, fnv1aUtf8 } from "@faultline/content";
-import type { GameContent } from "@faultline/sim";
+import {
+  type BuildingDef,
+  canonicalJson,
+  type DisasterDef,
+  fnv1aUtf8,
+  type Leader,
+  type Power,
+  type UnitDef,
+} from "@faultline/content";
+import { type ContentRules, DEFAULT_TUNING, type GameContent } from "@faultline/sim";
 
 export type ContentPatch = { [key: string]: unknown };
 
 const ID_TABLES = new Set(["units", "buildings", "leaders", "powers", "disasters"]);
+
+type OptionalKey<T> = { [K in keyof T]-?: undefined extends T[K] ? K : never }[keyof T];
+/** Every optional field of T: the compiler rejects a list that misses one or names one that is gone. */
+type OptionalFields<T> = Record<OptionalKey<T>, true>;
+
+/** Optional fields may be absent from the base content, so they are listed here to stay patchable. */
+const OPTIONAL_FIELDS = {
+  units: { canTerraform: true, maxAlive: true, traits: true } satisfies OptionalFields<UnitDef>,
+  buildings: {
+    supplyPerSecond: true,
+    powerTier: true,
+    popCap: true,
+    lpRatePct: true,
+    maxPerPlayer: true,
+    anchorRadiusM: true,
+    produces: true,
+    requiresResourceNode: true,
+  } satisfies OptionalFields<BuildingDef>,
+  leaders: {} satisfies OptionalFields<Leader>,
+  powers: {} satisfies OptionalFields<Power>,
+  disasters: {} satisfies OptionalFields<DisasterDef>,
+  rules: { sim: true } satisfies OptionalFields<ContentRules>,
+};
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
@@ -31,20 +66,55 @@ export function resolveId(table: readonly { id: string }[], key: string, where: 
   throw new Error(`override ${where}.${key}: no such id (have ${table.map((x) => x.id).join(", ")})`);
 }
 
-function mergeInto(target: Record<string, unknown>, patch: Record<string, unknown>, path: string): void {
+function checkKey(key: string, known: readonly string[], here: string): void {
+  if (!known.includes(key)) throw new Error(`override ${here}: no such field (have ${known.join(", ")})`);
+}
+
+/** `rules.sim` is absent from the base content, so its keys are checked against the sim's defaults. */
+function checkSimTuning(sim: unknown, buildingIds: readonly string[]): void {
+  if (!isObject(sim)) throw new Error("override rules.sim must be an object");
+  for (const [k, v] of Object.entries(sim)) {
+    checkKey(k, Object.keys(DEFAULT_TUNING), `rules.sim.${k}`);
+    if (k !== "structureWeapons") continue;
+    if (!isObject(v)) throw new Error("override rules.sim.structureWeapons must be an object");
+    for (const [id, weapon] of Object.entries(v)) {
+      const here = `rules.sim.structureWeapons.${id}`;
+      checkKey(id, buildingIds, here);
+      if (!isObject(weapon)) throw new Error(`override ${here} must be an object`);
+      for (const f of Object.keys(weapon))
+        checkKey(f, Object.keys(DEFAULT_TUNING.structureWeapons.hub), `${here}.${f}`);
+    }
+  }
+}
+
+/** `optional`: fields that may be set though `target` lacks them; null when the keys were checked already. */
+function mergeInto(
+  target: Record<string, unknown>,
+  patch: Record<string, unknown>,
+  path: string,
+  optional: object | null = {},
+): void {
   for (const [k, v] of Object.entries(patch)) {
     const here = path ? `${path}.${k}` : k;
+    if (optional) checkKey(k, [...new Set([...Object.keys(target), ...Object.keys(optional)])], here);
     const cur = target[k];
+    const fields: object | undefined = path === "" ? OPTIONAL_FIELDS[k as keyof typeof OPTIONAL_FIELDS] : undefined;
     if (Array.isArray(cur) && ID_TABLES.has(k) && path === "" && isObject(v)) {
       const table = cur as Record<string, unknown>[];
       for (const [id, sub] of Object.entries(v)) {
         const i = resolveId(table as unknown as { id: string }[], id, here);
         if (!isObject(sub)) throw new Error(`override ${here}.${id} must be an object`);
-        mergeInto(table[i], sub, `${here}.${table[i].id as string}`);
+        mergeInto(table[i], sub, `${here}.${table[i].id as string}`, fields);
       }
     } else if (isObject(cur) && isObject(v)) {
-      mergeInto(cur, v, here);
+      mergeInto(cur, v, here, optional === null || here === "rules.sim" ? null : fields);
     } else {
+      if (cur !== undefined && isObject(cur) !== isObject(v))
+        throw new Error(
+          Array.isArray(cur)
+            ? `override ${here} is a list: replace it whole, e.g. ${here}=[...]`
+            : `override ${here} ${isObject(cur) ? "must be an object" : "has no fields to set"}`,
+        );
       if (typeof v === "number" && !Number.isInteger(v))
         throw new Error(`override ${here}=${v}: content numbers must be integers (the sim is fixed-point)`);
       target[k] = structuredClone(v);
@@ -55,7 +125,12 @@ function mergeInto(target: Record<string, unknown>, patch: Record<string, unknow
 /** Returns a patched deep copy of `base`. `base` is never mutated. */
 export function applyOverrides(base: GameContent, ...patches: (ContentPatch | undefined)[]): GameContent {
   const copy = structuredClone(base) as unknown as Record<string, unknown>;
-  for (const p of patches) if (p) mergeInto(copy, p, "");
+  const buildingIds = base.buildings.map((b) => b.id);
+  for (const p of patches) {
+    if (!p) continue;
+    if (isObject(p.rules) && "sim" in p.rules) checkSimTuning(p.rules.sim, buildingIds);
+    mergeInto(copy, p, "");
+  }
   return copy as unknown as GameContent;
 }
 

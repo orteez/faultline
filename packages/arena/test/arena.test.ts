@@ -52,6 +52,35 @@ describe("overrides", () => {
     expect(parseRange("200..400:50")).toEqual([200, 250, 300, 350, 400]);
   });
 
+  it("rejects fields that do not exist, so a typo cannot pass for a change with no effect", () => {
+    const bad = (expr: string) => () => applyOverrides(CONTENT, parseOverride(expr));
+    expect(bad("units.hammer_tank.hpp=300")).toThrow(/units\.vg_hammer_tank\.hpp: no such field \(have .*\bhp\b/);
+    expect(bad("unit.hammer_tank.hp=300")).toThrow(/no such field/);
+    expect(bad("rules.startingSuply=1")).toThrow(/no such field/);
+    expect(bad("rules.terrain.mudSlow=1")).toThrow(/no such field/);
+    expect(bad("rules.sim.controlWinAfterTicks=1")).toThrow(/no such field/);
+    expect(bad("rules.sim.structureWeapons.hubb.damage=1")).toThrow(/no such field/);
+    expect(bad("rules.sim.structureWeapons.hub.dmg=1")).toThrow(/no such field/);
+    expect(bad("damageMatrix.acid.vehicles=1")).toThrow(/no such field/);
+    expect(bad("units.hammer_tank.constructor=1")).toThrow(/no such field/);
+    expect(bad("powers.mara_riptide.effects.0.ticks=1")).toThrow(/is a list/);
+    expect(bad("units.hammer_tank.hp.max=1")).toThrow(/has no fields/);
+    expect(bad("rules.terrain=1")).toThrow(/must be an object/);
+  });
+
+  it("accepts optional fields the base content leaves out", () => {
+    const tank = CONTENT.units.find((u) => u.id === "vg_hammer_tank");
+    expect(tank).not.toHaveProperty("maxAlive");
+    const c = applyOverrides(
+      CONTENT,
+      parseOverride("units.hammer_tank.maxAlive=2"),
+      parseOverride("rules.sim.controlWinAfterTick=6000"),
+      parseOverride("rules.sim.captureTicks=100"),
+    );
+    expect(c.units.find((u) => u.id === "vg_hammer_tank")?.maxAlive).toBe(2);
+    expect(c.rules.sim).toEqual({ controlWinAfterTick: 6000, captureTicks: 100 });
+  });
+
   it("change outcomes and content version", () => {
     const base = runMatch(spec(4));
     const buffed = runMatch(spec(4, "boom", "rush", { contentOverrides: { units: { rifle_squad: { damage: 200 } } } }));
