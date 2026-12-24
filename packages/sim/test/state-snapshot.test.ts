@@ -96,10 +96,11 @@ function makeLockstepHost(config: SimConfig, extra: Partial<Extract<ToWorker, { 
 }
 
 function feedTurns(host: SimHost, env: FakeEnv, turns: readonly RecordedTurn[]): void {
-  for (const t of turns) {
-    host.handle({ type: "turn", tick: t.tick, commands: t.commands });
+  // Never more than 100 waiting: a larger backlog is catch-up mode, which takes no automatic snapshots.
+  for (let i = 0; i < turns.length; i += 100) {
+    for (const t of turns.slice(i, i + 100)) host.handle({ type: "turn", tick: t.tick, commands: t.commands });
+    env.drain();
   }
-  env.drain();
 }
 
 describe("state-snapshot (FLS1)", () => {

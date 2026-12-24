@@ -15,6 +15,8 @@
  * the backlog of turns is simulated at up to `maxTicksPerWake` ticks per wake, yielding
  * between wakes so input and buffer releases still get through, and posting one snapshot per
  * wake. Since turns are numbered, a caught-up run has the same hash as an uninterrupted one.
+ * A lockstep client that is far behind uses catch-up mode instead (ADR-0034 §6): long slices,
+ * a yield without a timer between them, and no events, automatic snapshots or bot commands.
  * While the page is hidden the worker emits an "away" heartbeat from its own clock.
  *
  * `SimHost` holds all of this behind an injected clock/timer/post environment so tests can
@@ -71,6 +73,10 @@ const MATCH_STATE_INTERVAL_TICKS = 4;
 const BOT_INTERVAL_TICKS = 10;
 /** A hosted bot sits out while this many turns are waiting: its commands would arrive stale. */
 const BOT_MAX_BACKLOG = 5;
+/** Lockstep catch-up mode starts when more turns than this are waiting (ADR-0034 §6). */
+const CATCH_UP_BACKLOG = 100;
+/** How long one catch-up slice runs before the host yields to incoming messages. */
+const CATCH_UP_SLICE_MS = 50;
 /** Matches the relay's per-turn command cap; a longer batch is spread over later turns. */
 const BOT_COMMANDS_PER_TURN = 16;
 const MAX_RECORDED_TURNS = 20_000;
@@ -82,6 +88,11 @@ export interface HostEnv {
   /** One-shot timer; returns a handle for `cancel`. */
   wake(fn: () => void, ms: number): unknown;
   cancel(handle: unknown): void;
+  /**
+   * Runs `fn` after the messages already queued, without a timer: browsers clamp nested timers to about 4 ms, which
+   * dominates a long catch-up. Falls back to `wake(fn, 0)`.
+   */
+  defer?(fn: () => void): void;
   post(msg: FromWorker, transfer?: ArrayBuffer[]): void;
 }
 
@@ -141,6 +152,14 @@ export class SimHost {
   /** Checkpoint ticks a `captureCheckpoint` is still waiting for. */
   private readonly pendingCaptures = new Set<number>();
   private catchUp: { target: number; checkpoint: number; hash: number | null } | null = null;
+  /** Catch-up mode (lockstep only): the ticks being simulated are history. */
+  private catchingUp = false;
+  /** A deferred catch-up slice is queued; it replaces the wake timer until it runs. */
+  private deferred = false;
+  /** Bumped by `init`, so a slice deferred for the previous match does nothing. */
+  private epoch = 0;
+  /** A catch-up frame was dropped for want of a buffer, and no later tick may come to replace it. */
+  private frameOwed = false;
 
   constructor(env: HostEnv, botFactory?: BotFactory) {
     this.env = env;
@@ -210,6 +229,8 @@ export class SimHost {
       case "release":
         if (msg.buffer.byteLength === SNAPSHOT_BYTES && this.pool.length < MAX_TRANSFER_BUFFERS) {
           this.pool.push(msg.buffer);
+          // While still catching up, the next slice's frame replaces the dropped one.
+          if (this.frameOwed && !this.catchingUp && this.simRef) this.publishFrame(this.simRef, 0);
         }
         return;
       case "setRunning":
@@ -246,6 +267,10 @@ export class SimHost {
     this.config = msg.config;
     this.pendingCaptures.clear();
     this.catchUp = null;
+    this.catchingUp = false;
+    this.deferred = false;
+    this.frameOwed = false;
+    this.epoch++;
     this.mode = msg.mode;
     this.localPlayer = msg.localPlayer;
     this.delay = Math.max(0, msg.inputDelayTicks | 0);
@@ -356,7 +381,7 @@ export class SimHost {
   }
 
   private driveHostedBots(s: Sim): void {
-    if (s.outcome || this.catchUp || this.turns.has(s.tick + BOT_MAX_BACKLOG)) return;
+    if (s.outcome || this.catchUp || this.catchingUp || this.turns.has(s.tick + BOT_MAX_BACKLOG)) return;
     for (const bot of this.hosted) {
       if (s.tick % BOT_INTERVAL_TICKS !== bot.slot % BOT_INTERVAL_TICKS) continue;
       const commands = bot.drive(s).map((c) => ({ ...c, player: bot.slot }));
@@ -530,6 +555,8 @@ export class SimHost {
     if (s.tick === c.checkpoint && c.hash === null) c.hash = s.stateHash();
     if (s.tick < c.target || c.hash === null) return;
     this.catchUp = null;
+    // The hand-back that follows reads `aiControlled`; mid-slice the page's copy may be far older than the sim.
+    if (this.catchingUp) this.postMatchState(s);
     this.env.post({ type: "caughtUp", tick: c.checkpoint, hash: c.hash });
   }
 
@@ -690,11 +717,43 @@ export class SimHost {
 
   /** Arms the wake timer for `ms` from now unless an earlier wake is already armed. */
   private schedule(ms: number): void {
+    if (this.deferred) return; // the queued catch-up slice re-arms
     const at = this.env.now() + Math.max(0, ms);
     if (this.timer !== undefined && this.timerAt <= at) return;
     if (this.timer !== undefined) this.env.cancel(this.timer);
     this.timerAt = at;
     this.timer = this.env.wake(() => this.pump(), Math.max(0, ms));
+  }
+
+  private deferPump(): void {
+    const { epoch } = this;
+    const run = () => {
+      if (epoch !== this.epoch) return;
+      this.deferred = false;
+      this.pump();
+    };
+    this.deferred = true;
+    if (this.env.defer) this.env.defer(run);
+    else this.env.wake(run, 0);
+  }
+
+  /**
+   * True when a resume announced a turn (`catchUpTick`) far past the sim. It covers the turns still on their way, so
+   * that the mode neither starts late nor drops out whenever the sim outruns the delivery.
+   */
+  private farFromResumeTarget(s: Sim): boolean {
+    return this.catchUp !== null && this.catchUp.target - s.tick > CATCH_UP_BACKLOG;
+  }
+
+  /**
+   * Catch-up mode starts past `CATCH_UP_BACKLOG` and ends only when nothing is left to run, so it cannot flap around
+   * the threshold. Turns behind a gap do not count: they cannot be simulated until the missing one arrives.
+   */
+  private enterCatchUp(s: Sim): void {
+    if (this.mode !== "lockstep" || this.catchingUp) return;
+    // `behind` counts the whole backlog, so test the cheap necessary condition first.
+    this.catchingUp =
+      this.farFromResumeTarget(s) || (this.turns.has(s.tick + CATCH_UP_BACKLOG) && this.behind > CATCH_UP_BACKLOG);
   }
 
   /** One worker wake: pull due loopback turns, simulate up to the budget, publish, re-arm. */
@@ -715,7 +774,9 @@ export class SimHost {
     let stepped = 0;
     let stepMs = 0;
     if (this.running) {
-      while (stepped < this.maxTicksPerWake && !this.replayDone(s)) {
+      this.enterCatchUp(s);
+      const maxTicks = this.catchingUp ? Number.POSITIVE_INFINITY : this.maxTicksPerWake;
+      while (stepped < maxTicks && !this.replayDone(s)) {
         const cmds = this.turns.get(s.tick);
         if (!cmds) break; // lockstep stall: waiting for the relay
         const stepTick = s.tick;
@@ -727,7 +788,8 @@ export class SimHost {
         }
         const t0 = this.env.now();
         s.step(cmds);
-        stepMs = this.env.now() - t0;
+        const t1 = this.env.now();
+        stepMs = t1 - t0;
         if (!this.verifyReplayTick(s)) return;
         if (relay && this.aiDrivers.length > 0 && !s.outcome) {
           for (const ai of this.aiDrivers) {
@@ -740,9 +802,12 @@ export class SimHost {
         this.driveHostedBots(s);
         this.publishTick(s);
         stepped++;
+        if (this.catchingUp && t1 - now >= CATCH_UP_SLICE_MS) break;
       }
     }
     if (stepped > 0) this.publishFrame(s, stepMs);
+    // After the frame: the slice that drains the backlog is still history to whoever reads it.
+    if (this.catchingUp && !this.turns.has(s.tick) && !this.farFromResumeTarget(s)) this.catchingUp = false;
     if (this.replayDone(s)) return;
 
     if (this.hidden && now >= this.nextHeartbeatAt) {
@@ -752,8 +817,13 @@ export class SimHost {
 
     // Re-arm: immediately while a backlog remains (yield first), else at the next due turn.
     let next = Number.POSITIVE_INFINITY;
-    if (this.running && this.turns.has(s.tick)) next = 0;
-    else if (relay && this.running) {
+    if (this.running && this.turns.has(s.tick)) {
+      if (this.catchingUp) {
+        this.deferPump();
+        return;
+      }
+      next = 0;
+    } else if (relay && this.running) {
       const elapsed = this.env.now() - this.lastPumpNow;
       next = (relay.nextTurnAt - this.simClockMs) / this.speedMultiplier - elapsed;
     }
@@ -769,7 +839,8 @@ export class SimHost {
       this.lastRecordedCheckpointTick = s.tick;
       this.env.post({ type: "hash", tick: s.tick, hash: h });
     }
-    if (s.tick > 0 && s.tick % SNAPSHOT_STATE_INTERVAL_TICKS === 0) {
+    // Skipped during catch-up, serialization and all: a later tick's capture serves the same purpose.
+    if (!this.catchingUp && s.tick > 0 && s.tick % SNAPSHOT_STATE_INTERVAL_TICKS === 0) {
       const bytes = serializeSimState(s);
       const hash = s.stateHash();
       this.stateSnapshots.push({ tick: s.tick, hash, bytes });
@@ -784,13 +855,19 @@ export class SimHost {
       else this.postCheckpoint(s.tick, s.stateHash(), serializeSimState(s));
     }
     this.reportCaughtUp(s);
-    if (s.events.length > 0) this.env.post({ type: "events", tick: s.tick, events: s.events });
+    // Old events would replay their sounds, effects and telemetry.
+    if (!this.catchingUp && s.events.length > 0) this.env.post({ type: "events", tick: s.tick, events: s.events });
     if (s.outcome && !this.outcomeSent) {
       this.outcomeSent = true;
-      this.env.post({ type: "matchState", ...buildMatchState(s) });
+      this.postMatchState(s);
       const { winnerTeam, reason } = s.outcome;
       this.env.post({ type: "matchResult", tick: s.tick, winnerTeam, reason, hash: s.stateHash() });
     }
+  }
+
+  private postMatchState(s: Sim): void {
+    const history = this.catchingUp ? { catchingUp: true } : {};
+    this.env.post({ type: "matchState", ...buildMatchState(s), ...history });
   }
 
   /** Posts the local team's visibility when it differs from the last post. Read-only on the sim. */
@@ -823,9 +900,8 @@ export class SimHost {
         p.flags.buffer,
       ]);
     }
-    if (s.tick % MATCH_STATE_INTERVAL_TICKS === 0 && !s.outcome) {
-      this.env.post({ type: "matchState", ...buildMatchState(s) });
-    }
+    // Every catch-up frame carries it: a slice may end on any tick, and no later one may follow.
+    if ((this.catchingUp || s.tick % MATCH_STATE_INTERVAL_TICKS === 0) && !s.outcome) this.postMatchState(s);
     const hash = s.tick % HASH_INTERVAL_TICKS === 0 ? s.stateHash() : 0;
     const behind = this.behind;
     if (this.sab) {
@@ -838,7 +914,12 @@ export class SimHost {
       buffer = new ArrayBuffer(SNAPSHOT_BYTES);
       this.allocatedBuffers++;
     }
-    if (!buffer) return; // main thread still holds all MAX_TRANSFER_BUFFERS buffers; it keeps the latest one
+    if (!buffer) {
+      // The main thread still holds all MAX_TRANSFER_BUFFERS buffers; it keeps the latest one.
+      this.frameOwed ||= this.catchingUp;
+      return;
+    }
+    this.frameOwed = false;
     writeSnapshot(s, new Int32Array(buffer), hash);
     this.env.post({ type: "snapshot", tick: s.tick, buffer, stepMs, behind }, [buffer]);
   }
@@ -1075,14 +1156,25 @@ declare const self: WorkerScope | undefined;
 declare const performance: { now(): number };
 declare function setTimeout(fn: () => void, ms: number): number;
 declare function clearTimeout(id: number | undefined): void;
+declare const MessageChannel: new () => {
+  port1: { onmessage: (() => void) | null };
+  port2: { postMessage(msg: null): void };
+};
 
 // Only bind when actually running as a worker (tests import `SimHost` in Node).
 if (typeof self !== "undefined" && self && typeof self.postMessage === "function") {
   const scope = self;
+  const channel = new MessageChannel();
+  const queued: (() => void)[] = [];
+  channel.port1.onmessage = () => queued.shift()?.();
   const host = new SimHost({
     now: () => performance.now(),
     wake: (fn, ms) => setTimeout(fn, ms),
     cancel: (h) => clearTimeout(h as number),
+    defer: (fn) => {
+      queued.push(fn);
+      channel.port2.postMessage(null);
+    },
     post: (msg, transfer = []) => scope.postMessage(msg, transfer),
   });
   scope.onmessage = (ev) => host.handle(ev.data);

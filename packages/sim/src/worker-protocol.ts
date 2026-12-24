@@ -95,6 +95,8 @@ export interface MatchStatePad {
 
 export interface MatchStatePayload {
   tick: number;
+  /** Set on state posted in catch-up mode: changes since the last one are history, not news. */
+  catchingUp?: boolean;
   holdSince: number[];
   outcome: { winnerTeam: number; reason: MatchEndReason; tick: number } | null;
   players: MatchStatePlayer[];
@@ -274,7 +276,7 @@ export type FromWorker =
     }
   /**
    * Transfer path carries `buffer`; SAB path only announces the tick. While catching up the
-   * worker posts one snapshot per wake (the newest). `behind` = turns received but not yet
+   * worker posts one snapshot per wake or catch-up slice (the newest). `behind` = turns received but not yet
    * simulated (> 0 means "catching up").
    */
   | { type: "snapshot"; tick: number; buffer?: ArrayBuffer; stepMs: number; behind: number }

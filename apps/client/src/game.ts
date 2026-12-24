@@ -448,20 +448,24 @@ export async function startGame(
   const prevCpOwner: number[] = [];
   sim.onMatchState = (state) => {
     syncPlayerTeams(state);
+    // While catching up, only remember the state: these builds and captures happened long ago.
+    const play = (cue: "buildStart" | "buildComplete" | "cpCapture") => {
+      if (!state.catchingUp) gameSfx.play(cue);
+    };
     for (const hub of state.hubs) {
       if (hub.owner !== localPlayer) continue;
       for (const sock of hub.sockets) {
         if (sock.entityId === NO_ENTITY) continue;
         const prev = prevBuildingState.get(sock.entityId);
-        if (prev === undefined && sock.buildLeft > 0) gameSfx.play("buildStart");
-        else if (prev !== undefined && prev > 0 && sock.buildLeft === 0) gameSfx.play("buildComplete");
+        if (prev === undefined && sock.buildLeft > 0) play("buildStart");
+        else if (prev !== undefined && prev > 0 && sock.buildLeft === 0) play("buildComplete");
         prevBuildingState.set(sock.entityId, sock.buildLeft);
       }
     }
     for (const cp of state.controlPoints) {
       const prev = prevCpOwner[cp.index];
       if (prev !== undefined && prev !== cp.ownerTeam && cp.ownerTeam !== 255) {
-        gameSfx.play("cpCapture");
+        play("cpCapture");
       }
       prevCpOwner[cp.index] = cp.ownerTeam;
     }
@@ -1038,7 +1042,7 @@ export async function startGame(
 
     // Throttled combat audio cue when any unit is actively firing.
     const count = shown[1] ?? 0;
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < count && !sim.matchState?.catchingUp; i++) {
       const flags = shown[SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE + SnapField.Flags] ?? 0;
       if (flags & SnapEntityFlag.Engaged) {
         gameSfx.play("shot", now);
@@ -1074,8 +1078,9 @@ export async function startGame(
       });
     }
     replayBar?.update(cur[0] ?? 0);
-    // A match the relay ends (abandoned, time limit, ...) has no sim event.
-    if (session?.matchEnd) saveToHistory();
+    // A match the relay ends (abandoned, time limit, ...) has no sim event, nor does an outcome reached while catching
+    // up.
+    if (session && (session.matchEnd || sim.matchState?.outcome)) saveToHistory();
     minimap.render(shown, shownState, rts.targetX, rts.targetZ, 36, now);
 
     renderer.render(scene, camera);
