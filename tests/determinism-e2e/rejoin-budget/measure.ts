@@ -20,6 +20,8 @@ const { values: args } = parseArgs({
     browsers: { type: "string", default: "chromium,firefox,webkit" },
     /** `<turns>:<samples>:<cpu profile>[:norender]`, comma separated. `norender` draws no frames. */
     groups: { type: "string", default: "30000:5:full,14400:3:full,14400:3:2core,14400:3:1core" },
+    /** Each sample first waits for the 1-minute load to drop to this, to keep other work out of the timings. */
+    "max-load": { type: "string", default: "Infinity" },
   },
 });
 
@@ -203,6 +205,7 @@ async function sample(
   record: ResumeRecord,
   group: { browser: string; profile: Profile; noRender: boolean; target: number },
 ): Promise<{ result: Sample; record: ResumeRecord; renderer: string }> {
+  while (loadavg()[0] > Number(args["max-load"])) await sleep(5000);
   await sleep(AWAY_MS);
   const browser = await launch(group.browser, group.profile);
   try {
@@ -214,7 +217,8 @@ async function sample(
     const turns = match.tick;
     const army = match.army();
     const load1 = loadavg()[0];
-    const query = new URLSearchParams({ match: record.matchId, relay: record.relayUrl, api: AT.apiUrl });
+    // What a launched match's URL holds, and so what a reload has (`map` names the map to load ahead of `welcome`).
+    const query = new URLSearchParams({ match: record.matchId, relay: record.relayUrl, api: AT.apiUrl, map: MAP_ID });
     await page.goto(`${CLIENT_URL}/?${query}`);
     await page.waitForFunction(
       () => (window as unknown as { __rejoin: { marks: { control?: number } } }).__rejoin.marks.control !== undefined,

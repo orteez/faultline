@@ -228,6 +228,7 @@ describe("RelayClient", () => {
       simVersion: 5,
       contentVersion: 0xdeadbeef,
       resumeToken: "",
+      mapId: WELCOME_MSG.descriptor.map.id,
     });
   });
 

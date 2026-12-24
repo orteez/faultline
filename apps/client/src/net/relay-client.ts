@@ -108,6 +108,8 @@ export interface ActiveMatchRecord {
   resumeToken: string;
   /** From an API grant, until the relay seats us. A development relay takes it as `hello.descriptor`. */
   descriptor?: MatchDescriptor;
+  /** The match's map, from the last `welcome`: a reload loads it before it asks for the turns. */
+  mapId?: string;
 }
 
 export interface DesyncReportTurn {
@@ -323,6 +325,7 @@ export function loadActiveMatch(storage?: StorageLike | null): ActiveMatchRecord
       contentVersion: rec.contentVersion >>> 0,
       resumeToken: rec.resumeToken,
       ...(rec.descriptor === undefined ? {} : { descriptor: validateDescriptor(rec.descriptor) }),
+      ...(typeof rec.mapId === "string" ? { mapId: rec.mapId } : {}),
     };
   } catch {
     return null;
@@ -713,6 +716,7 @@ export class RelayClient {
               simVersion: this.opts.simVersion,
               contentVersion: this.opts.contentVersion >>> 0,
               resumeToken: welcome.resumeToken,
+              mapId: welcome.descriptor.map.id,
             },
             this.storage,
           );

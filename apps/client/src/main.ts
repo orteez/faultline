@@ -239,7 +239,7 @@ async function resolveOnline(matchParamOrJoined: {
   // Only a guess at the map until `welcome`: right after F5 (`?map=`), and when this client proposed the match.
   const guessed = proposedMap
     ? Promise.resolve(proposedMap)
-    : loadRequestedMap(saved?.descriptor?.map.id ?? matchParamOrJoined.mapId).catch(() => null);
+    : loadRequestedMap(saved?.mapId ?? saved?.descriptor?.map.id ?? matchParamOrJoined.mapId).catch(() => null);
   let guess = null as RequestedMap | null;
   const loading = loadOnlineModules();
   const ready = Promise.all([loading, guessed.then((m) => (guess = m))]);
