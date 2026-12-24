@@ -1,12 +1,13 @@
 # ADR-0034: Rebuild online resumes from tick 0 instead of trusting a peer's snapshot
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-23
 - **Deciders:** WS-NET, WS-SIM
 - **Related:** Amends [ADR-0029](0029-checkpoints-snapshot-trust-desync-response.md) §3–§6 and §8, and
   [ADR-0014](0014-replays-snapshots-reconnect.md) §2, §3 and §5 (exact text below);
-  [ADR-0013](0013-versioning-and-release.md), [ADR-0017](0017-anti-cheat-ranked-integrity.md),
-  [ADR-0026](0026-authoritative-match-descriptor.md), [ADR-0030](0030-relay-match-lifecycle.md)
+  [ADR-0010](0010-netcode-transport-relay.md) §5, [ADR-0013](0013-versioning-and-release.md),
+  [ADR-0017](0017-anti-cheat-ranked-integrity.md), [ADR-0026](0026-authoritative-match-descriptor.md),
+  [ADR-0030](0030-relay-match-lifecycle.md)
 
 ## Context
 
@@ -61,19 +62,25 @@ overwritten between two checkpoints, until the revert runs. There is one related
 > The restored hash matches, and the sim diverges **one tick later: 175 of 175 such restores**. The other 288 restores
 > stayed equal. The Dozer-heavy test had this state on 0.6% of ticks. It needs its own fix.
 
-**What a snapshot saves.** Rebuilding means running the full command log from tick 0. Bot matches, recorded and rerun on
-a Ryzen 5 PRO 6650U laptop:
+**What a snapshot saves.** Rebuilding means running the full command log from tick 0. The sim itself is fast, but the
+shipped worker is not: `SimHost.pump` runs 8 ticks per timer wake, and browsers clamp nested timers to about 4 ms. An
+independent review measured both, with live turns still arriving ("worker" is the real `SimClient` and sim worker), in
+Chromium on a laptop:
 
-| Rebuild | 1v1, 18,000 ticks (15 min) | 3v3, 12,001 ticks, up to 110 entities |
-| --- | --- | --- |
-| Chromium | 0.45 s | 0.50 s |
-| Chromium, CPU throttled 6× | 2.4 s | 2.9 s |
-| Firefox | 0.62 s | 0.71 s |
-| WebKit | 0.44 s | 0.44 s |
-| All turns on the wire | 198 KB | 167 KB |
-| Snapshot alone, raw → base64 | 287 KB → 382 KB | 403 KB → 537 KB |
+| Rebuild | Bare step loop | Worker today | Worker, 200 ticks per wake |
+| --- | --- | --- | --- |
+| 1v1, 15 min | 0.44 s | **12.4 s** (Firefox 12.6, WebKit 12.5) | 1.0 s |
+| 3v3 bots, 25 min | 1.8 s | 23.0 s | not run |
+| 3v3 at the population cap, 25 min | 6.7 s | 29.1 s | 7.9 s |
+| 3v3 bots, 60 min | 2.8 s | 58 s | 5.7 s |
 
-The snapshot is larger than the whole turn log it replaces.
+- **Today's worker misses the targets** (ADR-0014: under 5 s; ROADMAP: 10 s for a 12-minute match, which takes 10.0 s
+  before any network time). This decision therefore depends on the catch-up mode in item 6.
+- **Slow devices.** The bare loop on a main thread throttled 6× took 9.3 s for 25 minutes of 3v3 bots and 40.2 s at the
+  population cap. Chromium's page throttle does not slow workers, and no real low-end device was measured.
+- **Army size.** The population caps allow about 120 units in 2v2 and 150 in 3v3. The cap load was synthetic and is
+  pessimistic; the highest entity count seen was 197.
+- **Size.** All turns of the 15-minute 1v1 are 198 KB on the wire. One snapshot is 287 KB raw and 382 KB as base64.
 
 ## Decision
 
@@ -89,12 +96,30 @@ rebuilds tick 0 from the match descriptor and runs the relay's turn log.**
 4. **`FLS1` stays for local use:** replay seeking, and the state attached to desync reports. A client loads only
    snapshots it made itself. `stateHash()` stays a desync detector and is not described as tamper protection.
 5. **New fields** need no trust decision, because no peer data is loaded. Two tests guard this (see Verification).
+6. **Catch-up mode.** While more than 100 turns behind, the worker runs ticks in time slices of about 50 ms, not 8 ticks,
+   and yields without a nested timer. It publishes at most one progress frame per slice. It posts no sim events,
+   automatic snapshots or bot commands, so old sounds and telemetry do not fire again. It still posts hashes, `caughtUp`
+   and the match result.
+7. **Delivery.** Live turns never queue behind a catch-up. The relay's writer reads the turn log by position until it is
+   level, with one turn per WebSocket message as today. A slow client falls behind; it is not disconnected for queue
+   overflow. Today the queue holds about 12.8 s of live turns, so a slow link can be dropped and start again from 0. Each
+   slot's 8 MiB log budget is cut to a size that honest play cannot reach. The value is measured when this is built.
+8. **Match result.** A connected client that is still rebuilding counts toward the result quorum, so a 1v1 win claimed
+   meanwhile ends as `unresolved` after 10 s today. The relay holds that deadline open while such a client rebuilds, up
+   to 30 s in total.
+
+**Order of work.** Item 6 first, then items 7 and 8, then items 1 and 2, which remove snapshots. Each step is useful
+alone, and online play never depends on a slow rebuild. Until the last step ships, the hole stays open.
+
+**A client may keep its own state.** After a socket drop without a page reload, a client could continue from its live
+sim and skip turns it already ran. That trusts no peer and needs no protocol change. It is allowed, but not required.
 
 **Text amended when this is accepted.** ADR-0029: §3 (capture on request), §4 (trust), the snapshot half of §5, the
 non-null `data` case in §6, "from the last verified snapshot before `T`" in §8, the reason given for rejecting
 alternative 2, and the consequence "A malicious snapshot can waste a retry but cannot corrupt a match". ADR-0014: the
 upload in §2, steps 2–3 of §3, the snapshot in the §5 join flow, and "hash-verified snapshot is neutral" under
-Alternatives. ADR-0029 §1, §2, §7 and the desync outcomes stay.
+Alternatives. ADR-0010: "resync from a majority snapshot" in §5. `WIRE.md` §2.3, `server/README.md` and the snapshot
+wording in `EXPERIENCE.md` change with the code. ADR-0029 §1, §2, §7 and the desync outcomes stay.
 
 **Version bumps: none.** The sim, content and wire format do not change, so goldens and stored replays stay valid. The
 unused snapshot messages can be deleted at the next `PROTOCOL_VERSION` bump.
@@ -109,13 +134,16 @@ unused snapshot messages can be deleted at the next `PROTOCOL_VERSION` bump.
 3. **(c) A SHA-256 digest of the snapshot bytes, agreed through the relay.** Every client sends a digest, and the relay
    hashes the upload itself and keeps it if at least two clients agree. This works: honest bytes are identical, new
    fields are covered automatically, and SHA-256 takes under 0.3 ms. *Rejected for now because* it adds a message, a
-   `PROTOCOL_VERSION` bump, a Go mirror and a voting rule to save about a second. A colluding majority could still plant
-   state. **It is the fallback** if rebuilds become too slow.
+   `PROTOCOL_VERSION` bump, a Go mirror and a voting rule, and a colluding majority could still plant state. In exchange,
+   rejoin time stays nearly constant, which is the strongest argument against this ADR. **It is the fallback** if
+   rebuilds are too slow in practice. In a 1v1, the returning player's own earlier digest could be the second vote.
 4. **(d) Leave immutable fields out of the snapshot.** *Rejected because* the mutable gaps, forgery and self-vouching
    remain.
 5. **All clients upload, and the relay compares bytes.** Needs no new message. *Rejected because* each client would send
    about 0.4–0.5 MB of base64 at once, on the same socket as its commands.
-6. **(a) + (b) with a cryptographic state hash.** *Rejected because* it changes the sim, the wire and every golden, and
+6. **Load a peer's snapshot and verify it in the background.** *Rejected because* it still needs the full rebuild, and
+   shows possibly false state first.
+7. **(a) + (b) with a cryptographic state hash.** *Rejected because* it changes the sim, the wire and every golden, and
    one client can still vouch for itself.
 
 ## Consequences
@@ -127,10 +155,14 @@ unused snapshot messages can be deleted at the next `PROTOCOL_VERSION` bump.
 
 **Negative / costs**
 
-- Rejoin time grows with match length and army size instead of staying flat. `fl bench sim` at 400 entities averages
-  0.44 ms per tick, so 18,000 such ticks would take about 8 s here and about 47 s on a CPU six times slower. That is an
-  extrapolation and a pessimistic one, since armies start small, but it misses ADR-0014's 5 s target.
-- Bots fielded at most 116 entities. Human matches may be heavier. Real low-end devices were not measured.
+- **Rejoin time grows with match length and army size**, and it falls hardest on slow devices in long team games. At the
+  population cap on a CPU six times slower, a 25-minute 3v3 takes about 40 s. We accept this for now.
+- After a quick refresh the client still answers pings, so the AI does not step in. The player's army stands idle until
+  the rebuild ends, and so do any bots that client hosts.
+- `caughtUp` is refused when a rebuild takes longer than about 100 ticks. In review, control still came back 43–50 ticks
+  later through ordinary `HASH` reports. A fast rebuild also exceeds the relay's `HASH` burst limit, so some old hashes
+  are dropped; live ones recover within seconds.
+- The relay allocates about 2.2 MB for each resume at 15 minutes. Many players reconnecting at once causes a spike.
 - A client whose engine has a determinism bug will usually hit it again when it rebuilds, and then lose its slot to the
   AI. A snapshot from after the fault could have hidden the bug.
 
@@ -138,6 +170,8 @@ unused snapshot messages can be deleted at the next `PROTOCOL_VERSION` bump.
 
 - A lone 1v1 opponent, or a colluding majority, can report false hashes. The honest player is then refused control or
   replaced by the AI. They cannot be shown a false state.
+- A player can fill their log budget or spam orders to make a rival's rebuild slower. In review, constant orders made
+  each tick about 4.7 times dearer in a 1v1. Item 7 limits the size, not the cost of each order.
 - The relay is still trusted for the descriptor, turn order and turn contents.
 - Map hacks remain possible (ADR-0017).
 
@@ -149,8 +183,14 @@ unused snapshot messages can be deleted at the next `PROTOCOL_VERSION` bump.
   `deserializeSimState`.
 - Real-relay E2E: resume at ticks 200, 2,000 and 24,500, and a spectator joining at minute 21. Each reaches equal hashes,
   and each player regains control.
-- Rejoin budget: rebuilding a recorded 18,000-tick 3v3 takes ≤ 5 s in Chromium at 6× throttle. The E2E also resumes once
-  at 6× throttle, because a claimed checkpoint may trail the live turn by only 100 ticks.
+- Rejoin budget, measured through the real worker from socket open to control returned: ≤ 5 s on the reference laptop for
+  a 25-minute 3v3 with typical armies, and ≤ 10 s for a 12-minute match on the low tier. Measure the low tier on a
+  CPU-limited process or a real device, never with Chromium's page throttle.
+- Catch-up mode: a rebuild reaches the same hashes as live play, posts no sim events, and keeps answering messages
+  between slices.
+- Relay delivery: a resume over a slow link (256 kbit/s) and one against a full log both finish without a disconnect.
+- Relay result: a win claimed while the other player rebuilds is agreed, and the 30 s limit still ends the match.
+- `resume.spec.ts` part 3, `snapshot.spec.ts` and the Go snapshot tests assert today's behaviour and must change.
 - Snapshot guard for local use: for every golden replay, restore at several ticks, run 300 more, and require
   **byte-identical** snapshots as well as equal hashes. This catches a field that is saved but not restored, or unhashed
   and divergent. Add ticks with a pending Dozer edit together with that bug's fix; they fail today.
@@ -158,5 +198,6 @@ unused snapshot messages can be deleted at the next `PROTOCOL_VERSION` bump.
 
 ## Revisit when
 
-- p95 rejoin time in telemetry exceeds 5 s, or a mode allows matches over 30 minutes or 400 entities. Adopt (c).
+- p95 rejoin time exceeds 5 s (this needs a rejoin-time metric, which does not exist yet), low-tier devices become a
+  launch target for long team games, or a mode allows larger armies. Consider (c).
 - Something else needs to load a peer's state, such as shared save games.
