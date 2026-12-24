@@ -109,7 +109,7 @@ func TestMajorityResyncsOutlierThenLocksIt(t *testing.T) {
 	evs := report(t, r, 20, 2, 2, 2, 9)
 	rs := resyncOf(evs)
 	if rs == nil || rs.Player != 3 || rs.CatchUp.Snapshot == nil || rs.CatchUp.Snapshot.Tick != 10 ||
-		rs.CatchUp.CurrentTurn != 20 || len(rs.CatchUp.Turns) != 10 || endOf(evs) != nil {
+		rs.CatchUp.CurrentTurn != 20 || rs.CatchUp.CurrentTurn-rs.CatchUp.From != 10 || endOf(evs) != nil {
 		t.Fatalf("resync = %+v (%v)", rs, evs)
 	}
 	if got := control(run(r, clk, 1)); len(got) != 1 || got[0] != [2]byte{3, protocol.ControlAI} {
@@ -227,7 +227,7 @@ func TestSnapshotRejectedFallsBack(t *testing.T) {
 		t.Fatalf("retry: %v %v", evs, err)
 	}
 	evs, err = r.RejectSnapshot(1, 10, 10)
-	if rs := resyncOf(evs); err != nil || rs == nil || rs.CatchUp.Snapshot != nil || len(rs.CatchUp.Turns) != 20 {
+	if rs := resyncOf(evs); err != nil || rs == nil || rs.CatchUp.Snapshot != nil || rs.CatchUp.CurrentTurn-rs.CatchUp.From != 20 {
 		t.Fatalf("last retry: %v %v", evs, err)
 	}
 }
@@ -288,7 +288,7 @@ func TestHandBackWithoutSnapshot(t *testing.T) {
 		run(r, clk, 30)
 		report(t, r, 30, 3)
 		c, err := r.Rejoin(resume(token))
-		if err != nil || c.Snapshot != nil || len(c.Turns) != 30 {
+		if err != nil || c.Snapshot != nil || c.From != 0 || c.CurrentTurn != 30 {
 			t.Fatalf("rejoin %+v %v", c, err)
 		}
 		if err := r.StoreSnapshot(1, 30, 3, []byte{1}); !errors.Is(err, ErrAIControlled) {
@@ -477,15 +477,15 @@ func TestSpectatorCatchUp(t *testing.T) {
 		store(t, r, 0, tick, tick)
 	}
 	c, err := r.SpectatorCatchUp(4, 0) // cutoff 6: the snapshot at 10 is too new
-	if err != nil || c.Snapshot.Tick != 5 || c.CurrentTurn != 6 || len(c.Turns) != 1 || c.Welcome.PlayerID != SpectatorPlayerID || c.Welcome.ResumeToken != "" {
+	if err != nil || c.Snapshot.Tick != 5 || c.CurrentTurn != 6 || c.From != 5 || c.Welcome.PlayerID != SpectatorPlayerID || c.Welcome.ResumeToken != "" {
 		t.Fatalf("%+v %v", c, err)
 	}
 	c, _ = r.SpectatorCatchUp(4, 5) // that one failed verification
-	if c.Snapshot != nil || len(c.Turns) != 6 || len(c.Turns[2].Commands) != 1 {
+	if c.Snapshot != nil || c.CurrentTurn != 6 || len(r.TurnsFrom(make([]protocol.Turn, 0, 8), 0, 6)[2].Commands) != 1 {
 		t.Fatalf("%+v", c)
 	}
 	c, _ = r.SpectatorCatchUp(999, 0)
-	if c.Snapshot != nil || c.CurrentTurn != 0 || len(c.Turns) != 0 {
+	if c.Snapshot != nil || c.CurrentTurn != 0 || c.From != 0 {
 		t.Fatalf("%+v", c)
 	}
 }

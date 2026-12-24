@@ -57,7 +57,10 @@ type Options struct {
 	OriginPatterns []string     // passed to websocket.AcceptOptions
 	HelloTimeout   time.Duration
 	PingInterval   time.Duration // relay -> client RTT probes
-	SendQueue      int           // per-connection outbound buffer (messages)
+	SendQueue      int           // queued control items per connection; turns are not queued
+	WriteTimeout   time.Duration // a write stuck this long drops the connection (5 s)
+	MinWriteRate   int           // bytes/s a large frame's write timeout allows for (16 KiB/s)
+	SendBuffer     int           // kernel send buffer per socket (0 -> 64 KiB; < 0 the OS default)
 	MaxFrameBytes  int64
 	Logger         *slog.Logger
 	// Tickets verifies match tickets. Nil runs an unverified development relay
@@ -80,7 +83,16 @@ func (o Options) withDefaults() Options {
 		o.PingInterval = time.Second
 	}
 	if o.SendQueue <= 0 {
-		o.SendQueue = 256 // ~12 s of turns
+		o.SendQueue = 256
+	}
+	if o.WriteTimeout <= 0 {
+		o.WriteTimeout = 5 * time.Second
+	}
+	if o.MinWriteRate <= 0 {
+		o.MinWriteRate = 16 << 10
+	}
+	if o.SendBuffer == 0 {
+		o.SendBuffer = 64 << 10
 	}
 	if o.MaxFrameBytes <= 0 {
 		o.MaxFrameBytes = defaultMaxTextBytes
@@ -127,91 +139,6 @@ func New(opts Options) *Server {
 	return &Server{
 		opts: opts, log: opts.Logger,
 		matches: map[string]*match{}, tombstones: map[string]time.Time{}, endings: map[string]uint64{},
-	}
-}
-
-type outFrame struct {
-	typ  websocket.MessageType
-	data []byte
-}
-
-// outItem is one queue entry: frames written in order, then an optional close.
-type outItem struct {
-	frames []outFrame
-	close  websocket.StatusCode // 0 keeps the socket open
-	reason string
-}
-
-type conn struct {
-	id        relay.PlayerID
-	spectator bool
-	ws        *websocket.Conn
-	out       chan outItem
-	cancel    context.CancelFunc
-	once      sync.Once
-	confirmed bool    // reader goroutine only
-	limits    limiter // reader goroutine only
-	sentSnap  uint32  // spectators; guarded by match.dispatchMu
-}
-
-func (s *Server) newConn(ws *websocket.Conn, cancel context.CancelFunc, id relay.PlayerID) *conn {
-	return &conn{id: id, ws: ws, out: make(chan outItem, s.opts.SendQueue), cancel: cancel}
-}
-
-// enqueue never blocks; a full queue means a stalled client, which is dropped
-// rather than allowed to block the turn loop for everyone.
-func (c *conn) enqueue(it outItem) {
-	select {
-	case c.out <- it:
-	default:
-		c.close(websocket.StatusPolicyViolation, "send queue overflow")
-	}
-}
-
-func (c *conn) send(f ...outFrame) { c.enqueue(outItem{frames: f}) }
-
-// sendDroppable queues a frame nothing depends on (a ping) only while the
-// queue is less than half full, so pings can never get a client disconnected.
-func (c *conn) sendDroppable(f outFrame) {
-	if len(c.out) < cap(c.out)/2 {
-		c.send(f)
-	}
-}
-
-// finish writes f, then closes the socket.
-func (c *conn) finish(code websocket.StatusCode, reason string, f ...outFrame) {
-	c.enqueue(outItem{frames: f, close: code, reason: reason})
-}
-
-func (c *conn) close(code websocket.StatusCode, reason string) {
-	c.once.Do(func() {
-		go func() {
-			_ = c.ws.Close(code, reason)
-			c.cancel()
-		}()
-	})
-}
-
-func (c *conn) writer(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case it := <-c.out:
-			for _, f := range it.frames {
-				wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				err := c.ws.Write(wctx, f.typ, f.data)
-				cancel()
-				if err != nil {
-					c.close(websocket.StatusInternalError, "write failed")
-					return
-				}
-			}
-			if it.close != 0 {
-				c.close(it.close, it.reason)
-				return
-			}
-		}
 	}
 }
 
@@ -502,6 +429,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "6":
 		queryPlayers = 6
 	}
+	if s.opts.SendBuffer > 0 {
+		w = boundSendBuffer{w, s.opts.SendBuffer}
+	}
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: s.opts.OriginPatterns})
 	if err != nil {
 		s.log.Debug("accept failed", "err", err)
@@ -552,7 +482,7 @@ func (s *Server) handle(ctx context.Context, cancel context.CancelFunc, ws *webs
 		return
 	}
 	m.log.Info("connected", "player", c.id, "resume", hello.Resume, "spectator", c.spectator, "client", hello.ClientBuild)
-	go c.writer(ctx)
+	go c.writer(ctx, m.room.TurnsFrom)
 	m.reader(ctx, c)
 	m.detach(c)
 }
@@ -607,7 +537,7 @@ func (s *Server) attach(cancel context.CancelFunc, ws *websocket.Conn, matchID s
 	}
 
 	var c *conn
-	var frames []outFrame
+	var first outItem
 	switch {
 	case spectator:
 		if desc != nil {
@@ -624,7 +554,7 @@ func (s *Server) attach(cancel context.CancelFunc, ws *websocket.Conn, matchID s
 		} else if err != nil {
 			return nil, nil, err
 		}
-		if frames, err = catchUpFrames(cu, true); err != nil {
+		if first, err = catchUpItem(cu, true); err != nil {
 			return nil, nil, err
 		}
 		c = s.newConn(ws, cancel, relay.PlayerID(relay.SpectatorPlayerID))
@@ -635,7 +565,7 @@ func (s *Server) attach(cancel context.CancelFunc, ws *websocket.Conn, matchID s
 		if err != nil {
 			return nil, nil, err
 		}
-		if frames, err = catchUpFrames(cu, true); err != nil {
+		if first, err = catchUpItem(cu, true); err != nil {
 			return nil, nil, err
 		}
 		c = s.newConn(ws, cancel, relay.PlayerID(cu.Welcome.PlayerID))
@@ -648,10 +578,11 @@ func (s *Server) attach(cancel context.CancelFunc, ws *websocket.Conn, matchID s
 		if err != nil {
 			return nil, nil, err
 		}
-		frames = []outFrame{f}
+		// A slot is claimed before the match starts: no turn precedes it.
+		first = outItem{frames: []outFrame{f}}
 		c = s.newConn(ws, cancel, relay.PlayerID(welcome.PlayerID))
 	}
-	c.send(frames...)
+	c.enqueue(first)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -685,31 +616,22 @@ func marshalResumeState(snap *relay.Snapshot, currentTurn uint32) ([]byte, error
 	return json.Marshal(msg)
 }
 
-func turnFrames(dst []outFrame, turns []protocol.Turn) ([]outFrame, error) {
-	for _, t := range turns {
-		b, err := t.Encode()
-		if err != nil {
-			return nil, err
-		}
-		dst = append(dst, outFrame{websocket.MessageBinary, b})
-	}
-	return dst, nil
-}
-
-func catchUpFrames(cu relay.CatchUp, welcome bool) ([]outFrame, error) {
-	frames := make([]outFrame, 0, 2+len(cu.Turns))
+// catchUpItem is a resume or resync: the frames and where the turns start.
+func catchUpItem(cu relay.CatchUp, welcome bool) (outItem, error) {
+	it := outItem{replay: true, from: cu.From, upTo: cu.CurrentTurn}
 	if welcome {
 		f, err := textFrame(cu.Welcome)
 		if err != nil {
-			return nil, err
+			return outItem{}, err
 		}
-		frames = append(frames, f)
+		it.frames = append(it.frames, f)
 	}
 	b, err := marshalResumeState(cu.Snapshot, cu.CurrentTurn)
 	if err != nil {
-		return nil, err
+		return outItem{}, err
 	}
-	return turnFrames(append(frames, outFrame{websocket.MessageText, b}), cu.Turns)
+	it.frames = append(it.frames, outFrame{websocket.MessageText, b})
+	return it, nil
 }
 
 // detach removes a closed connection.
@@ -864,13 +786,13 @@ func (m *match) spectatorText(c *conn, data []byte) {
 	if err != nil {
 		return
 	}
-	frames, err := catchUpFrames(cu, false)
+	it, err := catchUpItem(cu, false)
 	if err != nil {
 		m.log.Error("encode catch-up", "err", err)
 		return
 	}
 	c.sentSnap = snapshotTick(cu)
-	c.send(frames...)
+	c.enqueue(it)
 }
 
 func (m *match) current(c *conn) bool {
@@ -933,7 +855,12 @@ func (m *match) handleBinary(c *conn, data []byte) {
 		if !c.limits.allow(classSubmit) {
 			return
 		}
-		if _, err := m.room.Submit(c.id, v); err != nil {
+		if _, err := m.room.Submit(c.id, v); errors.Is(err, relay.ErrLogFull) {
+			// The player's orders are now ignored, and nothing tells them.
+			if c.limits.allow(classWarning) {
+				m.log.Warn("command log budget exhausted", "player", c.id)
+			}
+		} else if err != nil {
 			m.log.Debug("submit rejected", "player", c.id, "err", err)
 		}
 	case protocol.Hash:
@@ -979,14 +906,6 @@ func (m *match) broadcastDroppable(f outFrame) {
 	}
 }
 
-func (m *match) broadcastSpectators(f ...outFrame) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for sc := range m.spectators {
-		sc.send(f...)
-	}
-}
-
 func (m *match) broadcastJSON(v any) {
 	f, err := textFrame(v)
 	if err != nil {
@@ -1017,26 +936,18 @@ func (m *match) dispatch(evs []relay.Event) {
 			m.log.Info("match started", "players", ids)
 			m.broadcastJSON(protocol.Start{Type: "start", StartTick: v.StartTick, Players: ids})
 		case relay.TurnEvent:
-			b, err := v.Turn.Encode()
-			if err != nil {
-				m.log.Error("encode turn", "err", err)
-				continue
-			}
-			m.broadcast(outFrame{websocket.MessageBinary, b})
 			m.srv.turnsBroadcast.Add(1)
 			delay := uint32(m.srv.opts.SpectatorDelayTicks)
-			if delay == 0 {
-				m.broadcastSpectators(outFrame{websocket.MessageBinary, b})
-			} else if v.Turn.Tick >= delay {
-				if dt, ok := m.room.TurnAt(v.Turn.Tick - delay); ok {
-					frames, err := turnFrames(nil, []protocol.Turn{dt})
-					if err != nil {
-						m.log.Error("encode delayed turn", "tick", dt.Tick, "err", err)
-						continue
-					}
-					m.broadcastSpectators(frames...)
+			m.mu.Lock()
+			for _, c := range m.conns {
+				c.release(v.Turn.Tick + 1)
+			}
+			if v.Turn.Tick >= delay {
+				for c := range m.spectators {
+					c.release(v.Turn.Tick - delay + 1)
 				}
 			}
+			m.mu.Unlock()
 		case relay.InputDelayEvent:
 			m.broadcastJSON(protocol.InputDelay{Type: "inputDelay", Ticks: v.Ticks})
 		case relay.TakeoverEvent:
@@ -1063,12 +974,17 @@ func (m *match) dispatch(evs []relay.Event) {
 			m.log.Error("desync", "tick", v.Tick, "hashes", v.Hashes)
 			m.broadcastJSON(protocol.Desync{Type: "desync", Tick: v.Tick, Hashes: v.Hashes})
 		case relay.ResyncEvent:
-			frames, err := catchUpFrames(v.CatchUp, false)
+			it, err := catchUpItem(v.CatchUp, false)
 			if err != nil {
 				m.log.Error("encode resync", "err", err)
 				continue
 			}
-			m.sendTo(v.Player, frames...)
+			m.mu.Lock()
+			c := m.conns[v.Player]
+			m.mu.Unlock()
+			if c != nil {
+				c.enqueue(it)
+			}
 		case relay.EndEvent:
 			m.ended(v)
 		}
@@ -1108,19 +1024,13 @@ func (m *match) ended(v relay.EndEvent) {
 	}
 	m.broadcast(end)
 	// Nothing is left to ghost: give spectators the delayed turns at once.
-	var rest []outFrame
-	delay, next := uint32(m.srv.opts.SpectatorDelayTicks), m.room.NextTurn()
-	if delay > 0 {
-		for t := next - min(delay, next); t < next; t++ {
-			if turn, ok := m.room.TurnAt(t); ok {
-				if rest, err = turnFrames(rest, []protocol.Turn{turn}); err != nil {
-					m.log.Error("encode turn", "err", err)
-					return
-				}
-			}
-		}
+	next := m.room.NextTurn()
+	m.mu.Lock()
+	for c := range m.spectators {
+		c.release(next)
+		c.send(end)
 	}
-	m.broadcastSpectators(append(rest, end)...)
+	m.mu.Unlock()
 }
 
 // loop drives the room at TickInterval and probes RTT at PingInterval.

@@ -108,6 +108,12 @@ rebuilds tick 0 from the match descriptor and runs the relay's turn log.**
    meanwhile ends as `unresolved` after 10 s today. The relay holds that deadline open while such a client rebuilds, up
    to 30 s in total.
 
+Two rules were added while building items 7 and 8. A result claim older than the last judged checkpoint is accepted
+when it matches a claim that still stands, because the winner's later checkpoints are judged while the other player
+rebuilds. The relay also ignores round-trip samples from a rebuilding client, so that its backlog does not raise
+everyone's input delay. Separately, the replay size limit already held slots to 7.5 MiB (1v1), 3.75 MiB (2v2) and
+2.5 MiB (3v3); the budget is now 4 MiB, which mainly changes 1v1.
+
 **Order of work.** Item 6 first, then items 7 and 8, then items 1 and 2, which remove snapshots. Each step is useful
 alone, and online play never depends on a slow rebuild. Until the last step ships, the hole stays open.
 

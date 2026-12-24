@@ -52,12 +52,13 @@ type Config struct {
 	FormingTimeout     time.Duration // release a room that never starts (60 s)
 	AbandonTimeout     time.Duration // end when no human is connected (30 s; < 0 at once)
 	ResultTimeout      time.Duration // from the first matchResult to "unresolved" (10 s)
+	ResultHoldMax      time.Duration // that deadline while a client rebuilds, also from the first claim (30 s)
 	MaxTicks           uint32        // time cap (72000 = 60 min)
 	CommandsPerSecond  float64       // sustained per-player command rate
 	CommandBurst       int           // token bucket size
 	MaxCommandsPerTurn int           // per player per turn
 	MaxFutureTicks     uint32        // reject targetTick further ahead than this
-	MaxLogBytes        int           // command log budget per player (8 MiB, capped to fit the replay)
+	MaxLogBytes        int           // command log budget per player (4 MiB, capped to fit the replay)
 	SnapshotInterval   uint32        // request a snapshot every N ticks (1200)
 	SnapshotRing       int           // verified snapshots kept (4)
 	Seed               uint32        // stand-in descriptor only
@@ -65,6 +66,22 @@ type Config struct {
 
 // maxSnapshotBytes is the maximum accepted snapshot payload size (2 MiB).
 const maxSnapshotBytes = protocol.MaxSnapshotBytes
+
+// defaultMaxLogBytes is the command log budget of one slot (ADR-0034 §7). It
+// bounds how large a log a client can force everyone to rebuild from, and
+// honest play must never reach it: past it a slot's orders are dropped.
+//
+// Measured with headless arena bots (every bot, 1v1 and 3v3, up to 60 minutes):
+// at most 27 KB per slot, and 54 B/s in the busiest minute, which would be
+// 0.2 MB over the longest match (72,000 ticks = 3,600 s).
+//
+// Estimated for a human: 10 commands a second for that whole hour (600 APM, far
+// above real play) with 64-byte orders (25 units selected) is 2.3 MB. To fill
+// 4 MiB takes 1.17 KB/s for the whole hour, such as the full 20 commands a
+// second rate limit with 22 units in every order.
+//
+// A room of 4 or 6 slots gets less, so that the replay fits (see NewRoom).
+const defaultMaxLogBytes = 4 << 20
 
 // replayHeadroom is the part of the replay cap kept for everything but player
 // commands: descriptor, turn framing, system commands and checkpoints.
@@ -91,12 +108,13 @@ func DefaultConfig() Config {
 		FormingTimeout:     60 * time.Second,
 		AbandonTimeout:     30 * time.Second,
 		ResultTimeout:      10 * time.Second,
+		ResultHoldMax:      30 * time.Second,
 		MaxTicks:           72000,
 		CommandsPerSecond:  20, // 1200 APM sustained
 		CommandBurst:       40,
 		MaxCommandsPerTurn: 16,
 		MaxFutureTicks:     40,
-		MaxLogBytes:        8 << 20,
+		MaxLogBytes:        defaultMaxLogBytes,
 		SnapshotInterval:   1200,
 		SnapshotRing:       4,
 	}
@@ -125,6 +143,7 @@ func (c Config) withDefaults() Config {
 	c.FormingTimeout = orDefault(max(c.FormingTimeout, 0), d.FormingTimeout)
 	c.AbandonTimeout = orDefault(c.AbandonTimeout, d.AbandonTimeout)
 	c.ResultTimeout = orDefault(max(c.ResultTimeout, 0), d.ResultTimeout)
+	c.ResultHoldMax = max(orDefault(max(c.ResultHoldMax, 0), d.ResultHoldMax), c.ResultTimeout)
 	c.MaxTicks = orDefault(c.MaxTicks, d.MaxTicks)
 	c.CommandsPerSecond = orDefault(max(c.CommandsPerSecond, 0), d.CommandsPerSecond)
 	c.CommandBurst = orDefault(max(c.CommandBurst, 0), d.CommandBurst)
@@ -176,10 +195,13 @@ type slot struct {
 	ai        bool
 	diverged  bool // was resynced once
 	locked    bool // stays with the AI
-	lastSeen  time.Time
-	bucket    *tokenBucket
-	rtts      []time.Duration // last rttWindow RTT samples, oldest first
-	logBytes  int
+	// rebuilding: the client was sent turns to run again and has not yet shown
+	// that it is level with the match (see levelLocked).
+	rebuilding bool
+	lastSeen   time.Time
+	bucket     *tokenBucket
+	rtts       []time.Duration // last rttWindow RTT samples, oldest first
+	logBytes   int
 
 	token     [32]byte // SHA-256 of the current resume token
 	prevToken [32]byte // valid until the client speaks on its new connection
@@ -466,12 +488,13 @@ func newResumeToken() (string, [32]byte, error) {
 }
 
 // CatchUp is what a resumed, resynced or spectating client needs: a welcome,
-// the resumeState contents and the turns [Snapshot tick or 0, CurrentTurn).
+// the resumeState contents and which turns follow. The turns are read from the
+// log as they are sent (TurnsFrom).
 type CatchUp struct {
 	Welcome     protocol.Welcome
 	Snapshot    *Snapshot // nil: build tick 0 from the descriptor
-	Turns       []protocol.Turn
-	CurrentTurn uint32
+	From        uint32    // first turn to send: the snapshot tick or 0
+	CurrentTurn uint32    // turns From .. CurrentTurn-1 are due
 }
 
 // snapshotBeforeLocked returns the newest verified snapshot with Tick < limit.
@@ -487,35 +510,30 @@ func (r *Room) snapshotBeforeLocked(limit uint64) *Snapshot {
 func (r *Room) catchUpLocked(snap *Snapshot, upTo uint32) CatchUp {
 	var from uint32
 	if snap != nil {
-		from = snap.Tick
+		from = min(snap.Tick, upTo)
 	}
-	turns := make([]protocol.Turn, 0, upTo-min(from, upTo))
-	for t := from; t < upTo; t++ {
-		turns = append(turns, r.turnAtLocked(t))
-	}
-	return CatchUp{Snapshot: snap, Turns: turns, CurrentTurn: upTo}
+	return CatchUp{Snapshot: snap, From: from, CurrentTurn: upTo}
 }
 
-// turnAtLocked rebuilds any sent turn from the log. Commands are never mutated
-// after they are logged, so callers share them.
-func (r *Room) turnAtLocked(tick uint32) protocol.Turn {
-	i, ok := slices.BinarySearchFunc(r.log, tick, func(t protocol.Turn, tick uint32) int {
-		return cmp.Compare(t.Tick, tick)
-	})
-	if ok {
-		return r.log[i]
-	}
-	return protocol.Turn{Tick: tick, Commands: []protocol.Command{}}
-}
-
-// TurnAt returns the turn for tick if it has been sent.
-func (r *Room) TurnAt(tick uint32) (protocol.Turn, bool) {
+// TurnsFrom appends the sent turns from, from+1, ... to dst, stopping before to
+// or when dst reaches its capacity. The turns share the logged commands, which
+// are never changed, so the caller encodes them without holding the room.
+func (r *Room) TurnsFrom(dst []protocol.Turn, from, to uint32) []protocol.Turn {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if tick >= r.nextTurn {
-		return protocol.Turn{}, false
+	to = min(to, r.nextTurn)
+	i, _ := slices.BinarySearchFunc(r.log, from, func(t protocol.Turn, tick uint32) int {
+		return cmp.Compare(t.Tick, tick)
+	})
+	for t := from; t < to && len(dst) < cap(dst); t++ {
+		if i < len(r.log) && r.log[i].Tick == t {
+			dst = append(dst, r.log[i])
+			i++
+		} else {
+			dst = append(dst, protocol.Turn{Tick: t})
+		}
 	}
-	return r.turnAtLocked(tick), true
+	return dst
 }
 
 // Rejoin seats a returning player. The resume token names the slot;
@@ -548,6 +566,7 @@ func (r *Room) Rejoin(h protocol.Hello) (CatchUp, error) {
 	s := r.slots[id]
 	s.prevToken, s.hasPrev, s.token = sum, true, next
 	s.connected, s.lastSeen, s.claim = true, r.clock.Now(), nil
+	s.rebuilding = true
 	r.emptySince = time.Time{}
 	if r.botHost == id {
 		r.botHost = noHost // the new connection has not been told; choose again
@@ -559,7 +578,7 @@ func (r *Room) Rejoin(h protocol.Hello) (CatchUp, error) {
 	if snap != nil {
 		s.sentSnap = snap.Tick
 	}
-	c.Welcome = r.welcomeLocked(uint8(id), token, c.CurrentTurn-uint32(len(c.Turns)))
+	c.Welcome = r.welcomeLocked(uint8(id), token, c.From)
 	return c, nil
 }
 
@@ -594,7 +613,7 @@ func (r *Room) SpectatorCatchUp(delayTicks, skipFrom uint32) (CatchUp, error) {
 		limit = min(limit, uint64(skipFrom))
 	}
 	c := r.catchUpLocked(r.snapshotBeforeLocked(limit), cutoff)
-	c.Welcome = r.welcomeLocked(SpectatorPlayerID, "", c.CurrentTurn-uint32(len(c.Turns)))
+	c.Welcome = r.welcomeLocked(SpectatorPlayerID, "", c.From)
 	return c, nil
 }
 
@@ -617,7 +636,7 @@ func (r *Room) Disconnect(id PlayerID) []Event {
 	if err != nil || r.phase == PhaseEnded {
 		return nil
 	}
-	s.connected = false
+	s.connected, s.rebuilding = false, false
 	if !slices.ContainsFunc(r.slots, func(s *slot) bool { return s.connected }) {
 		r.emptySince = r.clock.Now()
 		if r.cfg.AbandonTimeout < 0 {
@@ -712,6 +731,11 @@ func (r *Room) ObserveRTT(id PlayerID, rtt time.Duration) {
 		return
 	}
 	s.lastSeen = r.clock.Now()
+	// A probe sent behind a rebuilding client's turns measures the backlog, and
+	// must not raise everyone's input delay.
+	if s.rebuilding {
+		return
+	}
 	if len(s.rtts) == rttWindow {
 		s.rtts = slices.Delete(s.rtts, 0, 1)
 	}

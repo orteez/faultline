@@ -30,6 +30,7 @@ func (r *Room) ReportHash(id PlayerID, h protocol.Hash) ([]Event, error) {
 		r.stats.RejectedHashes++
 		return nil, ErrBadHashTick
 	}
+	r.levelLocked(s, h.Tick)
 	if r.phase == PhaseForming {
 		return r.reportSetupLocked(s, h.StateHash), nil
 	}
@@ -206,6 +207,7 @@ func (r *Room) divergeLocked(id PlayerID, tick uint32) []Event {
 	if !s.connected {
 		return evs
 	}
+	s.rebuilding = true
 	snap := r.snapshotBeforeLocked(uint64(tick))
 	s.sentSnap = 0
 	if snap != nil {
@@ -233,11 +235,21 @@ func (r *Room) settleLocked(tick, hash uint32) {
 }
 
 func (r *Room) takeoverLocked(id PlayerID, reason string) Event {
-	r.slots[id].ai = true
+	r.slots[id].ai, r.slots[id].rebuilding = true, false
 	r.system = append(r.system, protocol.Command{
 		Kind: protocol.KindPlayerControl, Player: protocol.SystemPlayer, Body: []byte{uint8(id), protocol.ControlAI},
 	})
 	return TakeoverEvent{Player: id, Tick: r.nextTurn, Reason: reason}
+}
+
+// levelLocked ends a slot's rebuild once it shows a checkpoint, or a result, no
+// older than a caught-up client's. The client is only taken at its word, which
+// can end its own hold early and nothing else; ResultHoldMax bounds a client
+// that never says so.
+func (r *Room) levelLocked(s *slot, tick uint32) {
+	if tick <= r.nextTurn && r.nextTurn-tick <= r.cfg.CatchUpWindow {
+		s.rebuilding = false
+	}
 }
 
 func (r *Room) handBackLocked(id PlayerID, s *slot) {
@@ -286,6 +298,7 @@ func (r *Room) CaughtUp(id PlayerID, tick, hash uint32) error {
 		return err
 	}
 	s.lastSeen = r.clock.Now()
+	r.levelLocked(s, tick)
 	if !s.ai {
 		return nil
 	}
@@ -368,5 +381,6 @@ func (r *Room) RejectSnapshot(id PlayerID, tick, hash uint32) ([]Event, error) {
 	if snap != nil {
 		s.sentSnap = snap.Tick
 	}
+	s.rebuilding = true
 	return []Event{ResyncEvent{Player: id, CatchUp: r.catchUpLocked(snap, r.nextTurn)}}, nil
 }

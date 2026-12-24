@@ -112,7 +112,7 @@ func TestDroppableFramesNeverCloseTheSocket(t *testing.T) {
 	for range 100 {
 		c.sendDroppable(outFrame{}) // c.ws is nil: closing would panic
 	}
-	if n := len(c.out); n != 4 {
+	if n := len(c.queue); n != 4 {
 		t.Fatalf("queued = %d, want half the queue", n)
 	}
 }
