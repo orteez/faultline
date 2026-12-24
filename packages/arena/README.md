@@ -101,6 +101,9 @@ console.log(aggregate(results).byLeader);
 To play a map file, call `await prepareMaps(specs)` or `await loadMap(path)` before `runMatch`. `runBatch` does this
 for you. Map files need `@faultline/map`, which is loaded at runtime.
 
+Overrides must name fields that exist: a misspelled key stops the run with an error that lists the valid ones. Lists such
+as a power's `effects` are replaced whole, and keys inside them are not checked.
+
 ### JSON schema
 
 `MatchSpec` (input; one per match):
