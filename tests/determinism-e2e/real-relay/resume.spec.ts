@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { Client, type ClientHook, launchLobby, metric, TICK_MS } from "./harness.ts";
+import { Client, type ClientHook, expectInControl, launchLobby, metric, TICK_MS } from "./harness.ts";
 
 test("F5 resumes the slot: before a snapshot, after an AI takeover and from a snapshot", async ({ browser }, info) => {
   const desyncs = await metric("relay", "desyncs_total");
@@ -8,17 +8,10 @@ test("F5 resumes the slot: before a snapshot, after an AI takeover and from a sn
   await launchLobby([host, guest], "1v1", ["sylva", "rook"]);
   await Promise.all([host, guest].map((c) => c.waitForMatchTick(200)));
 
-  /** Waits until the guest is level with the host again, and compares every checkpoint and a fresh command. */
   const expectControl = async (label: string, startedAt: number, offset: number) => {
-    const liveTick = await host.tick();
-    await guest.waitForMatchTick(liveTick);
+    await guest.waitForMatchTick(await host.tick());
     info.annotations.push({ type: "resume", description: `${label}: ${Date.now() - startedAt} ms` });
-    const to = Math.ceil((liveTick + 50) / 50) * 50;
-    // A page restored from a snapshot has no hashes from before it.
-    const from = to - 100;
-    expect(await guest.hashes(from, to), label).toEqual(await host.hashes(from, to));
-    const cell = await guest.terraformByHub(offset);
-    await host.waitForHeight(cell, await guest.heightAt(cell));
+    await expectInControl(host, guest, offset, label);
   };
 
   // 1. F5 before the first snapshot: the client rebuilds tick 0 from the descriptor.

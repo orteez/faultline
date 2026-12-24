@@ -28,7 +28,6 @@ process.env.E2E_TOKEN_SECRET ??= randomBytes(32).toString("hex");
 process.env.E2E_SERVICE_TOKEN ??= randomBytes(32).toString("hex");
 
 export const RUN_DIR = process.env.E2E_RUN_DIR;
-export const API_DATA_DIR = join(RUN_DIR, "api-data");
 export const TICKET_SEED = process.env.E2E_TICKET_SEED;
 export const TICKET_PUBLIC_KEY = publicKeyOf(Buffer.from(TICKET_SEED, "base64"));
 export const TOKEN_SECRET = process.env.E2E_TOKEN_SECRET;

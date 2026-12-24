@@ -14,8 +14,9 @@ Fix F1–F9 before inviting players. ADR-0026, 0028 and 0029 cover them and shou
 ## Status on `feat/v0.4-online-hardening`
 
 The findings below describe commit `9453b89`. F1–F12 are addressed on this branch; F13 (online bots, ADR-0032) is not yet.
-Still open: the arena balance and match-length gates, and the gaps in ADR verification listed in `tests/determinism-e2e/real-relay` (reconnect at tick 24,500, spectating at minute 21, a corrupted
-snapshot, an altered map, upload retry and SIGTERM in a browser).
+Still open: the arena balance and match-length gates; the two long ADR-0029 checks in a browser (reconnect at tick
+24,500 and spectating at minute 21); and snapshot verification, which cannot see a change outside `stateHash()`: an
+altered `baseHeights` byte is accepted and changes later terraform costs.
 
 ### Desync gate rerun (2026-12-23, `eac1525`)
 

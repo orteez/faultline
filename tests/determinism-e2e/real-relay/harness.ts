@@ -11,7 +11,8 @@ import {
   PlayerControlMode,
 } from "@faultline/protocol";
 import { type Browser, type BrowserContext, expect, type Page } from "@playwright/test";
-import { API_DATA_DIR, API_URL, CLIENT_URL, RELAY_HTTP_URL } from "./env.ts";
+import { CLIENT_URL } from "./env.ts";
+import { type Backend, SHARED } from "./services.ts";
 
 export interface ClientHook {
   sim: {
@@ -65,6 +66,8 @@ export class Client {
   readonly botHosts: { type: string; slot: number }[] = [];
   /** Player commands in the turns received: the turn and the slot they act for. */
   readonly commands: { tick: number; player: number }[] = [];
+  /** TURN frames received. */
+  turnFrames = 0;
   /** Slot handovers in the turns received, newest last. */
   readonly controls: { slot: number; ai: boolean }[] = [];
 
@@ -78,6 +81,7 @@ export class Client {
         if (typeof payload !== "string") {
           const frame = decodeMessage(new Uint8Array(payload));
           if (frame.type !== MsgType.Turn) return;
+          this.turnFrames++;
           for (const cmd of frame.commands) {
             if (cmd.kind !== CommandKind.PlayerControl) {
               this.commands.push({ tick: frame.tick, player: cmd.player });
@@ -98,7 +102,7 @@ export class Client {
   static async open(
     browser: Browser,
     label: string,
-    opts: { leader?: string; disasters?: Disasters; initScript?: () => void } = {},
+    opts: { leader?: string; disasters?: Disasters; initScript?: () => void; backend?: Backend } = {},
   ): Promise<Client> {
     const context = await browser.newContext({ viewport: VIEWPORT });
     await context.addInitScript(throttleRendering);
@@ -106,7 +110,7 @@ export class Client {
     const client = new Client(label, context, await context.newPage());
     const query = new URLSearchParams({
       ai: "none",
-      api: API_URL,
+      api: (opts.backend ?? SHARED).apiUrl,
       leader: opts.leader ?? "terra",
       disasters: opts.disasters ?? "off",
     });
@@ -284,9 +288,21 @@ export async function launchLobby(
   return reply as unknown as Lobby;
 }
 
-/** Value of an unlabelled Prometheus counter of the relay or the api. */
-export async function metric(service: "relay" | "api", name: string): Promise<number> {
-  const res = await fetch(`${service === "relay" ? RELAY_HTTP_URL : API_URL}/metrics`);
+/** The guest is level with the host: every recent checkpoint agrees and its commands go through the relay again. */
+export async function expectInControl(host: Client, guest: Client, offset: number, label: string): Promise<void> {
+  const liveTick = await host.tick();
+  await guest.waitForMatchTick(liveTick);
+  const to = Math.ceil((liveTick + HASH_INTERVAL) / HASH_INTERVAL) * HASH_INTERVAL;
+  // A page restored from a snapshot has no hashes from before it.
+  const from = to - 2 * HASH_INTERVAL;
+  expect(await guest.hashes(from, to), label).toEqual(await host.hashes(from, to));
+  const cell = await guest.terraformByHub(offset);
+  await host.waitForHeight(cell, await guest.heightAt(cell));
+}
+
+/** Value of a Prometheus sample of the relay or the api; `name` may include labels. */
+export async function metric(service: "relay" | "api", name: string, at: Backend = SHARED): Promise<number> {
+  const res = await fetch(`${service === "relay" ? at.relayUrl : at.apiUrl}/metrics`);
   const line = (await res.text()).split("\n").find((l) => l.startsWith(`faultline_${service}_${name} `));
   if (!line) throw new Error(`no metric ${name}`);
   return Number(line.split(" ")[1]);
@@ -303,25 +319,30 @@ export interface StoredResult {
   lockedSlots?: number[];
 }
 
+/** Every result line the api's match log holds for a match. */
+export function loggedResults(matchId: string, at: Backend = SHARED): StoredResult[] {
+  return readFileSync(join(at.apiDataDir, "matches.ndjson"), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l) as { id?: string; result?: StoredResult })
+    .flatMap((l) => (l.id === matchId && l.result ? [l.result] : []));
+}
+
 /** The result the api wrote to its match log, once the relay has delivered it. */
-export async function storedResult(matchId: string): Promise<StoredResult> {
-  const read = () =>
-    readFileSync(join(API_DATA_DIR, "matches.ndjson"), "utf8")
-      .split("\n")
-      .filter(Boolean)
-      .map((l) => JSON.parse(l) as { id?: string; result?: StoredResult })
-      .find((l) => l.id === matchId)?.result;
-  await expect.poll(() => read() !== undefined, { message: "stored result", timeout: 30_000 }).toBe(true);
-  return read() as StoredResult;
+export async function storedResult(matchId: string, at: Backend = SHARED): Promise<StoredResult> {
+  await expect
+    .poll(() => loggedResults(matchId, at).length, { message: "stored result", timeout: 30_000 })
+    .toBeGreaterThan(0);
+  return loggedResults(matchId, at)[0];
 }
 
 /** The official replay, once the relay has delivered it. */
-export async function storedReplay(matchId: string, timeout = 30_000): Promise<Uint8Array> {
+export async function storedReplay(matchId: string, timeout = 30_000, at: Backend = SHARED): Promise<Uint8Array> {
   let body: Uint8Array | null = null;
   await expect
     .poll(
       async () => {
-        const res = await fetch(`${API_URL}/v1/replays/${matchId}`);
+        const res = await fetch(`${at.apiUrl}/v1/replays/${matchId}`);
         if (res.ok) body = new Uint8Array(await res.arrayBuffer());
         return res.status;
       },
