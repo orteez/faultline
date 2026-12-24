@@ -73,7 +73,7 @@ function stunForever(sim: Sim, id: number): void {
 }
 
 describe("Sim v6 faction mechanics (v0.4)", () => {
-  it("Kade units earn 2x XP, rank up 1..3 with +10% maxHp/damage per rank, and preserve state in dump/snapshot", () => {
+  it("Kade units earn 25% more XP, rank up 1..3 with +10% maxHp/damage per rank, and preserve state in dump/snapshot", () => {
     const simKade = makeSim("kade", "rook");
     const simTerra = makeSim("terra", "rook");
 
@@ -98,7 +98,7 @@ describe("Sim v6 faction mechanics (v0.4)", () => {
     const terraShots: { tick: number; dmg: number; xp: number; rank: number; maxHp: number }[] = [];
     const checkedRanks = new Set<number>();
 
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < 320; i++) {
       const kHpBefore = simKade.world.entities.hp[kTarget];
       const tHpBefore = simTerra.world.entities.hp[tTarget];
       simKade.step();
@@ -126,27 +126,27 @@ describe("Sim v6 faction mechanics (v0.4)", () => {
       }
     }
 
-    // Shot 1: identical 90 damage (explosive 60 * 150% vs vehicle); Kade gets exact 2x XP.
-    expect(kadeShots[0]).toMatchObject({ dmg: 90, xp: 180, rank: 0, maxHp: baseHp });
+    // Shot 1: identical 90 damage (explosive 60 * 150% vs vehicle); Kade gets 125% XP, truncated.
+    expect(kadeShots[0]).toMatchObject({ dmg: 90, xp: 112, rank: 0, maxHp: baseHp });
     expect(terraShots[0]).toMatchObject({ dmg: 90, xp: 90, rank: 0, maxHp: baseHp });
 
-    // Shot 2: Kade hits rank 1 (360 XP), +10% maxHp (990); Terra still rank 0 (180 XP).
-    expect(kadeShots[1]).toMatchObject({ dmg: 90, xp: 360, rank: 1, maxHp: baseHp + hpBoost });
+    // Shot 2: Kade hits rank 1 (224 XP), +10% maxHp (990); Terra still rank 0 (180 XP).
+    expect(kadeShots[1]).toMatchObject({ dmg: 90, xp: 224, rank: 1, maxHp: baseHp + hpBoost });
     expect(terraShots[1]).toMatchObject({ dmg: 90, xp: 180, rank: 0, maxHp: baseHp });
 
-    // Shot 3: Kade deals +10% damage (99) and hits rank 2 (558 XP), +20% maxHp (1080).
-    expect(kadeShots[2]).toMatchObject({ dmg: 99, xp: 558, rank: 2, maxHp: baseHp + 2 * hpBoost });
+    // Shots 3..5: Kade deals +10% damage (99, +123 XP) and hits rank 2 on shot 5, +20% maxHp (1080).
+    expect(kadeShots[2]).toMatchObject({ dmg: 99, xp: 347, rank: 1, maxHp: baseHp + hpBoost });
     expect(terraShots[2]).toMatchObject({ dmg: 90, xp: 270, rank: 1, maxHp: baseHp + hpBoost });
+    expect(kadeShots[3]).toMatchObject({ dmg: 99, xp: 470, rank: 1, maxHp: baseHp + hpBoost });
+    expect(kadeShots[4]).toMatchObject({ dmg: 99, xp: 593, rank: 2, maxHp: baseHp + 2 * hpBoost });
 
-    // Shot 4..5: Kade deals +20% damage (108).
-    expect(kadeShots[3]).toMatchObject({ dmg: 108, xp: 774, rank: 2, maxHp: baseHp + 2 * hpBoost });
-    expect(kadeShots[4]).toMatchObject({ dmg: 108, xp: 990, rank: 2, maxHp: baseHp + 2 * hpBoost });
+    // Shots 6..9: Kade deals +20% damage (108, +135 XP) and hits rank 3 on shot 9, +30% maxHp (1170).
+    expect(kadeShots[5]).toMatchObject({ dmg: 108, xp: 728, rank: 2, maxHp: baseHp + 2 * hpBoost });
+    expect(kadeShots[7]).toMatchObject({ dmg: 108, xp: 998, rank: 2, maxHp: baseHp + 2 * hpBoost });
+    expect(kadeShots[8]).toMatchObject({ dmg: 108, xp: 1133, rank: 3, maxHp: baseHp + 3 * hpBoost });
 
-    // Shot 6: Kade hits rank 3 (1206 XP), +30% maxHp (1170).
-    expect(kadeShots[5]).toMatchObject({ dmg: 108, xp: 1206, rank: 3, maxHp: baseHp + 3 * hpBoost });
-
-    // Shot 7: Kade deals +30% damage (117) and stays capped at rank 3.
-    expect(kadeShots[6]).toMatchObject({ dmg: 117, xp: 1440, rank: 3, maxHp: baseHp + 3 * hpBoost });
+    // Shot 10: Kade deals +30% damage (117) and stays capped at rank 3.
+    expect(kadeShots[9]).toMatchObject({ dmg: 117, xp: 1279, rank: 3, maxHp: baseHp + 3 * hpBoost });
     expect(checkedRanks).toEqual(new Set([1, 2, 3]));
 
     // State dump hash and FLS1 snapshot round-trip preserve xp, vetRank, and maxHp identically.
