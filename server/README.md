@@ -36,8 +36,9 @@ FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, throwaway keys
 - `SUBMIT{targetTick}` is scheduled into turn `max(targetTick, nextUnsentTurn)`. Late commands are
   re-stamped, never dropped. Within a turn the order is arrival order, and the relay overwrites each
   command's `player` byte with the authenticated slot.
-- **Adaptive input delay:** a smoothed RTT (`srtt + 2*rttvar`, from relay PING/PONG every 1 s) of the
-  worst human player gives `ceil(rtt / 50 ms) + 1` ticks, clamped to `[3, 12]`. It rises at once and
+- **Adaptive input delay (ADR-0010 §3):** the steady RTT (the eighth highest of the last 20 relay
+  PING/PONG samples, one a second) of the worst human player gives `ceil(rtt / 50 ms) + 1` ticks,
+  clamped to `[3, 12]`. It rises at once and
   falls by at most 1 tick per 5 s. It is sent as a JSON `inputDelay` hint and is advisory only.
 - **Checkpoints and desync (ADR-0029):** `HASH{tick: T}` is the state after `T` ticks, accepted while
   `T <= nextTurn`. A checkpoint is judged when every human-controlled slot has reported, or after 200 ticks.

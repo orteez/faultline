@@ -176,4 +176,30 @@ describe("AI difficulty ladder (easy, normal, hard, brutal)", () => {
     const brutalRes = runPaired("brutal", [1, 2, 3]);
     expect(brutalRes.wins).toBeGreaterThanOrEqual(5);
   }, 30_000);
+
+  // Brutal once lost this pairing (36.7% over 120 games): it spent on main tanks, extra terraform
+  // and single-target power casts. botInterval is left at the hosts' default of 10 ticks.
+  it("brutal beats hard >= 9/12 across paired slots", () => {
+    const pairings = [
+      ["terra", "sylva"],
+      ["rook", "kade"],
+      ["mara", "vex"],
+    ] as const;
+    let wins = 0;
+    for (const [first, second] of pairings) {
+      for (const seed of [5001, 5002]) {
+        for (const brutalSlot of [0, 1]) {
+          const r = runMatch({
+            seed,
+            players: [
+              { leader: first, bot: brutalSlot === 0 ? "brutal" : "hard" },
+              { leader: second, bot: brutalSlot === 1 ? "brutal" : "hard" },
+            ],
+          });
+          if (r.winner === brutalSlot) wins++;
+        }
+      }
+    }
+    expect(wins).toBeGreaterThanOrEqual(9);
+  }, 30_000);
 });

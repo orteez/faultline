@@ -90,7 +90,7 @@ The takeover and bot tiers need no sim change now. `botHost` is a protocol addit
   building (at their population cap they go quiet). Another client takes over, both bot slots keep issuing commands,
   and hashes stay equal up to at least tick 2,000.
 - Bot think time is ≤ 2 ms p95 per bot at 400 entities, measured in the worker.
-- CI ladder check: Hard beats Easy and Brutal beats Easy, as `difficulty.test.ts` asserts today.
+- CI ladder check: Hard beats Easy, Brutal beats Easy and Brutal beats Hard, as `difficulty.test.ts` asserts today.
 
 ## Revisit when
 

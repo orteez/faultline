@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -349,35 +350,101 @@ func TestAdaptiveInputDelay(t *testing.T) {
 	}
 }
 
-func TestInputDelayIgnoresLossSpikes(t *testing.T) {
+// sampleRTT feeds player 1 one probe, runs one tick and checks the input delay.
+// The numbers in the tests below are literals on purpose: they pin ADR-0010 §3.
+func sampleRTT(t *testing.T, r *Room, clk *FakeClock, rtt time.Duration, want int) {
+	t.Helper()
+	r.Touch(0)
+	r.ObserveRTT(1, rtt)
+	step(r, clk)
+	if got := r.InputDelay(); got != want {
+		t.Fatalf("turn %d: delay %d after a %s sample, want %d", r.NextTurn(), got, rtt, want)
+	}
+}
+
+func TestInputDelayIgnoresSevenLossSpikes(t *testing.T) {
 	const base, spike = 80 * time.Millisecond, 500 * time.Millisecond
 	r, clk := newStartedRoom(t, 2, Config{})
-	observe := func(rtt time.Duration, want int) {
-		t.Helper()
-		r.ObserveRTT(0, base)
-		r.ObserveRTT(1, rtt)
-		step(r, clk)
-		if got := r.InputDelay(); got != want {
-			t.Fatalf("delay %d after a %s sample, want %d", got, rtt, want)
-		}
-	}
-	// A stalled first probe does not count, and neither do 5 stalls in 20 probes.
-	observe(spike, 3)
-	for i := 1; i < 60; i++ {
+	// Seven of every 20 probes stall, so every window of 20 holds at most seven.
+	for i := range 60 {
 		rtt := base
-		if i%4 == 0 {
+		if i%20%3 == 0 { // 0, 3, 6, 9, 12, 15, 18
 			rtt = spike
 		}
-		observe(rtt, 3)
+		sampleRTT(t, r, clk, rtt, 3)
 	}
-	for i := 0; i < rttWindow; i++ {
-		observe(base, 3)
+	// This one replaces a stalled sample, the next a normal one: an eighth spike.
+	sampleRTT(t, r, clk, spike, 3)
+	sampleRTT(t, r, clk, spike, 11)
+}
+
+func TestInputDelayFallsAfterThirteenGoodSamples(t *testing.T) {
+	const good, slow = 80 * time.Millisecond, 300 * time.Millisecond
+	r, clk := newStartedRoom(t, 2, Config{})
+	idle := func(ticks, want int) {
+		t.Helper()
+		for range ticks {
+			r.Touch(0)
+			r.Touch(1)
+			step(r, clk)
+			if got := r.InputDelay(); got != want {
+				t.Fatalf("turn %d: delay %d, want %d", r.NextTurn(), got, want)
+			}
+		}
 	}
-	// A lasting change does: the sixth high sample raises the delay at once.
-	for i := 0; i < rttOutliers; i++ {
-		observe(spike, 3)
+	for range 2 {
+		sampleRTT(t, r, clk, slow, 3)
 	}
-	observe(spike, 11)
+	for range 18 {
+		sampleRTT(t, r, clk, slow, 7)
+	}
+	idle(100, 7) // past the 5 s hold, so only the target keeps D up
+	for range 12 {
+		sampleRTT(t, r, clk, good, 7)
+	}
+	sampleRTT(t, r, clk, good, 6)
+	// One tick of delay per 5 s (100 turns) down to the floor.
+	idle(99, 6)
+	idle(100, 5)
+	idle(100, 4)
+	idle(101, 3)
+}
+
+func TestInputDelayWarmUp(t *testing.T) {
+	const good, slow = 80 * time.Millisecond, 300 * time.Millisecond
+
+	t.Run("the third sample is the first to count", func(t *testing.T) {
+		r, clk := newStartedRoom(t, 2, Config{})
+		sampleRTT(t, r, clk, slow, 3)
+		sampleRTT(t, r, clk, slow, 3)
+		sampleRTT(t, r, clk, slow, 7)
+	})
+
+	// The lowest sample counts up to the eighth. A normal one only helps if it
+	// is among the first three: later, three slow ones have already raised D.
+	for _, at := range []int{0, 1, 2} {
+		t.Run(fmt.Sprintf("normal sample %d", at+1), func(t *testing.T) {
+			r, clk := newStartedRoom(t, 2, Config{})
+			for i := range 8 {
+				rtt := slow
+				if i == at {
+					rtt = good
+				}
+				sampleRTT(t, r, clk, rtt, 3)
+			}
+			sampleRTT(t, r, clk, slow, 7)
+		})
+	}
+}
+
+func TestInputDelayForSteadyRTT(t *testing.T) {
+	r, clk := newStartedRoom(t, 2, Config{})
+	for range 2 {
+		sampleRTT(t, r, clk, 200*time.Millisecond, 3)
+	}
+	for range 38 {
+		sampleRTT(t, r, clk, 200*time.Millisecond, 5)
+	}
 }
 
 func TestSubmitBeforeStart(t *testing.T) {

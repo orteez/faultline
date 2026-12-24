@@ -52,15 +52,20 @@ Input delay `D` (ticks) is chosen by the relay and announced in every `TURN` hea
 D = clamp(ceil(rtt_steady_max / 50 ms) + 1, 3, 12)   // default 3 (floor = brief §2)
 ```
 
-- `rtt_steady_max` is the worst player's steady RTT: the sixth highest of their last 20 samples (`PING`/`PONG` every
-  second). The five highest are ignored because a lost packet stalls the TCP stream and inflates a few samples to
-  several times the real RTT. While the window is short the lowest samples count, and none do before the third.
+- `rtt_steady_max` is the worst player's steady RTT: the eighth highest of their last 20 samples (`PING`/`PONG` every
+  second). The seven highest are ignored because a lost packet stalls the TCP stream and inflates a few samples to
+  several times the real RTT. While the window is short the lowest samples count, and none do before the third. A
+  lasting rise therefore takes about 8 s to raise `D`.
 - The full RTT counts, not half: the client stamps a command from the last turn it received, so the command needs that
   turn's downlink plus its own uplink. The extra tick covers relay batching and jitter.
 - A `D` that is too low is cheap, because a late command moves to the next open turn (§1). A `D` that is too high delays
   every command of every player.
 - *Amended 2026-12-23.* The original formula used half the p90 RTT over 5 s. The relay used smoothed RTT + 2 × variance,
   which reached 8–12 ticks in the soak below, where the real RTT needs 3.
+- *Amended 2026-12-24.* Five samples were ignored before. In the soak below about 4.6% of samples exceed 150 ms,
+  independently of each other, so six of 20 were slow in some window in about one run in five, and `D` reached 5 for
+  everyone. Ignoring seven makes that about 1 run in 500. The cost is more late commands for a player whose link is slow
+  25–40% of the time; those move to the next open turn (§1).
 - `D` rises immediately to the target and falls by −1 at most every 5 s, so it changes smoothly.
 - Local feedback is instant: selection, move markers, UI sounds and "ghost" orders render on the
   main thread at once. Only the sim effect waits for `D`.
