@@ -23,8 +23,14 @@
  *
  * State that steers units is in `hashInto` (the Sim's state hash): destination records, unit →
  * destination, cache metadata + per-field checksums, pending requests, graph epochs and the chunk
- * revisions consumed. Graph contents and route distances are pure functions of that state and the
- * (hashed) terrain at the ticks they were computed.
+ * revisions consumed. Graph contents and route distances are derived from terrain, but from the
+ * terrain at the time they were computed, which the current terrain need not equal:
+ *   - an edit made after `update` (a Dozer finishing) is only consumed on the next tick, so
+ *     `pathKey` and the graphs still describe the old terrain;
+ *   - a graph first built between such an edit and that `update` already describes the new one;
+ *   - a route stays current while the graph is unchanged, even if the terrain between its goal and
+ *     the goal chunk's portals has changed since it was computed.
+ * A snapshot therefore carries each of these differences (nothing when there is none).
  */
 import {
   CHUNK,
@@ -33,18 +39,28 @@ import {
   FIELD_REBUILD_CELLS_PER_TICK,
   MAX_DESTS,
   MAX_ENTITIES,
+  MAX_HEIGHT,
   ROUTE_REBUILDS_PER_TICK,
   URGENT_BUILDS_PER_TICK,
 } from "../constants.ts";
 import { fnv1aInt, fnv1aView } from "../hash.ts";
+import { chunkOfCell } from "../heightfield.ts";
 import { CellFlag, isBlockingTerrain } from "../terrain.ts";
 import type { World } from "../world.ts";
 import { cellCostTable, MOVE_CLASS_COUNT, type MoveClass } from "./classes.ts";
 import { FlowCache, NO_KEY } from "./flow-cache.ts";
-import { ChunkSearch, COST_INF, DIR_GOAL, DIR_NONE, localOf } from "./local.ts";
+import { ChunkSearch, COST_INF, DIR_GOAL, DIR_NONE, localOf, type PathTerrain } from "./local.ts";
 import { NO_INTRA, PortalGraph } from "./portal-graph.ts";
 
 export const NO_DEST = 0xffff;
+/** Most portal nodes one chunk can have: four borders of CHUNK positions each. */
+const MAX_CHUNK_NODES = 4 * CHUNK;
+
+/** Cells (ascending) whose pathing key differs from a reference, with the key they have. */
+export interface KeyDiff {
+  cells: Int32Array;
+  keys: Uint16Array;
+}
 
 export interface PathingSnapshotData {
   lastRev: Uint32Array;
@@ -68,6 +84,12 @@ export interface PathingSnapshotData {
   routeReqCounts: Uint16Array;
   fieldReqKeys: Int32Array;
   fieldReqCounts: Uint16Array;
+  /** `pathKey` where it differs from the current terrain (edits not yet consumed). */
+  pendingKeys: KeyDiff;
+  /** Per class: the graph's terrain where it differs from `pathKey`. */
+  graphKeys: KeyDiff[];
+  /** Goal-to-portal costs of current routes (ascending `dest`) that the current terrain no longer gives. */
+  routeSeeds: { dest: number; seeds: Uint32Array }[];
 }
 
 /** Telemetry counters (cumulative; never hashed, never read by the sim). */
@@ -123,6 +145,9 @@ export class Pathing {
   readonly dUrgentTick = new Int32Array(MAX_DESTS).fill(-1);
   /** Remaining distance per portal node (dense index of dGraphEpoch), COST_INF = unreachable. */
   private readonly dDist: (Uint32Array | null)[] = new Array<Uint32Array | null>(MAX_DESTS).fill(null);
+  /** Goal-to-portal costs each route was computed from, MAX_CHUNK_NODES per destination. */
+  private readonly dSeed = new Uint32Array(MAX_DESTS * MAX_CHUNK_NODES);
+  private readonly seedScratch = new Uint32Array(MAX_CHUNK_NODES);
   /** (goal cell, class) → destination, NO_DEST if none. Lookup only. */
   private readonly destOfGoal: Uint16Array;
   /** Unit id → destination (NO_DEST if none). */
@@ -137,6 +162,11 @@ export class Pathing {
   readonly pathRev: Uint32Array;
   /** Pathing key per cell as of the last update. */
   private readonly pathKey: Uint16Array;
+  /**
+   * Per class, cell → key where the graph was built from newer terrain than `pathKey` and its chunk
+   * has not been patched since. Almost always empty.
+   */
+  private readonly graphKey: Map<number, number>[] = [];
   /** Terrain type → smallest equivalent type (same cost for every class, same blocking). */
   private readonly terrainKey = new Uint8Array(256);
   /**
@@ -174,6 +204,7 @@ export class Pathing {
     this.fieldReqList = new Int32Array(MAX_DESTS * this.chunks);
     for (let k = 0; k < MOVE_CLASS_COUNT; k++) {
       this.graphs.push(null);
+      this.graphKey.push(new Map());
       this.cellCost.push(cellCostTable(waterSlowPct, mudSlowPct));
       this.pathClass[k] = k;
       for (let j = 0; j < k; j++) {
@@ -231,6 +262,9 @@ export class Pathing {
       if (this.pathClass[cls] !== cls) return this.graph(this.pathClass[cls] as MoveClass);
       g = new PortalGraph(this.world, cls, this.cellCost[cls], this.search);
       this.graphs[cls] = g;
+      // Edits still waiting for `update` are already part of this graph.
+      const pending = this.pendingKeys();
+      for (const cell of pending.cells) this.graphKey[cls].set(cell, this.keyOf(cell));
       if (this.nodeDist.length < g.nodeCap) this.nodeDist = new Uint32Array(g.nodeCap);
     }
     return g;
@@ -252,7 +286,12 @@ export class Pathing {
       if (!changed) changed = [];
       changed.push(c);
     }
-    if (changed) for (const g of this.graphs) if (g) g.update(changed);
+    if (changed) {
+      for (const g of this.graphs) if (g) g.update(changed);
+      for (const view of this.graphKey) {
+        for (const cell of view.keys()) if (changed.includes(chunkOfCell(w, cell))) view.delete(cell);
+      }
+    }
 
     // 2. Queued re-routes.
     if (this.routeReqN > 0) {
@@ -404,34 +443,49 @@ export class Pathing {
   computeRoute(d: number): void {
     const cls = this.dClass[d] as MoveClass;
     const g = this.graph(cls);
-    this.computeRouteDistances(d, g);
+    this.computeRouteDistances(d, g, this.goalSeeds(d, g));
     this.dRouteVer[d] = (this.dRouteVer[d] + 1) >>> 0 || 1;
     this.dGraphEpoch[d] = g.epoch;
     this.stats.routes++;
   }
 
-  private computeRouteDistances(d: number, g: PortalGraph): void {
-    g.ensureDense();
+  private goalChunk(d: number): number {
+    return chunkOfCell(this.world, this.dGoal[d]);
+  }
+
+  /**
+   * Cost from the goal of `d` to each portal node of its chunk (by node slot, COST_INF = unreachable),
+   * from the current terrain. The returned array is reused by the next call.
+   */
+  private goalSeeds(d: number, g: PortalGraph): Uint32Array {
     const w = this.world;
     const W = w.width;
     const goal = this.dGoal[d];
+    const gc = this.goalChunk(d);
+    const nodes = g.chunkNodes[gc];
+    const seeds = this.seedScratch.subarray(0, nodes.length);
+    seeds.fill(COST_INF);
+    if (isBlockingTerrain(w.terrain[goal])) return seeds;
+    const s = this.search;
+    s.begin();
+    s.seed(localOf(W, goal), 0, DIR_GOAL);
+    s.run(W, w.chunksX, gc, g.mask, g.cc);
+    for (let i = 0; i < nodes.length; i++) seeds[i] = s.cost[localOf(W, g.nodeCell[nodes[i]])];
+    return seeds;
+  }
+
+  private computeRouteDistances(d: number, g: PortalGraph, seeds: Uint32Array): void {
+    g.ensureDense();
+    this.dSeed.set(seeds, d * MAX_CHUNK_NODES);
     const dist = this.nodeDist;
     dist.fill(COST_INF, 0, g.nodeCap);
     this.heapN = 0;
-    if (!isBlockingTerrain(w.terrain[goal])) {
-      const gy = (goal / W) | 0;
-      const gc = (gy >> CHUNK_SHIFT) * w.chunksX + ((goal - gy * W) >> CHUNK_SHIFT);
-      const s = this.search;
-      s.begin();
-      s.seed(localOf(W, goal), 0, DIR_GOAL);
-      s.run(W, w.chunksX, gc, g.mask, g.cc);
-      const nodes = g.chunkNodes[gc];
-      for (let i = 0; i < nodes.length; i++) {
-        const c = s.cost[localOf(W, g.nodeCell[nodes[i]])];
-        if (c === COST_INF) continue;
-        dist[nodes[i]] = c;
-        this.heapPush(c * 65536 + nodes[i]);
-      }
+    const goalNodes = g.chunkNodes[this.goalChunk(d)];
+    for (let i = 0; i < goalNodes.length; i++) {
+      const c = seeds[i];
+      if (c === COST_INF) continue;
+      dist[goalNodes[i]] = c;
+      this.heapPush(c * 65536 + goalNodes[i]);
     }
     let settled = 0;
     while (this.heapN > 0) {
@@ -564,6 +618,68 @@ export class Pathing {
 
   // ---------------------------------------------------------------- snapshots
 
+  /** `pathKey` where the terrain has changed since `update` last read it. */
+  private pendingKeys(): KeyDiff {
+    const cells: number[] = [];
+    for (let c = 0; c < this.world.cellCount; c++) if (this.keyOf(c) !== this.pathKey[c]) cells.push(c);
+    return { cells: Int32Array.from(cells), keys: Uint16Array.from(cells, (c) => this.pathKey[c]) };
+  }
+
+  private graphKeys(cls: number): KeyDiff {
+    const view = this.graphKey[cls];
+    const cells = Int32Array.from(view.keys()).sort();
+    return { cells, keys: Uint16Array.from(cells, (c) => view.get(c) as number) };
+  }
+
+  private staleSeeds(): { dest: number; seeds: Uint32Array }[] {
+    const out: { dest: number; seeds: Uint32Array }[] = [];
+    for (let d = 0; d < MAX_DESTS; d++) {
+      if (this.dGoal[d] < 0 || !this.routeCurrent(d)) continue;
+      const fresh = this.goalSeeds(d, this.graphs[this.dClass[d]] as PortalGraph);
+      const at = d * MAX_CHUNK_NODES;
+      if (fresh.every((v, i) => v === this.dSeed[at + i])) continue;
+      out.push({ dest: d, seeds: this.dSeed.slice(at, at + fresh.length) });
+    }
+    return out;
+  }
+
+  /** Throws unless `diff` is a well-formed list of cells and pathing keys. */
+  private checkKeyDiff(diff: KeyDiff, name: string): void {
+    const { cells, keys } = diff;
+    if (cells.length !== keys.length) throw new Error(`state snapshot ${name} length mismatch`);
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i];
+      if (c < 0 || c >= this.world.cellCount || (i > 0 && c <= cells[i - 1])) {
+        throw new Error(`state snapshot ${name} has an invalid cell ${c}`);
+      }
+      const k = keys[i];
+      const t = k >> 5;
+      if ((k & 15) > MAX_HEIGHT || t > 0xff || this.terrainKey[t] !== t) {
+        throw new Error(`state snapshot ${name} has an invalid key ${k}`);
+      }
+    }
+  }
+
+  /** The current terrain as pathing sees it, with `diffs` applied in order. */
+  private terrainWith(diffs: readonly KeyDiff[]): PathTerrain {
+    const w = this.world;
+    if (diffs.every((d) => d.cells.length === 0)) return w;
+    const heights = w.heights.slice();
+    const terrain = w.terrain.slice();
+    const flags = w.flags.slice();
+    for (const { cells, keys } of diffs) {
+      for (let i = 0; i < cells.length; i++) {
+        const c = cells[i];
+        const k = keys[i];
+        heights[c] = k & 15;
+        flags[c] = (flags[c] & ~CellFlag.Ramp) | ((k >> 3) & CellFlag.Ramp);
+        terrain[c] = k >> 5;
+      }
+    }
+    const { width, height, chunksX, chunksY } = w;
+    return { width, height, chunksX, chunksY, heights, terrain, flags };
+  }
+
   captureSnapshotData(highWater: number): PathingSnapshotData {
     const graphEpochs = new Uint32Array(MOVE_CLASS_COUNT);
     for (let i = 0; i < this.graphs.length; i++) {
@@ -614,6 +730,9 @@ export class Pathing {
       routeReqCounts,
       fieldReqKeys,
       fieldReqCounts,
+      pendingKeys: this.pendingKeys(),
+      graphKeys: this.graphKey.map((_, k) => this.graphKeys(k)),
+      routeSeeds: this.staleSeeds(),
     };
   }
 
@@ -622,11 +741,19 @@ export class Pathing {
     this.lastRev.set(data.lastRev);
     this.pathRev.set(data.pathRev);
     for (let c = 0; c < this.world.cellCount; c++) this.pathKey[c] = this.keyOf(c);
+    const pending = data.pendingKeys;
+    this.checkKeyDiff(pending, "pending edit list");
+    for (let i = 0; i < pending.cells.length; i++) this.pathKey[pending.cells[i]] = pending.keys[i];
 
     for (let k = 0; k < MOVE_CLASS_COUNT; k++) {
       const epoch = data.graphEpochs[k] ?? 0;
+      const own = data.graphKeys[k];
+      this.checkKeyDiff(own, "graph edit list");
+      this.graphKey[k].clear();
       if (epoch > 0) {
-        const g = new PortalGraph(this.world, k as MoveClass, this.cellCost[k], this.search);
+        for (let i = 0; i < own.cells.length; i++) this.graphKey[k].set(own.cells[i], own.keys[i]);
+        const built = this.terrainWith([pending, own]);
+        const g = new PortalGraph(this.world, k as MoveClass, this.cellCost[k], this.search, built);
         g.epoch = epoch;
         this.graphs[k] = g;
         if (this.nodeDist.length < g.nodeCap) this.nodeDist = new Uint32Array(g.nodeCap);
@@ -643,16 +770,27 @@ export class Pathing {
     this.dUrgentTick.set(data.dUrgentTick);
     this.dDist.fill(null);
     this.destOfGoal.fill(NO_DEST);
+    const stored = data.routeSeeds;
+    let next = 0;
     for (let d = 0; d < MAX_DESTS; d++) {
       const goal = this.dGoal[d];
       if (goal >= 0) {
         this.destOfGoal[goal * MOVE_CLASS_COUNT + this.dClass[d]] = d;
         if (this.routeCurrent(d)) {
-          const g = this.graphs[this.dClass[d]];
-          if (g) this.computeRouteDistances(d, g);
+          const g = this.graphs[this.dClass[d]] as PortalGraph;
+          let seeds: Uint32Array;
+          if (stored[next]?.dest === d) {
+            seeds = stored[next++].seeds;
+            if (seeds.length !== g.chunkNodes[this.goalChunk(d)].length) {
+              throw new Error(`state snapshot route ${d} seed count mismatch`);
+            }
+          } else seeds = this.goalSeeds(d, g);
+          this.computeRouteDistances(d, g, seeds);
         }
       }
     }
+    // Entries must name current routes in ascending order, so every one has been used.
+    if (next !== stored.length) throw new Error("state snapshot route seeds name no current route");
 
     this.unitDest.fill(NO_DEST);
     this.unitDest.set(data.unitDest, 0);

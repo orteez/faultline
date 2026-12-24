@@ -46,8 +46,12 @@ export class SeparationGrid {
   readonly by: number;
   readonly head: Int32Array;
   readonly next: Int32Array;
-  /** Scratch per-tick goal distance & settled-contact flag for crowd arrival (not hashed). */
+  /**
+   * Goal distance before each unit's last steering step, for crowd arrival. Not hashed, but not scratch either: a unit
+   * that is held (engaged, stunned, rooted) keeps its old value, so snapshots save it.
+   */
   readonly tickDist: Int32Array;
+  /** Scratch settled-contact flag for crowd arrival; cleared within the tick. */
   readonly tickSettled: Uint8Array;
 
   constructor(widthCells: number, heightCells: number) {
