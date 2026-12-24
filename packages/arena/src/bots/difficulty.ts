@@ -22,6 +22,7 @@ import {
   controlThreat,
   count,
   followBuildOrder,
+  hasEffectAt,
   homeCell,
   nearestOpenControlPoint,
   newPlan,
@@ -440,6 +441,7 @@ function castPowersSmart(view: BotView, plan: Plan, aggressive: boolean): void {
     }
     if (!target) continue;
     if (pw.targeting === "pointWithVision" && !view.isCellVisible(target.x, target.y)) continue;
+    if (!hasEffectAt(view, pw.effects, target)) continue;
     const aim = baseTarget ?? { x: view.width >> 1, y: view.height >> 1 };
     plan.cmds.push({
       kind: CommandKind.CastPower,
