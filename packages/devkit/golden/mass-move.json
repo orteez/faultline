@@ -4,8 +4,8 @@
   "description": "All units cross the map repeatedly with stop orders interleaved (movement + arrival).",
   "versions": {
     "sim": 7,
-    "protocol": 2,
-    "content": 2229505867
+    "protocol": 4,
+    "content": 2157507051
   },
   "seed": 2002,
   "mode": "1v1",
@@ -85,10 +85,10 @@
     { "tick": 150, "hash": 811470954 },
     { "tick": 200, "hash": 748586077 },
     { "tick": 250, "hash": 1224142327 },
-    { "tick": 300, "hash": 793642921 },
-    { "tick": 350, "hash": 1512372291 },
-    { "tick": 400, "hash": 1965828366 },
-    { "tick": 450, "hash": 2607819648 },
-    { "tick": 500, "hash": 3695526273 }
+    { "tick": 300, "hash": 963036993 },
+    { "tick": 350, "hash": 1185278631 },
+    { "tick": 400, "hash": 160160110 },
+    { "tick": 450, "hash": 2864780496 },
+    { "tick": 500, "hash": 3620688897 }
   ]
 }

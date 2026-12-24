@@ -54,5 +54,5 @@ export const DAMAGE_MATRIX: Readonly<Record<DamageType, Readonly<Record<ArmorCla
   ballistic: { infantry: 100, vehicle: 50, air: 125, structure: 40 },
   explosive: { infantry: 75, vehicle: 150, air: 50, structure: 150 },
   energy: { infantry: 75, vehicle: 150, air: 100, structure: 75 },
-  acid: { infantry: 100, vehicle: 125, air: 100, structure: 100 },
+  acid: { infantry: 100, vehicle: 145, air: 100, structure: 100 },
 };

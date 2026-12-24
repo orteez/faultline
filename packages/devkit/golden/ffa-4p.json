@@ -4,8 +4,8 @@
   "description": "Four players on a 192×192 map: moves toward neighbours plus terraform edits (multi-player ordering).",
   "versions": {
     "sim": 7,
-    "protocol": 2,
-    "content": 2229505867
+    "protocol": 4,
+    "content": 2157507051
   },
   "seed": 3003,
   "mode": "ffa4",
