@@ -52,14 +52,6 @@ func report(t *testing.T, r *Room, tick uint32, hashes ...uint32) (evs []Event) 
 	return evs
 }
 
-func store(t *testing.T, r *Room, id PlayerID, tick, hash uint32) {
-	t.Helper()
-	r.slots[id].askedSnap = tick // as if the relay had asked
-	if err := r.StoreSnapshot(id, tick, hash, []byte{byte(tick), byte(tick >> 8)}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // control returns the playerControl bodies in the emitted turns.
 func control(evs []Event) (out [][2]byte) {
 	for _, tr := range turns(evs) {
@@ -104,12 +96,10 @@ func TestMajorityResyncsOutlierThenLocksIt(t *testing.T) {
 	r, clk := newStartedRoom(t, 4, Config{HashInterval: 10})
 	run(r, clk, 10)
 	report(t, r, 10, 1, 1, 1, 1)
-	store(t, r, 0, 10, 1)
 	run(r, clk, 10)
 	evs := report(t, r, 20, 2, 2, 2, 9)
 	rs := resyncOf(evs)
-	if rs == nil || rs.Player != 3 || rs.CatchUp.Snapshot == nil || rs.CatchUp.Snapshot.Tick != 10 ||
-		rs.CatchUp.CurrentTurn != 20 || rs.CatchUp.CurrentTurn-rs.CatchUp.From != 10 || endOf(evs) != nil {
+	if rs == nil || rs.Player != 3 || rs.CatchUp.CurrentTurn != 20 || endOf(evs) != nil {
 		t.Fatalf("resync = %+v (%v)", rs, evs)
 	}
 	if got := control(run(r, clk, 1)); len(got) != 1 || got[0] != [2]byte{3, protocol.ControlAI} {
@@ -170,68 +160,6 @@ func TestShortCheckpointAndLateReport(t *testing.T) {
 	}
 }
 
-func TestSnapshotTrustAndRing(t *testing.T) {
-	r, clk := newStartedRoom(t, 2, Config{HashInterval: 10})
-	run(r, clk, 10)
-	for _, tick := range []uint32{0, 9, 20} {
-		if err := r.StoreSnapshot(0, tick, 1, []byte{1}); !errors.Is(err, ErrSnapshotInvalid) {
-			t.Fatalf("tick %d: %v", tick, err)
-		}
-	}
-	r.slots[0].askedSnap = 10
-	if err := r.StoreSnapshot(0, 10, 1, make([]byte, maxSnapshotBytes+1)); !errors.Is(err, ErrSnapshotInvalid) {
-		t.Fatalf("oversized: %v", err)
-	}
-	store(t, r, 0, 10, 7) // pending, and wrong
-	if len(r.snapshots) != 0 {
-		t.Fatal("pending snapshot served")
-	}
-	report(t, r, 10, 1, 1)
-	if len(r.snapshots) != 0 {
-		t.Fatal("mismatching snapshot kept")
-	}
-	r.slots[0].askedSnap = 10
-	if err := r.StoreSnapshot(0, 10, 7, []byte{1}); !errors.Is(err, ErrSnapshotConflict) {
-		t.Fatalf("judged conflict: %v", err)
-	}
-	for tick := uint32(20); tick <= 60; tick += 10 {
-		run(r, clk, 10)
-		store(t, r, 0, tick, tick) // pending until judged
-		report(t, r, tick, tick, tick)
-	}
-	if len(r.snapshots) != 4 || r.snapshots[0].Tick != 30 || r.snapshots[3].Tick != 60 {
-		t.Fatalf("ring = %d", len(r.snapshots))
-	}
-}
-
-func TestSnapshotRejectedFallsBack(t *testing.T) {
-	clk := NewFakeClock(t0)
-	r := NewRoom("m", Config{HashInterval: 10}, clk)
-	mustJoin(t, r)
-	w := mustJoin(t, r)
-	openGate(t, r)
-	for tick := uint32(10); tick <= 20; tick += 10 {
-		run(r, clk, 10)
-		report(t, r, tick, tick, tick)
-		store(t, r, 0, tick, tick)
-	}
-	c, err := r.Rejoin(resume(w.ResumeToken))
-	if err != nil || c.Snapshot == nil || c.Snapshot.Tick != 20 || c.Welcome.StartTick != 20 {
-		t.Fatalf("rejoin: %+v %v", c, err)
-	}
-	if _, err := r.RejectSnapshot(0, 20, 20); !errors.Is(err, ErrSnapshotInvalid) {
-		t.Fatal("only the receiver may reject")
-	}
-	evs, err := r.RejectSnapshot(1, 20, 20)
-	if rs := resyncOf(evs); err != nil || rs == nil || rs.CatchUp.Snapshot.Tick != 10 {
-		t.Fatalf("retry: %v %v", evs, err)
-	}
-	evs, err = r.RejectSnapshot(1, 10, 10)
-	if rs := resyncOf(evs); err != nil || rs == nil || rs.CatchUp.Snapshot != nil || rs.CatchUp.CurrentTurn-rs.CatchUp.From != 20 {
-		t.Fatalf("last retry: %v %v", evs, err)
-	}
-}
-
 func TestResumeTokens(t *testing.T) {
 	clk := NewFakeClock(t0)
 	r := NewRoom("m", Config{}, clk)
@@ -288,11 +216,8 @@ func TestHandBackWithoutSnapshot(t *testing.T) {
 		run(r, clk, 30)
 		report(t, r, 30, 3)
 		c, err := r.Rejoin(resume(token))
-		if err != nil || c.Snapshot != nil || c.From != 0 || c.CurrentTurn != 30 {
+		if err != nil || c.Welcome.StartTick != 0 || c.CurrentTurn != 30 {
 			t.Fatalf("rejoin %+v %v", c, err)
-		}
-		if err := r.StoreSnapshot(1, 30, 3, []byte{1}); !errors.Is(err, ErrAIControlled) {
-			t.Fatalf("AI snapshot: %v", err)
 		}
 		if viaHash {
 			_, err = r.ReportHash(1, protocol.Hash{Tick: 30, StateHash: 3})
@@ -466,7 +391,7 @@ func TestLifecycleDeadlines(t *testing.T) {
 }
 
 func TestSpectatorCatchUp(t *testing.T) {
-	if _, err := NewRoom("u", Config{}, NewFakeClock(t0)).SpectatorCatchUp(10, 0); !errors.Is(err, ErrNotStarted) {
+	if _, err := NewRoom("u", Config{}, NewFakeClock(t0)).SpectatorCatchUp(10); !errors.Is(err, ErrNotStarted) {
 		t.Fatal(err)
 	}
 	r, clk := newStartedRoom(t, 2, Config{HashInterval: 5})
@@ -474,43 +399,17 @@ func TestSpectatorCatchUp(t *testing.T) {
 	for tick := uint32(5); tick <= 10; tick += 5 {
 		run(r, clk, 5)
 		report(t, r, tick, tick, tick)
-		store(t, r, 0, tick, tick)
 	}
-	c, err := r.SpectatorCatchUp(4, 0) // cutoff 6: the snapshot at 10 is too new
-	if err != nil || c.Snapshot.Tick != 5 || c.CurrentTurn != 6 || c.From != 5 || c.Welcome.PlayerID != SpectatorPlayerID || c.Welcome.ResumeToken != "" {
+	c, err := r.SpectatorCatchUp(4)
+	if err != nil || c.CurrentTurn != 6 || c.Welcome.StartTick != 0 || c.Welcome.PlayerID != SpectatorPlayerID || c.Welcome.ResumeToken != "" {
 		t.Fatalf("%+v %v", c, err)
 	}
-	c, _ = r.SpectatorCatchUp(4, 5) // that one failed verification
-	if c.Snapshot != nil || c.CurrentTurn != 6 || len(r.TurnsFrom(make([]protocol.Turn, 0, 8), 0, 6)[2].Commands) != 1 {
+	if len(r.TurnsFrom(make([]protocol.Turn, 0, 8), 0, 6)[2].Commands) != 1 {
+		t.Fatal("turn 2 is empty")
+	}
+	c, _ = r.SpectatorCatchUp(999)
+	if c.CurrentTurn != 0 {
 		t.Fatalf("%+v", c)
-	}
-	c, _ = r.SpectatorCatchUp(999, 0)
-	if c.Snapshot != nil || c.CurrentTurn != 0 || c.From != 0 {
-		t.Fatalf("%+v", c)
-	}
-}
-
-func TestSnapshotRequestNamesFutureCheckpoint(t *testing.T) {
-	r, clk := newStartedRoom(t, 3, Config{HashInterval: 5, SnapshotInterval: 10})
-	var reqs []SnapshotRequestEvent
-	collect := func(n int) {
-		for range n {
-			for _, e := range run(r, clk, 1) {
-				if sr, ok := e.(SnapshotRequestEvent); ok {
-					if sr.Tick <= r.NextTurn()-1 {
-						t.Fatalf("request for a past tick: %+v", sr)
-					}
-					reqs = append(reqs, sr)
-				}
-			}
-		}
-	}
-	collect(30)
-	r.Disconnect(0)
-	collect(10)
-	want := []SnapshotRequestEvent{{0, 10}, {1, 20}, {2, 30}, {1, 40}}
-	if !slices.Equal(reqs, want) {
-		t.Fatalf("reqs = %+v", reqs)
 	}
 }
 

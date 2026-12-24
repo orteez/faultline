@@ -240,7 +240,7 @@ describe("playback refusals", () => {
     expect(() => buildReplay(descriptor, data)).toThrow(/resynced/);
 
     // A rebuild from tick 0 records everything again, tick 0 included.
-    client.restore({ snapshot: null });
+    client.rebuild();
     const again = await client.exportReplay();
     expect(again.checkpoints[0].tick).toBe(0);
     expect(() => buildReplay(descriptor, again)).not.toThrow();

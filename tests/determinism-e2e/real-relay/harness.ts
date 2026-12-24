@@ -293,7 +293,6 @@ export async function expectInControl(host: Client, guest: Client, offset: numbe
   const liveTick = await host.tick();
   await guest.waitForMatchTick(liveTick);
   const to = Math.ceil((liveTick + HASH_INTERVAL) / HASH_INTERVAL) * HASH_INTERVAL;
-  // A page restored from a snapshot has no hashes from before it.
   const from = to - 2 * HASH_INTERVAL;
   expect(await guest.hashes(from, to), label).toEqual(await host.hashes(from, to));
   const cell = await guest.terraformByHub(offset);

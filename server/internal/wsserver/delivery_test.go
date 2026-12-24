@@ -386,7 +386,7 @@ func TestWriterKeepsFramesInPlace(t *testing.T) {
 		c.release(302)
 		c.send(text("botHost"))
 		c.release(303)
-		c.enqueue(outItem{replay: true, from: 200, upTo: 303, frames: []outFrame{text("resync")}})
+		c.enqueue(outItem{replay: true, upTo: 303, frames: []outFrame{text("resync")}})
 		c.release(305)
 		c.finish(websocket.StatusNormalClosure, "match ended", text("matchEnd"))
 		c.release(400)
@@ -409,7 +409,7 @@ func TestWriterKeepsFramesInPlace(t *testing.T) {
 	want = append(want, "botHost")
 	add(302, 303)
 	want = append(want, "resync")
-	add(200, 305)
+	add(0, 305)
 	want = append(want, "matchEnd")
 	for {
 		_, data, err := ws.Read(ctx)

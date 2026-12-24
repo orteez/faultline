@@ -53,41 +53,12 @@ describe("SimHost online duties", () => {
     expect(w.of("hash")).toEqual([{ type: "hash", tick: 0, hash: reference(0).stateHash() }]);
   });
 
-  it("captures exactly at the requested future tick, and ignores a tick it can no longer produce", () => {
-    const w = lockstepHost();
-    w.host.handle({ type: "captureCheckpoint", tick: 50 });
-    expect(w.of("checkpointSnapshot")).toHaveLength(0);
-    w.turns(0, 80);
-    const [snap] = w.of("checkpointSnapshot");
-    expect(snap?.tick).toBe(50);
-    expect(snap?.hash).toBe(reference(50).stateHash());
-    w.host.handle({ type: "captureCheckpoint", tick: 60 });
-    expect(w.of("checkpointSnapshot")).toHaveLength(1);
-  });
-
-  it("refuses a snapshot that does not hash to the announced value and keeps running", () => {
-    const w = lockstepHost();
-    w.turns(0, 10);
-    const at50 = reference(50);
-    const bytes = serializeSimState(at50);
-    w.host.handle({
-      type: "restoreState",
-      snapshot: bufferOf(bytes),
-      expected: { tick: 50, hash: (at50.stateHash() ^ 1) >>> 0 },
-    });
-    w.host.handle({ type: "restoreState", snapshot: bufferOf(bytes.slice(0, 40)), expected: { tick: 50, hash: 1 } });
-    expect(w.of("restoreRejected")).toHaveLength(2);
-    expect(w.of("restored")).toHaveLength(0);
-    expect(w.host.sim?.tick).toBe(10);
-  });
-
-  it("restores a verified snapshot, replays the turns and reports the last checkpoint once caught up", () => {
+  it("restores a snapshot, replays the turns and reports the last checkpoint once caught up", () => {
     const w = lockstepHost();
     const at50 = reference(50);
     w.host.handle({
       type: "restoreState",
       snapshot: bufferOf(serializeSimState(at50)),
-      expected: { tick: 50, hash: at50.stateHash() },
       catchUpTick: 130,
     });
     expect(w.of("caughtUp")).toHaveLength(0);

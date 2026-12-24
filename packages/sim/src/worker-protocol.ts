@@ -216,20 +216,16 @@ export type ToWorker =
   /** Serialize the live simulation into a full `FLS1` binary snapshot (ADR-0014 §2). */
   | { type: "captureState" }
   /**
-   * Restore a full `FLS1` snapshot and synchronously fast-forward through any missed turns.
-   * `snapshot: null` rebuilds tick 0 from the init config. With `expected`, a snapshot whose tick or state hash
-   * differs is refused (`restoreRejected`) and the running sim is kept (ADR-0029). With `catchUpTick`, the worker
-   * posts `caughtUp` once the sim has reached that tick.
+   * Restore a full `FLS1` snapshot and synchronously fast-forward through any missed turns. Only for state this client
+   * made itself: online play passes `snapshot: null`, which rebuilds tick 0 from the init config (ADR-0034). With
+   * `catchUpTick`, the worker posts `caughtUp` once the sim has reached that tick.
    */
   | {
       type: "restoreState";
       snapshot: ArrayBuffer | null;
       fastForwardTurns?: RecordedTurn[];
-      expected?: { tick: number; hash: number };
       catchUpTick?: number;
     }
-  /** Capture a snapshot after exactly `tick` ticks (now, or when the sim gets there). Answered by `checkpointSnapshot`. */
-  | { type: "captureCheckpoint"; tick: number }
   /** Collect the diagnostics for a desync reported at checkpoint `tick` (ADR-0021). Answered by `desyncDump`. */
   | { type: "desyncDump"; tick: number }
   /** Seek an active local replay to `targetTick` via indexed `FLS1` snapshots (ADR-0014 §4). */
@@ -301,11 +297,8 @@ export type FromWorker =
   | { type: "stateSnapshot"; tick: number; hash: number; snapshot: ArrayBuffer; automatic: boolean }
   /** Emitted after `restoreState` completes deserialization and fast-forward. */
   | { type: "restored"; tick: number; hash: number; fastForwardTicks: number }
-  /** A `restoreState` snapshot did not decode or did not match `expected`. */
-  | { type: "restoreRejected"; tick: number; hash: number }
   /** The sim reached `catchUpTick`; `tick`/`hash` are the newest checkpoint at or before it. */
   | { type: "caughtUp"; tick: number; hash: number }
-  | { type: "checkpointSnapshot"; tick: number; hash: number; snapshot: ArrayBuffer }
   | {
       type: "desyncDump";
       desyncTick: number;

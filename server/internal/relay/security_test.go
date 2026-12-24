@@ -87,34 +87,6 @@ func TestResultStandsAfterTakeover(t *testing.T) {
 	}
 }
 
-func TestUnrequestedSnapshotRejected(t *testing.T) {
-	r, clk := newStartedRoom(t, 2, Config{HashInterval: 10, SnapshotInterval: 20})
-	var asked SnapshotRequestEvent
-	for _, e := range run(r, clk, 20) {
-		if v, ok := e.(SnapshotRequestEvent); ok {
-			asked = v
-		}
-	}
-	if asked.Tick != 20 {
-		t.Fatalf("request = %+v", asked)
-	}
-	other := 1 - asked.Player
-	for name, c := range map[string]struct {
-		id   PlayerID
-		tick uint32
-	}{"other slot": {other, 20}, "other tick": {asked.Player, 10}} {
-		if err := r.StoreSnapshot(c.id, c.tick, 1, []byte{1}); !errors.Is(err, ErrSnapshotInvalid) {
-			t.Fatalf("%s: %v", name, err)
-		}
-	}
-	if err := r.StoreSnapshot(asked.Player, 20, 1, []byte{1}); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.StoreSnapshot(asked.Player, 20, 1, []byte{2}); !errors.Is(err, ErrSnapshotInvalid) {
-		t.Fatalf("second upload: %v", err)
-	}
-}
-
 // An AI-held slot alone must not decide a checkpoint while the only other
 // player is briefly disconnected.
 func TestAICaughtUpCannotJudgeAlone(t *testing.T) {

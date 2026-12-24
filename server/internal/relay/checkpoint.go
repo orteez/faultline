@@ -1,9 +1,8 @@
 package relay
 
-// Checkpoints, snapshot trust, hand-back and the desync response (ADR-0029).
+// Checkpoints, hand-back and the desync response (ADR-0029, ADR-0034).
 
 import (
-	"cmp"
 	"slices"
 
 	"github.com/orteez/faultline/server/internal/protocol"
@@ -193,13 +192,13 @@ func (r *Room) noContestLocked(tick uint32, hs []protocol.PlayerHash) []Event {
 	return append([]Event{DesyncEvent{Tick: tick, Hashes: hs}}, r.endLocked(protocol.EndDesync, -1, r.nextTurn)...)
 }
 
-// divergeLocked gives an outlier's slot to the AI and resyncs its client from
-// the last verified snapshot before tick. A second divergence is permanent.
+// divergeLocked gives an outlier's slot to the AI and has its client rebuild the
+// match from tick 0. A second divergence is permanent.
 func (r *Room) divergeLocked(id PlayerID, tick uint32) []Event {
 	s := r.slots[id]
 	s.locked = s.diverged
 	s.diverged = true
-	s.minCatchUp, s.claim, s.pending = tick, nil, nil
+	s.minCatchUp, s.claim = tick, nil
 	var evs []Event
 	if !s.ai {
 		evs = append(evs, r.takeoverLocked(id, "desync"))
@@ -208,26 +207,15 @@ func (r *Room) divergeLocked(id PlayerID, tick uint32) []Event {
 		return evs
 	}
 	s.rebuilding = true
-	snap := r.snapshotBeforeLocked(uint64(tick))
-	s.sentSnap = 0
-	if snap != nil {
-		s.sentSnap = snap.Tick
-	}
-	return append(evs, ResyncEvent{Player: id, CatchUp: r.catchUpLocked(snap, r.nextTurn)})
+	return append(evs, ResyncEvent{Player: id, CatchUp: CatchUp{CurrentTurn: r.nextTurn}})
 }
 
-// settleLocked applies a judged hash to waiting snapshots and claims.
+// settleLocked applies a judged hash to waiting claims.
 func (r *Room) settleLocked(tick, hash uint32) {
 	for i, s := range r.slots {
-		if p := s.pending; p != nil && p.Tick == tick {
-			s.pending = nil
-			if p.Hash == hash {
-				r.keepSnapshotLocked(p)
-			}
-		}
 		if c := s.claim; c != nil && c.Tick == tick {
 			s.claim = nil
-			if c.Hash == hash && s.ai && !s.locked {
+			if c.StateHash == hash && s.ai && !s.locked {
 				r.handBackLocked(PlayerID(i), s)
 			}
 		}
@@ -274,7 +262,7 @@ func (r *Room) claimLocked(id PlayerID, s *slot, tick, hash uint32) error {
 		r.handBackLocked(id, s)
 		return nil
 	}
-	s.claim = &Snapshot{Tick: tick, Hash: hash}
+	s.claim = &protocol.Hash{Tick: tick, StateHash: hash}
 	// A briefly disconnected human is still a voter.
 	voters := slices.ContainsFunc(r.slots, func(q *slot) bool { return q.claimed && !q.ai })
 	if cp := r.checkpointLocked(tick); !voters && len(cp.reports) == 0 {
@@ -303,84 +291,4 @@ func (r *Room) CaughtUp(id PlayerID, tick, hash uint32) error {
 		return nil
 	}
 	return r.claimLocked(id, s, tick, hash)
-}
-
-// StoreSnapshot accepts an upload at a checkpoint. It is pending until that
-// checkpoint is judged and kept only if the hash agrees.
-func (r *Room) StoreSnapshot(id PlayerID, tick, hash uint32, data []byte) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	s, err := r.get(id)
-	if err != nil {
-		return err
-	}
-	s.lastSeen = r.clock.Now()
-	if s.ai {
-		return ErrAIControlled
-	}
-	if r.phase != PhaseRunning {
-		return ErrNotStarted
-	}
-	// Only the slot that was asked, for the tick asked, once: anyone else could
-	// fill the ring with garbage.
-	if tick == 0 || tick != s.askedSnap || tick > r.nextTurn || len(data) == 0 || len(data) > maxSnapshotBytes {
-		return ErrSnapshotInvalid
-	}
-	s.askedSnap = 0
-	snap := &Snapshot{Tick: tick, Hash: hash, Data: append([]byte(nil), data...)}
-	cp := r.checkpoints[tick]
-	switch {
-	case cp != nil && cp.judged:
-		if cp.hash != hash {
-			return ErrSnapshotConflict
-		}
-		r.keepSnapshotLocked(snap)
-	default:
-		if cp != nil {
-			if own, ok := cp.reports[id]; ok && own != hash {
-				return ErrSnapshotConflict
-			}
-		}
-		if tick+r.cfg.HashWindow <= r.nextTurn {
-			return ErrSnapshotInvalid // its window passed with no reports
-		}
-		s.pending = snap
-	}
-	return nil
-}
-
-func (r *Room) keepSnapshotLocked(s *Snapshot) {
-	i, found := slices.BinarySearchFunc(r.snapshots, s.Tick, func(a *Snapshot, t uint32) int {
-		return cmp.Compare(a.Tick, t)
-	})
-	if found {
-		return
-	}
-	r.snapshots = slices.Insert(r.snapshots, i, s)
-	if n := len(r.snapshots) - r.cfg.SnapshotRing; n > 0 {
-		r.snapshots = slices.Delete(r.snapshots, 0, n)
-	}
-}
-
-// RejectSnapshot drops a snapshot its receiver could not verify and resends
-// from an older one. Only the slot it was sent to may reject it.
-func (r *Room) RejectSnapshot(id PlayerID, tick, hash uint32) ([]Event, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	s, err := r.get(id)
-	if err != nil {
-		return nil, err
-	}
-	s.lastSeen = r.clock.Now()
-	if r.phase != PhaseRunning || tick == 0 || s.sentSnap != tick {
-		return nil, ErrSnapshotInvalid
-	}
-	r.snapshots = slices.DeleteFunc(r.snapshots, func(a *Snapshot) bool { return a.Tick == tick && a.Hash == hash })
-	snap := r.snapshotBeforeLocked(uint64(tick))
-	s.sentSnap = 0
-	if snap != nil {
-		s.sentSnap = snap.Tick
-	}
-	s.rebuilding = true
-	return []Event{ResyncEvent{Player: id, CatchUp: r.catchUpLocked(snap, r.nextTurn)}}, nil
 }

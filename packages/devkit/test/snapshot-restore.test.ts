@@ -10,8 +10,8 @@ import { listGoldens } from "../src/replay/golden.ts";
 import { createSim } from "../src/replay/run.ts";
 
 const CONTINUE_TICKS = 300;
-/** Snapshot ticks taken from every golden, besides those with a pending edit. */
-const FIXED_TICKS = [200];
+/** Snapshot ticks taken from every golden, besides those with a pending edit: early, half-way and at the end. */
+const fixedTicks = (ticks: number) => new Set([200, ticks >> 1, ticks]);
 const PENDING_PER_GOLDEN = 1;
 
 /** True when a terrain edit is still waiting for the next pathing update. */
@@ -31,7 +31,8 @@ describe("golden replays restored from snapshots", () => {
       const commandsAt = (tick: number) => turns.get(tick) ?? [];
       const restores: { tick: number; sim: Sim }[] = [];
       let pending = 0;
-      const last = Math.max(doc.ticks, ...FIXED_TICKS);
+      const fixed = fixedTicks(doc.ticks);
+      const last = Math.max(...fixed);
       // Every restore runs beside the original until it is CONTINUE_TICKS old.
       while (sim.tick < last || restores.length > 0) {
         const cmds = commandsAt(sim.tick);
@@ -47,7 +48,7 @@ describe("golden replays restored from snapshots", () => {
         }
         if (sim.tick > last) continue;
         const isPending = pending < PENDING_PER_GOLDEN && hasPendingEdit(sim);
-        if (!isPending && !FIXED_TICKS.includes(sim.tick)) continue;
+        if (!isPending && !fixed.has(sim.tick)) continue;
         if (isPending) pending++;
         const first = deserializeSimState(serializeSimState(sim), sim.content.source);
         restores.push({ tick: sim.tick, sim: first });
@@ -56,7 +57,7 @@ describe("golden replays restored from snapshots", () => {
         restores.push({ tick: sim.tick, sim: second });
       }
       pendingSnapshots += pending;
-      // Three sims per snapshot tick; the parallel suite is several times slower than this file alone.
+      // Two restored sims per snapshot tick; the parallel suite is several times slower than this file alone.
     }, 30_000);
   }
 

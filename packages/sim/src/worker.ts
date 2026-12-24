@@ -149,8 +149,6 @@ export class SimHost {
   private readonly stateSnapshots: { tick: number; hash: number; bytes: Uint8Array }[] = [];
   private lastRecordedCheckpointTick = -1;
   private config: SimConfig | null = null;
-  /** Checkpoint ticks a `captureCheckpoint` is still waiting for. */
-  private readonly pendingCaptures = new Set<number>();
   private catchUp: { target: number; checkpoint: number; hash: number | null } | null = null;
   /** Catch-up mode (lockstep only): the ticks being simulated are history. */
   private catchingUp = false;
@@ -248,9 +246,6 @@ export class SimHost {
       case "restoreState":
         this.restoreState(msg);
         return;
-      case "captureCheckpoint":
-        this.captureCheckpoint(msg.tick);
-        return;
       case "desyncDump":
         this.desyncDump(msg.tick);
         return;
@@ -265,7 +260,6 @@ export class SimHost {
     if (msg.benchScene === "units300") spawnBenchUnits300(s);
     this.simRef = s;
     this.config = msg.config;
-    this.pendingCaptures.clear();
     this.catchUp = null;
     this.catchingUp = false;
     this.deferred = false;
@@ -459,7 +453,7 @@ export class SimHost {
 
   private restoreState(msg: Extract<ToWorker, { type: "restoreState" }>): void {
     const prev = this.simRef;
-    const { snapshot, fastForwardTurns, expected } = msg;
+    const { snapshot, fastForwardTurns } = msg;
     this.catchUp = null;
     let restored: Sim;
     if (snapshot === null) {
@@ -467,18 +461,7 @@ export class SimHost {
       restored = new Sim(this.config);
       this.turns.clear();
     } else {
-      let decoded: Sim | null = null;
-      try {
-        decoded = deserializeSimState(new Uint8Array(snapshot), prev?.content.source);
-      } catch (err) {
-        if (!expected) throw err;
-      }
-      const hash = decoded?.stateHash() ?? 0;
-      if (!decoded || (expected && (decoded.tick !== expected.tick || hash !== expected.hash >>> 0))) {
-        this.env.post({ type: "restoreRejected", tick: expected?.tick ?? 0, hash });
-        return;
-      }
-      restored = decoded;
+      restored = deserializeSimState(new Uint8Array(snapshot), prev?.content.source);
     }
     const startTick = restored.tick;
     // History from here on is replaced by the restored timeline.
@@ -558,27 +541,6 @@ export class SimHost {
     // The hand-back that follows reads `aiControlled`; mid-slice the page's copy may be far older than the sim.
     if (this.catchingUp) this.postMatchState(s);
     this.env.post({ type: "caughtUp", tick: c.checkpoint, hash: c.hash });
-  }
-
-  private captureCheckpoint(tick: number): void {
-    const s = this.simRef;
-    if (!s) return;
-    if (tick > s.tick) {
-      this.pendingCaptures.add(tick);
-      return;
-    }
-    if (tick === s.tick) {
-      this.postCheckpoint(tick, s.stateHash(), serializeSimState(s));
-      return;
-    }
-    // Already past it: only an automatic capture of exactly that tick will do.
-    const kept = this.stateSnapshots.find((x) => x.tick === tick);
-    if (kept) this.postCheckpoint(kept.tick, kept.hash, kept.bytes);
-  }
-
-  private postCheckpoint(tick: number, hash: number, bytes: Uint8Array): void {
-    const snapshot = copyBuffer(bytes);
-    this.env.post({ type: "checkpointSnapshot", tick, hash, snapshot }, [snapshot]);
   }
 
   private desyncDump(desyncTick: number): void {
@@ -848,11 +810,6 @@ export class SimHost {
       if (this.isReplay) this.cacheReplaySnapshot(s);
       const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
       this.env.post({ type: "stateSnapshot", tick: s.tick, hash, snapshot: buf, automatic: true }, [buf]);
-    }
-    if (this.pendingCaptures.delete(s.tick)) {
-      const kept = this.stateSnapshots.at(-1);
-      if (kept?.tick === s.tick) this.postCheckpoint(kept.tick, kept.hash, kept.bytes);
-      else this.postCheckpoint(s.tick, s.stateHash(), serializeSimState(s));
     }
     this.reportCaughtUp(s);
     // Old events would replay their sounds, effects and telemetry.
