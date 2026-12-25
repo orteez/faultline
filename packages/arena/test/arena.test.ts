@@ -195,6 +195,14 @@ describe("cli", () => {
     expect(JSON.parse(out).endTick).toBeLessThanOrEqual(2000);
     expect(await cli(["frobnicate"], io)).toBe(2);
   });
+
+  it("prints the help for <command> --help without playing a match", async () => {
+    let out = "";
+    const io = { out: (s: string) => (out += s), err: () => {} };
+    expect(await cli(["batch", "--help"], io)).toBe(0);
+    expect(out).toContain("sim batch");
+    expect(out).not.toContain("win rate");
+  });
 });
 
 describe("map files", () => {

@@ -68,7 +68,8 @@ pnpm fl sim sweep --param units.hammer_tank.hp=200..400:50 --leaders terra,sylva
 ```
 
 **Degenerate strategies** (a round robin). Look for a bot or leader whose win-rate CI sits far from 50%. Look at
-`bySlot` too: it should sit near 50/50. If it does not, there is a map or sim asymmetry.
+`bySlot` too: it should sit near 50/50. If it does not, there is a map, sim or bot asymmetry (see
+[Starting-side bias](#starting-side-bias)).
 
 ```sh
 pnpm fl sim batch --leaders all --bots rush,boom,turtle,terraformer,scripted --seeds 4 --json > rr.json
@@ -81,6 +82,27 @@ tier 2 and tier 3.
 **Reproduce one interesting match**: `sim match --seed 37 --bots rush,turtle --replay --json > m.json`. The `replay`
 field holds the full command log. `replayMatch(replay)` from the library re-simulates it and returns the same
 `finalHash`.
+
+### Starting-side bias
+
+Known result, 2026-12-25: 600 mirror matches per cell (same leader and bot on both sides, all six leaders, 50 seeds from
+5000, about ±4 points). The figure is the win rate of slot 0.
+
+| Bots                                                     | Crystal Marsh | Sunlit Canyon |
+| -------------------------------------------------------- | ------------- | ------------- |
+| `hard`, `brutal`                                         | 33%           | 57%           |
+| `hard`, `brutal` with their terraform plays switched off | 58%           | 57%           |
+| `rush`, `boom` (they never send dozers to terraform)     | 53%           | 54%           |
+
+- **Both maps are exact mirror images**, and simple bots win about equally often from both sides.
+- **The bias belongs to the place, not the slot number.** Swapping the two hubs moves the advantage to the other player.
+- **`difficulty.ts` places terraform at fixed offsets** (`+6`, `-5`, `-8` and `+4, +4` cells) whichever corner the bot
+  starts in, so one bot's ridge is on the enemy side of the lane and the other's is on its own side.
+- **Mirroring those offsets is only part of a fix.** Slot 0 on Crystal Marsh then wins 36% with ridges on the home side,
+  or 45% with ridges on the enemy side. The starting squad is not mirrored either (`spawnSquad` in the sim); mirroring it
+  as well gives 39% and 46%.
+
+So do not read a result that has a leader or bot on one side only as a balance signal.
 
 ### Library
 

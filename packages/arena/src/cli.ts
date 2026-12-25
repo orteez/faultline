@@ -537,6 +537,10 @@ export async function cli(argv: string[], io: CliIO = defaultIO): Promise<number
     return 2;
   }
   const cmd = a._[0] === "sim" ? a._.shift() && a._[0] : a._[0];
+  if (flag(a, "help")) {
+    io.out(HELP);
+    return 0;
+  }
   try {
     switch (cmd) {
       case "match":
