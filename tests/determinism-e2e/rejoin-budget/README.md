@@ -130,7 +130,7 @@ through `performance.timeOrigin`. They are printed per sample, then as median an
 | `path`, `previousPath`                | `/ws` or `new`: of that socket, and of the one with the last `welcome` before it    |
 | `levelMs`                             | That open until the sim is level                                                    |
 | `controlMs`                           | That open until the order has run. **At most 1000**, at the drops with a limit      |
-| `claims`                              | The page's `caughtUp` claims: the checkpoint of each, and ms from that open         |
+| `claims`                              | Checkpoints reported from that open until the slot came back, and when              |
 | `handBackMs`, `handBackTick`          | That open until the sim got the turn that gave the slot back, and that turn         |
 | `firstOrderMs`                        | That open until the first order left the page                                       |
 | `missedTurns`, `historyTurns`, `from` | What the sim lacked at the open, what arrived, and what the page asked from         |

@@ -127,7 +127,10 @@ interface Probe {
   /** The path of the socket that had the last `welcome`, now and when the sample was armed. */
   welcomedOn: PathKind | null;
   previousPath: PathKind | null;
-  /** The `caughtUp` claims the page sent, which ask for the slot back, each by its checkpoint. */
+  /**
+   * The checkpoints the page reported, by `HASH` or `caughtUp`: what asks for the slot back while the AI holds it
+   * (ADR-0036 §2).
+   */
   claims: { tick: number; at: number }[];
   /** The turn that gave the slot back from the AI, and when the sim worker was handed it. */
   handBack: { tick: number; at: number } | null;
@@ -153,6 +156,7 @@ function instrument({
     noUnit: number;
     turn: number;
     submit: number;
+    hash: number;
   };
 }): void {
   sessionStorage.setItem("faultline.activeMatch", JSON.stringify(record));
@@ -272,6 +276,10 @@ function instrument({
         probe.sent++;
         probe.sentAt ??= performance.now();
       }
+      if (data instanceof Uint8Array && data[0] === kinds.hash) {
+        const tick = new DataView(data.buffer, data.byteOffset).getUint32(1, true);
+        probe.claims.push({ tick, at: performance.now() });
+      }
       if (typeof data === "string") {
         const msg = JSON.parse(data) as { type?: string; tick: number };
         if (msg.type === "caughtUp") probe.claims.push({ tick: msg.tick, at: performance.now() });
@@ -343,8 +351,8 @@ interface Sample {
   levelMs: number | null;
   controlMs: number | null;
   /**
-   * ms from the open to the `caughtUp` claims, to the turn that gave the slot back and to the first order that left the
-   * page. No claim and no hand-back without a takeover.
+   * ms from the open to the checkpoints reported until the slot came back, to the turn that gave it back and to the
+   * first order that left the page. No claim and no hand-back without a takeover.
    */
   claims: { tick: number; ms: number }[];
   handBackMs: number | null;
@@ -386,6 +394,7 @@ async function openPage(name: string, profile: Profile, record: ResumeRecord): P
         noUnit: NO_UNIT,
         turn: MsgType.Turn,
         submit: MsgType.Submit,
+        hash: MsgType.Hash,
       },
     });
     const page = await context.newPage();
@@ -508,8 +517,14 @@ async function takeSample(
     const { openAt } = link;
     const sinceOpen = (at: number) => Math.round(at - openAt);
     result.path = link.path;
-    result.claims = seen.claims.map(({ tick, at }) => ({ tick, ms: sinceOpen(at) }));
-    if (seen.handBack) result.handBackMs = sinceOpen(seen.handBack.at);
+    const { handBack } = seen;
+    if (handBack) {
+      result.handBackMs = sinceOpen(handBack.at);
+      // From the open on: what was sent before the drop asked for nothing.
+      result.claims = seen.claims
+        .filter(({ at }) => at >= openAt && at <= handBack.at)
+        .map(({ tick, at }) => ({ tick, ms: sinceOpen(at) }));
+    }
     if (seen.sentAt !== null) result.firstOrderMs = sinceOpen(seen.sentAt);
     result.currentTurn = link.currentTurn;
     result.from = link.from;
