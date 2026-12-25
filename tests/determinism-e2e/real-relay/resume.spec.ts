@@ -133,6 +133,10 @@ test("a dropped socket keeps the sim, and only a wrong or dead sim is rebuilt", 
   };
   const expectControl = async (label: string, offset: number) => {
     await expect.poll(aiHolds, { message: `${label}: handed back` }).toBe(false);
+    // The page remeshes on the first frame after a catch-up, which may still be to come.
+    const pending = () =>
+      guest.page.evaluate(() => (window as unknown as { __faultline: ClientHook }).__faultline.terrain.dirty.pending);
+    await expect.poll(pending, { message: `${label}: remeshed` }).toBe(0);
     await expectWorldShown(host, guest, label);
     await expectInControl(host, guest, offset, label);
   };
