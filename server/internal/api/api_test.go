@@ -267,6 +267,9 @@ func TestQueuePartitioningPairingAndCancel(t *testing.T) {
 		t.Fatalf("q3 match status = %d, body = %s", q3Rec.Code, q3Rec.Body.String())
 	}
 	carolMatch := decodeMap(t, q3Rec)
+	if got := fmt.Sprint(carolMatch["slotNames"]); got != "[Alice Carol]" {
+		t.Fatalf("slotNames = %s, want [Alice Carol]", got)
+	}
 	if carolMatch["status"] != "matched" || carolMatch["opponentName"] != "Alice" {
 		t.Fatalf("unexpected Carol match: %+v", carolMatch)
 	}
@@ -279,6 +282,9 @@ func TestQueuePartitioningPairingAndCancel(t *testing.T) {
 		t.Fatalf("Alice poll status = %d", alicePoll.Code)
 	}
 	aliceMatch := decodeMap(t, alicePoll)
+	if got := fmt.Sprint(aliceMatch["slotNames"]); got != "[Alice Carol]" {
+		t.Fatalf("polled slotNames = %s, want [Alice Carol]", got)
+	}
 	if aliceMatch["status"] != "matched" || aliceMatch["matchId"] != matchID || aliceMatch["opponentName"] != "Carol" {
 		t.Fatalf("unexpected Alice match: %+v", aliceMatch)
 	}

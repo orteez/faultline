@@ -18,6 +18,8 @@ export interface GuestSession {
   accountId: string;
   token: string;
   displayName?: string;
+  /** The name we asked for; "" or absent when the server made one up. */
+  requestedName?: string;
   expiresAt?: number | string;
 }
 
@@ -82,6 +84,8 @@ export interface QueueTicket extends Partial<Grant> {
   matchId?: string;
   slot?: number;
   opponentName?: string;
+  /** Names by slot, once matched. */
+  slotNames?: string[];
   mapId?: string;
   mode?: string;
   maxPlayers?: number;
@@ -254,31 +258,42 @@ export class ApiClient {
     }
   }
 
+  /**
+   * The guest this client plays as, asking for a new one when there is none or `displayName` names another. A new guest
+   * is a new account, so never ask under a new name while seated. Without `displayName` any guest will do; "" wants one
+   * the server named.
+   */
   async ensureGuest(displayName?: string): Promise<GuestSession> {
-    if (
-      this.cachedGuest &&
-      isGuestSessionValid(this.cachedGuest, this.now()) &&
-      (displayName === undefined || this.cachedGuest.displayName === displayName)
-    ) {
-      return this.cachedGuest;
-    }
+    const fits = (guest: GuestSession): boolean =>
+      isGuestSessionValid(guest, this.now()) &&
+      // The server may have cleaned the name further than we did: what we asked for counts too.
+      (displayName === undefined ||
+        (guest.requestedName ?? "") === displayName ||
+        (displayName !== "" && guest.displayName === displayName));
+    if (this.cachedGuest && fits(this.cachedGuest)) return this.cachedGuest;
     const stored = this.readCachedGuest();
-    if (
-      stored &&
-      isGuestSessionValid(stored, this.now()) &&
-      (displayName === undefined || stored.displayName === displayName)
-    ) {
+    if (stored && fits(stored)) {
       this.cachedGuest = stored;
       return stored;
     }
-    const body = displayName === undefined ? {} : { displayName };
+    const body = displayName ? { displayName } : {};
     const session = await this.requestJson<GuestSession>("/v1/guests", {
       method: "POST",
       body: JSON.stringify(body),
     });
+    if (displayName) session.requestedName = displayName;
+    this.useGuest(session);
+    return session;
+  }
+
+  /** The guest requests are signed with. */
+  currentGuest(): GuestSession | null {
+    return this.cachedGuest;
+  }
+
+  useGuest(session: GuestSession): void {
     this.cachedGuest = session;
     this.writeCachedGuest(session);
-    return session;
   }
 
   createMatch(opts: CreateMatchOptions): Promise<Lobby> {
@@ -397,8 +412,9 @@ export class ApiClient {
     let res = await this.send(path, init, contentType);
     if (res.status === 401 && path !== "/v1/guests") {
       // The stored guest token is no longer accepted (the api restarted with new keys): get a new one once.
+      const name = this.cachedGuest?.requestedName;
       this.clearGuest();
-      await this.ensureGuest();
+      await this.ensureGuest(name);
       res = await this.send(path, init, contentType);
     }
     if (!res.ok) {
@@ -442,6 +458,7 @@ export class ApiClient {
         token: obj.token,
       };
       if (typeof obj.displayName === "string") session.displayName = obj.displayName;
+      if (typeof obj.requestedName === "string") session.requestedName = obj.requestedName;
       if (typeof obj.expiresAt === "string" || typeof obj.expiresAt === "number") session.expiresAt = obj.expiresAt;
       return isGuestSessionValid(session, this.now()) ? session : null;
     } catch {

@@ -7,6 +7,7 @@ import {
   type Lobby,
   LobbyController,
   MAX_REPLAY_UPLOAD_BYTES,
+  type StorageLike,
 } from "../src/net/index.ts";
 import { formatLobby } from "../src/ui/multiplayer-panel.ts";
 
@@ -45,7 +46,10 @@ const launched = open({
 
 type Reply = Lobby | ApiError;
 
-function setup(script: Partial<Record<"create" | "join" | "get" | "ready" | "launch", Reply[]>>) {
+function setup(
+  script: Partial<Record<"create" | "join" | "get" | "ready" | "launch", Reply[]>>,
+  seatStore?: StorageLike,
+) {
   const calls: string[] = [];
   const lobbies: Lobby[] = [];
   const grants: string[] = [];
@@ -59,7 +63,14 @@ function setup(script: Partial<Record<"create" | "join" | "get" | "ready" | "lau
   };
   const lobby = new LobbyController({
     api: {
-      ensureGuest: async () => ({ accountId: "a", token: "t" }),
+      ensureGuest: async (name) => {
+        calls.push(`guest ${name}`);
+        return { accountId: "a", token: "t" };
+      },
+      currentGuest: () => ({ accountId: "a", token: "t" }),
+      useGuest: (guest) => {
+        calls.push(`resume ${guest.accountId}`);
+      },
       createMatch: () => next("create"),
       joinMatch: () => next("join"),
       getMatch: () => next("get"),
@@ -72,6 +83,7 @@ function setup(script: Partial<Record<"create" | "join" | "get" | "ready" | "lau
         return open();
       },
     },
+    seatStore,
     timer: (fn, ms) => {
       due = { fn, ms };
       return () => {
@@ -202,5 +214,57 @@ describe("ApiClient", () => {
     const api = new ApiClient({ storage: null, fetchImpl: async () => Response.json({}) });
     const err = await api.uploadReplay(new Uint8Array(MAX_REPLAY_UPLOAD_BYTES + 1)).catch((e: unknown) => e);
     expect(apiErrorMessage(err, "lobby")).toBe("This replay is too large to share.");
+  });
+});
+
+describe("LobbyController names", () => {
+  const request = { simVersion: 1, contentVersion: 1 };
+  const memory = (): StorageLike => {
+    const data = new Map<string, string>();
+    return {
+      getItem: (k) => data.get(k) ?? null,
+      setItem: (k, v) => {
+        data.set(k, v);
+      },
+      removeItem: (k) => {
+        data.delete(k);
+      },
+    };
+  };
+
+  it("asks for a guest under the typed name, once per create or join, never per poll", async () => {
+    const t = setup({ create: [open()], get: [open(), open()] });
+    await t.lobby.create(request, "Ada");
+    await t.tick();
+    await t.tick();
+    expect(t.calls.filter((c) => c.startsWith("guest"))).toEqual(["guest Ada"]);
+    t.lobby.stop();
+  });
+
+  it("joins an invite at once with a saved name or a held seat, and asks otherwise", async () => {
+    const seats = memory();
+    const t = setup({ join: [open()] }, seats);
+    expect(t.lobby.joinsAtOnce("ABCD", "")).toBe(false);
+    expect(t.lobby.joinsAtOnce("ABCD", "Ada")).toBe(true);
+    await t.lobby.join("ABCD", request);
+    t.lobby.stop();
+    const reload = setup({}, seats);
+    expect(reload.lobby.joinsAtOnce("abcd", "")).toBe(true);
+    expect(reload.lobby.joinsAtOnce("WXYZ", "")).toBe(false);
+  });
+
+  it("comes back to its seat after a reload as the same guest, whatever the name is now", async () => {
+    const seats = memory();
+    const first = setup({ join: [open()] }, seats);
+    await first.lobby.join("ABCD", request, "Ada");
+    first.lobby.stop(); // the page goes away, the seat stays
+    const reload = setup({ join: [open()] }, seats);
+    await reload.lobby.join("ABCD", request, "Renamed");
+    expect(reload.calls).toEqual(["resume a", "join"]);
+    reload.lobby.leave();
+    const later = setup({ join: [open()] }, seats);
+    await later.lobby.join("ABCD", request, "Renamed");
+    expect(later.calls).toEqual(["guest Renamed", "join"]);
+    later.lobby.stop();
   });
 });

@@ -131,7 +131,7 @@ export class Client {
   static async open(
     browser: Browser,
     label: string,
-    opts: { leader?: string; disasters?: Disasters; initScript?: () => void; backend?: Backend } = {},
+    opts: { leader?: string; disasters?: Disasters; initScript?: () => void; backend?: Backend; invite?: string } = {},
   ): Promise<Client> {
     const context = await browser.newContext({ viewport: VIEWPORT });
     await context.addInitScript(throttleRendering);
@@ -142,10 +142,12 @@ export class Client {
       api: (opts.backend ?? SHARED).apiUrl,
       leader: opts.leader ?? "terra",
       disasters: opts.disasters ?? "off",
+      ...(opts.invite === undefined ? {} : { join: opts.invite }),
     });
     await client.page.goto(`${CLIENT_URL}/?webgl&e2e&${query}`);
     await client.waitForHook();
-    await client.page.locator("#hud-online-btn").click();
+    // An invite link opens the panel itself, and the button would close it again.
+    if (opts.invite === undefined) await client.page.locator("#hud-online-btn").click();
     await expect(client.modal).toBeVisible();
     return client;
   }
@@ -296,9 +298,18 @@ export async function launchLobby(
   for (const [i, client] of clients.entries()) {
     await client.modal.getByLabel("Leader").selectOption(leaders[i]);
   }
+  // Below the join code, which is above the slots: the panel itself may scroll to reach a slot's controls.
   const readyTops = () =>
     Promise.all(
-      clients.map(async (c) => (await c.modal.getByRole("button", { name: "Ready", exact: true }).boundingBox())?.y),
+      clients.map((c) =>
+        c.modal.getByRole("button", { name: "Ready", exact: true }).evaluate((ready) =>
+          // Rounded: Firefox's scroll offsets leave a tiny fraction.
+          Math.round(
+            ready.getBoundingClientRect().top -
+              (document.querySelector("#multiplayer-modal code") as Element).getBoundingClientRect().top,
+          ),
+        ),
+      ),
     );
   const topsBeforeBots = await readyTops();
   for (const [i, bot] of bots.entries()) {
