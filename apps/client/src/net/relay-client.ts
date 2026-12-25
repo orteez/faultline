@@ -698,6 +698,7 @@ export class RelayClient {
           this.close();
           return;
         }
+        const reconnected = this.hasWelcomed;
         this.hasWelcomed = true;
         this._playerId = welcome.playerId;
         this._inputDelayTicks = welcome.inputDelayTicks;
@@ -725,6 +726,8 @@ export class RelayClient {
         if (this.setupHash !== null && this._highestTurnTick < 0) this.sendHash(0, this.setupHash);
         if (this.result) this.sendJson(this.result);
         this.opts.onWelcome?.(welcome);
+        // The relay sends `inputDelay` only when the delay changes, so a change made while we were away shows only here.
+        if (reconnected) this.opts.onInputDelay?.({ type: "inputDelay", ticks: welcome.inputDelayTicks });
         break;
       }
       case "reject": {

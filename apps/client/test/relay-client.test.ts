@@ -388,6 +388,40 @@ describe("RelayClient", () => {
     expect(client.checkStall(clock + 100)).toBe(false);
   });
 
+  it("reports the input delay of a reconnect's welcome, which may have changed meanwhile", () => {
+    const sockets: FakeSocket[] = [];
+    const timers = createFakeTimers();
+    const delays: number[] = [];
+    const client = new RelayClient({
+      relayUrl: "ws://localhost:8080/ws",
+      matchId: "m1",
+      simVersion: 5,
+      contentVersion: 1,
+      sessionStorage: createMemoryStorage(),
+      createSocket: (url) => {
+        const s = new FakeSocket(url);
+        sockets.push(s);
+        return s;
+      },
+      setTimer: timers.setTimer,
+      clearTimer: timers.clearTimer,
+      onInputDelay: (m) => delays.push(m.ticks),
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson(WELCOME_MSG);
+    expect(delays).toEqual([]); // The sim is created with the first welcome's delay.
+
+    sockets[0].emitClose();
+    timers.runNext();
+    sockets[1].emitOpen();
+    sockets[1].emitJson({ ...WELCOME_MSG, inputDelayTicks: 7 });
+    expect(delays).toEqual([7]);
+    expect(client.inputDelayTicks).toBe(7);
+    client.close();
+  });
+
   it("reconnects with backoff, resumes, buffers turns until resumeState, flushes and sends caughtUp", () => {
     const sockets: FakeSocket[] = [];
     const timers = createFakeTimers();
