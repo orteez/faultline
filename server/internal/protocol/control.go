@@ -91,8 +91,17 @@ type BotHostEnd struct {
 	Slot uint8  `json:"slot"`
 }
 
+// PlayerQuiet says that the relay has not heard from Slot for a while, and how
+// long is left until the AI takes over (ADR-0038). Display only.
+type PlayerQuiet struct {
+	Type         string `json:"type"` // "playerQuiet"
+	Slot         uint8  `json:"slot"`
+	TakeoverInMs uint32 `json:"takeoverInMs"`
+}
+
 // ParseControl strictly parses the messages above into ResumeState,
-// SnapshotRejected, CaughtUp, MatchResult, MatchEnd, BotHost or BotHostEnd. Unknown keys are ignored.
+// SnapshotRejected, CaughtUp, MatchResult, MatchEnd, BotHost, BotHostEnd or
+// PlayerQuiet. Unknown keys are ignored.
 func ParseControl(data []byte) (any, error) {
 	var m map[string]any // a map keeps key matching case-sensitive, like TypeScript
 	if err := json.Unmarshal(data, &m); err != nil {
@@ -158,6 +167,8 @@ func ParseControl(data []byte) (any, error) {
 		out = BotHost{Type: typ, Slot: uint8(integer("slot", 0, MaxSlots-1)), Bot: bot}
 	case "botHostEnd":
 		out = BotHostEnd{Type: typ, Slot: uint8(integer("slot", 0, MaxSlots-1))}
+	case "playerQuiet":
+		out = PlayerQuiet{Type: typ, Slot: uint8(integer("slot", 0, MaxSlots-1)), TakeoverInMs: u32("takeoverInMs")}
 	default:
 		fail("type")
 	}

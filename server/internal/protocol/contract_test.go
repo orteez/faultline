@@ -3,6 +3,9 @@ package protocol
 import (
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -120,6 +123,8 @@ func buildControlFile(t *testing.T) controlFile {
 		{"match_end", MatchEnd{Type: "matchEnd", Reason: EndDesync, WinnerTeam: -1, Tick: 50}},
 		{"bot_host", BotHost{Type: "botHost", Slot: 3, Bot: "hard"}},
 		{"bot_host_end", BotHostEnd{Type: "botHostEnd", Slot: 3}},
+		{"player_quiet", PlayerQuiet{Type: "playerQuiet", Slot: 1, TakeoverInMs: 6980}},
+		{"player_quiet_zero", PlayerQuiet{Type: "playerQuiet", Slot: 7}},
 	} {
 		b, err := json.Marshal(v.msg)
 		if err != nil {
@@ -143,6 +148,10 @@ func buildControlFile(t *testing.T) controlFile {
 		{"bot_host_bad_slot", `{"type":"botHost","slot":8,"bot":"hard"}`},
 		{"bot_host_no_bot", `{"type":"botHost","slot":1}`},
 		{"bot_host_end_no_slot", `{"type":"botHostEnd"}`},
+		{"player_quiet_bad_slot", `{"type":"playerQuiet","slot":8,"takeoverInMs":1}`},
+		{"player_quiet_negative_ms", `{"type":"playerQuiet","slot":1,"takeoverInMs":-1}`},
+		{"player_quiet_fraction_ms", `{"type":"playerQuiet","slot":1,"takeoverInMs":1.5}`},
+		{"player_quiet_no_ms", `{"type":"playerQuiet","slot":1}`},
 	} {
 		f.Invalid = append(f.Invalid, v)
 	}
@@ -198,6 +207,30 @@ func TestDescriptorVectors(t *testing.T) {
 		if _, err := ParseDescriptor([]byte(v.JSON)); !errors.Is(err, ErrInvalidDescriptor) {
 			t.Errorf("%s: got %v", v.Name, err)
 		}
+	}
+}
+
+// The vectors are built from the structs, so a field added to an existing message
+// changes one and fails. An omitted zero field would not (ADR-0038 §4).
+func TestControlStructsNeverOmitFields(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "control.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := 0
+	ast.Inspect(file, func(n ast.Node) bool {
+		f, ok := n.(*ast.Field)
+		if !ok || f.Tag == nil {
+			return true
+		}
+		fields++
+		if strings.Contains(f.Tag.Value, ",omit") {
+			t.Errorf("control.go: field %s is tagged %s; control messages write every field", f.Names, f.Tag.Value)
+		}
+		return true
+	})
+	if fields == 0 {
+		t.Fatal("found no tagged field in control.go")
 	}
 }
 

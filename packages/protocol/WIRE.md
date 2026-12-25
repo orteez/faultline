@@ -158,6 +158,12 @@ and `ParseControl` (Go). Integers are u32 unless stated. `tick` and `hash` follo
 | `matchEnd`         | relay → client | `reason` `winnerTeam` `tick`        | No TURNs follow. `reason`: `result`, `unresolved`, `abandoned`, `desync`, `time_limit`, `relay_shutdown`; `winnerTeam` -1 = none |
 | `botHost`          | relay → client | `slot` `bot`                        | Run the bot of `slot` (0..7; `bot` is its difficulty) and SUBMIT for it (ADR-0032)                                               |
 | `botHostEnd`       | relay → client | `slot`                              | Stop running it                                                                                                                  |
+| `playerQuiet`      | relay → client | `slot` `takeoverInMs`               | Players only, droppable; once a second while `slot` (0..7) is silent for 3 s or more (ADR-0038)                                  |
+
+`playerQuiet.takeoverInMs` is the time left until the AI takes over the silent slot, never below 0. No message says
+that the slot is back: the notices just stop, also when the AI takes over or the match ends. A closed socket makes no
+difference, a slot the AI holds gets none, and spectators get none. A client ignores a type it does not know, so
+`PROTOCOL_VERSION` stayed 4 (§5).
 
 `resumeState` **always** follows a resume or spectate `welcome`, and may arrive on a live connection to resync an
 outlier. The relay always sends `data: null`, `tick: 0` and `hash: 0`, followed by TURNs `S .. currentTurn - 1`.
