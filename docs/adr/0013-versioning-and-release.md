@@ -45,7 +45,7 @@ Together they form the **version triple**. Rules:
 - A CI "determinism guard" replays 20 golden replays. If any hash changes and `SIM_VERSION` was not bumped, the build fails.
   If `SIM_VERSION` was bumped, the golden hashes are regenerated in the same PR.
 - The triple is orthogonal to SemVer: a PATCH may bump CONTENT_VERSION, and a MINOR may bump none.
-- *Amended 2026-12-25 by [ADR-0038](0038-tell-players-when-another-player-goes-silent.md), replacing two amendments of 2026-12-24.*
+- *Amended 2026-12-25 by [ADR-0038](0038-tell-players-when-another-player-goes-silent.md), replacing two amendments of 2026-12-24. Case (d) added by [ADR-0039](0039-reconnect-on-a-new-path.md).*
   **`PROTOCOL_VERSION` separates peers that cannot work together. Every wire change bumps it, unless every mix of old and
   new peers still works as before.** Only these qualify, each with its own proof:
   - **(a) An optional URL parameter** that either side may leave out or ignore
@@ -58,6 +58,10 @@ Together they form the **version triple**. Rules:
     displayed. *Proof:* a test that clients ignore unknown types, unchanged old vectors, and the trailer
     `Wire-Format: ignorable-message`, which the guard accepts for `control.go` and `control.ts`. The reviewer checks that
     only the display depends on it.
+  - **(d) A second path for an endpoint that exists,** which a client uses only in turn with the old path. An older relay
+    may refuse it: that costs a retry, never the connection
+    ([ADR-0039](0039-reconnect-on-a-new-path.md)). *Proof:* `WIRE.md` documents it, the handler and frames are the same on
+    both paths, and tests cover a new client with a relay that serves only the old path, and an old client with a new relay.
 
 ### 3. Commits, changesets, tags
 

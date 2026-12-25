@@ -3,7 +3,7 @@
 Go 1.24 module `github.com/orteez/faultline/server`. See ADR-0010 (netcode) and ADR-0011 (Go services).
 
 ```
-cmd/relay            WebSocket lockstep relay (:8080, /ws?match=ID, /healthz, /readyz, /metrics)
+cmd/relay            WebSocket lockstep relay (:8080, /ws?match=ID and /ws/<n>, /healthz, /readyz, /metrics)
 cmd/api              HTTP API (:8081, /healthz, /readyz, /metrics, guests/lobbies/matchmaking/replays/desync)
 internal/auth        HMAC-SHA256 guest tokens (api only) and Ed25519 match tickets
 internal/api         HTTP API handlers, expiry, caps and rate limits
@@ -28,6 +28,10 @@ FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, throwaway keys
 ```
 
 `github.com/coder/websocket` is pinned to v1.8.14: v1.8.16 requires Go 1.26.
+
+`/ws/<n>` is the same endpoint as `/ws` (ADR-0039, WIRE.md §1): a proxy or allow-list in front of the relay must pass
+`/ws/*`. **Deploy the relay before the client** that uses it. In the other order players still get in, only sometimes one
+retry later.
 
 ## Relay model (server-ordered lockstep)
 
