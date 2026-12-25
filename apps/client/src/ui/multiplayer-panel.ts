@@ -386,7 +386,8 @@ export class MultiplayerPanel {
   private readonly lobbyStatusEl: HTMLElement | null = null;
   private readonly leaderSelect: HTMLSelectElement | null = null;
   private readonly fogBox: HTMLInputElement | null = null;
-  private renderedSlots = "";
+  /** The lobby rows on screen, and what each was built from. */
+  private readonly renderedRows: { key: string; line: HTMLElement }[] = [];
   /** Difficulty picked per open slot: the rows are rebuilt whenever anyone joins or readies. */
   private readonly botChoice = new Map<number, string>();
   private readonly quickPlayBtn: HTMLButtonElement | null = null;
@@ -1014,12 +1015,16 @@ export class MultiplayerPanel {
     this.launchBtn.disabled = !view.canLaunch;
     this.launchBtn.style.opacity = view.canLaunch ? "1" : "0.55";
     if (view.leader && this.leaderSelect) this.leaderSelect.value = view.leader;
-    // Rebuild only on change: a poll every 1.5 s must not replace a button under the pointer.
-    const key = JSON.stringify(view.rows);
-    if (key === this.renderedSlots) return;
-    this.renderedSlots = key;
-    this.slotList.replaceChildren();
-    for (const row of view.rows) {
+    // Rebuild only the rows that changed. A click is lost when its button is replaced under the pointer, and a poll can
+    // bring another player's pick at any moment.
+    if (view.rows.length !== this.renderedRows.length) {
+      this.slotList.replaceChildren();
+      this.renderedRows.length = 0;
+    }
+    for (const [i, row] of view.rows.entries()) {
+      const key = JSON.stringify(row);
+      const shown = this.renderedRows[i];
+      if (shown?.key === key) continue;
       const line = document.createElement("div");
       Object.assign(line.style, { display: "flex", alignItems: "center", gap: "8px", minHeight: SLOT_ROW_HEIGHT });
       const text = document.createElement("span");
@@ -1059,7 +1064,9 @@ export class MultiplayerPanel {
           }),
         );
       }
-      this.slotList.appendChild(line);
+      if (shown) shown.line.replaceWith(line);
+      else this.slotList.appendChild(line);
+      this.renderedRows[i] = { key, line };
     }
   }
 
