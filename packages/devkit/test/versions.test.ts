@@ -34,6 +34,7 @@ describe("file classification", () => {
   it("wire sources: protocol codec + Go mirror, not tests/version file", () => {
     expect(isWireSource("packages/protocol/src/commands.ts")).toBe(true);
     expect(isWireSource("server/internal/protocol/codec.go")).toBe(true);
+    expect(isWireSource("packages/protocol/src/control.ts")).toBe(true);
     expect(isWireSource("server/internal/protocol/codec_test.go")).toBe(false);
     expect(isWireSource("server/internal/protocol/replay.go")).toBe(false);
     expect(isWireSource("packages/protocol/src/version.ts")).toBe(false);
@@ -152,6 +153,129 @@ describe("fl versions check (temp git repo)", () => {
       start();
       write(file, text);
       commit(DECLARED);
+      expect(await protocol()).toBe("FAIL");
+    });
+  });
+
+  describe("control messages (ADR-0038 §4)", () => {
+    const GO = "server/internal/protocol/control.go";
+    const TS = "packages/protocol/src/control.ts";
+    const VECTORS = "server/internal/protocol/testdata/control.json";
+    const GO_TEST = "server/internal/protocol/contract_test.go";
+    const IGNORABLE = "feat: a new message\n\nWire-Format: ignorable-message";
+    const UNCHANGED = "refactor: rename\n\nWire-Format: unchanged";
+
+    const vector = (name: string, message: object) => ({ name, json: JSON.stringify(message) });
+    const oldValid = vector("caught_up", { type: "caughtUp", tick: 1 });
+    const oldInvalid = vector("negative_tick", { type: "caughtUp", tick: -1 });
+    const added = vector("player_quiet", { type: "playerQuiet", slot: 1 });
+    const addedBad = vector("player_quiet_bad_slot", { type: "playerQuiet", slot: 8 });
+    const vectors = (valid: object[], invalid: object[] = [oldInvalid]) =>
+      `${JSON.stringify({ protocolVersion: PROTOCOL_VERSION, valid, invalid }, null, 2)}\n`;
+
+    const commit = (message: string) => {
+      sh("add", ".");
+      sh("commit", "-qm", message);
+    };
+    const protocol = async () => verdict(await checkVersions({ root: dir, base: "base-ref" }), "PROTOCOL_VERSION");
+    const start = () => {
+      repo(SIM_VERSION);
+      write(GO, "package protocol\n\nvar a = 1\n");
+      write(TS, "export const a = 1;\n");
+      write(VECTORS, vectors([oldValid]));
+      write(GO_TEST, "package protocol\n");
+      commit("control messages");
+      sh("tag", "base-ref");
+    };
+    const addMessage = (valid: object[] = [oldValid, added]) => {
+      write(GO, "package protocol\n\nvar a = 2\n");
+      write(TS, "export const a = 2;\n");
+      write(VECTORS, vectors(valid, [oldInvalid, addedBad]));
+      write(GO_TEST, "package protocol\n\nvar t = 1\n");
+    };
+
+    it("passes a new type with its trailer", async () => {
+      start();
+      addMessage();
+      commit(IGNORABLE);
+      expect(await protocol()).toBe("PASS");
+    });
+
+    it.each([GO, TS])("passes a refactoring of %s declared unchanged", async (file) => {
+      start();
+      write(file, file === GO ? "package protocol\n\nvar b = 1\n" : "export const b = 1;\n");
+      commit(UNCHANGED);
+      expect(await protocol()).toBe("PASS");
+    });
+
+    it("passes a refactoring declared unchanged next to a new type", async () => {
+      start();
+      write(TS, "export const b = 1;\n");
+      commit(UNCHANGED);
+      addMessage();
+      commit(IGNORABLE);
+      expect(await protocol()).toBe("PASS");
+    });
+
+    it("passes a comment in control.ts without a trailer", async () => {
+      start();
+      write(TS, "// explain\nexport const a = 1;\n");
+      commit("docs: explain");
+      expect(await protocol()).toBe("PASS");
+    });
+
+    it.each([
+      ["a new field changes a vector", [vector("caught_up", { type: "caughtUp", tick: 1, extra: 0 }), added]],
+      ["a new field comes in an added vector of an old type", [oldValid, vector("more", { type: "caughtUp" }), added]],
+      ["a vector is removed", [added]],
+      ["an added vector has no type", [oldValid, vector("untyped", {})]],
+    ])("fails when %s", async (_name, valid) => {
+      start();
+      addMessage(valid);
+      commit(IGNORABLE);
+      expect(await protocol()).toBe("FAIL");
+    });
+
+    it.each([
+      ["another wire file", "server/internal/protocol/protocol.go", `const ProtocolVersion = ${PROTOCOL_VERSION}\n`],
+      ["the TypeScript command codec", "packages/protocol/src/commands.ts", "export const K = 2;\n"],
+      ["another vector file", "server/internal/protocol/testdata/golden.json", "[1]\n"],
+      ["the Go golden test", "server/internal/protocol/golden_test.go", "package protocol\n"],
+      ["the TypeScript contract test", "packages/protocol/test/contract.test.ts", "export {};\n"],
+    ])("fails when %s changes too", async (_name, file, text) => {
+      start();
+      addMessage();
+      write(file, text);
+      commit(IGNORABLE);
+      expect(await protocol()).toBe("FAIL");
+    });
+
+    it("fails when vectors change under the unchanged trailer", async () => {
+      start();
+      addMessage();
+      commit(UNCHANGED);
+      expect(await protocol()).toBe("FAIL");
+    });
+
+    it("fails without a trailer", async () => {
+      start();
+      addMessage();
+      commit("feat: a new message");
+      expect(await protocol()).toBe("FAIL");
+    });
+
+    it("fails for a control.ts edit alone without a trailer", async () => {
+      start();
+      write(TS, "export const a = 2;\n");
+      commit("feat: x");
+      expect(await protocol()).toBe("FAIL");
+    });
+
+    it("fails for an uncommitted edit", async () => {
+      start();
+      addMessage();
+      commit(IGNORABLE);
+      write(TS, "export const a = 3;\n");
       expect(await protocol()).toBe("FAIL");
     });
   });

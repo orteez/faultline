@@ -53,11 +53,11 @@ Together they form the **version triple**. Rules:
   - **(b) A codec fix that changes no byte,** such as a bounds check. *Proof:* every commit that touches the codec has the
     trailer `Wire-Format: unchanged`, and the vectors and their tests are untouched, so CI proves the bytes against the old
     vectors. They do not cover every malformed frame, so the reviewer checks the claim. The guard accepts this for
-    `server/internal/protocol/protocol.go` alone, and for `control.go` and `control.ts` once ADR-0038 is built.
+    `server/internal/protocol/protocol.go`, `control.go` and `control.ts`.
   - **(c) A new relay→client JSON type** that every client of this version ignores, and whose loss changes only what is
     displayed. *Proof:* a test that clients ignore unknown types, unchanged old vectors, and the trailer
-    `Wire-Format: ignorable-message`, which the guard accepts once ADR-0038 is built. The reviewer checks that only the
-    display depends on it.
+    `Wire-Format: ignorable-message`, which the guard accepts for `control.go` and `control.ts`. The reviewer checks that
+    only the display depends on it.
 
 ### 3. Commits, changesets, tags
 

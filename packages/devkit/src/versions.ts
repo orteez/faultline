@@ -41,6 +41,10 @@ export const SIM_CONSTANTS_FILE = "packages/sim/src/constants.ts";
 export const SIM_VERSION_FILES = [SIM_CONSTANTS_FILE, "packages/sim/src/version.ts"] as const;
 export const GOLDEN_DIR = "packages/devkit/golden";
 export const PROTOCOL_VERSION_FILE = "packages/protocol/src/version.ts";
+export const GO_CONTROL_FILE = "server/internal/protocol/control.go";
+export const TS_CONTROL_FILE = "packages/protocol/src/control.ts";
+export const CONTROL_VECTORS_FILE = "server/internal/protocol/testdata/control.json";
+const CONTROL_VECTORS_TEST = "server/internal/protocol/contract_test.go";
 
 export const readSimVersion = (src: string | undefined) => num(src, /export const SIM_VERSION\s*=\s*(\d+)/);
 export const readProtocolVersion = (src: string | undefined) => num(src, /export const PROTOCOL_VERSION\s*=\s*(\d+)/);
@@ -75,42 +79,105 @@ export function isSimSource(f: string): boolean {
 }
 
 export function isWireSource(f: string): boolean {
-  if (/^packages\/protocol\/src\/(commands|messages)\.ts$/.test(f)) return true;
-  if (f === "packages/protocol/test/golden.json") return true;
+  if (/^packages\/protocol\/src\/(commands|messages)\.ts$/.test(f) || f === TS_CONTROL_FILE) return true;
   // FLR2 is a file format with its own formatVersion (ADR-0027), not wire bytes.
   if (f === "server/internal/protocol/replay.go") return false;
   return /^server\/internal\/protocol\/[^/]+\.go$/.test(f) && !f.endsWith("_test.go");
 }
 
-/** Declares, in the message of every commit that touches `GO_PROTOCOL_FILE`, that no wire byte changed (ADR-0013 §2). */
+/** Declares, in a commit's trailers, that no wire byte changed (ADR-0013 §2 (b)). */
 export const WIRE_UNCHANGED_TRAILER = "Wire-Format: unchanged";
+/** Declares a new relay → client JSON type that older clients ignore (ADR-0013 §2 (c)). */
+export const WIRE_IGNORABLE_TRAILER = "Wire-Format: ignorable-message";
 
-/** The tests and vectors that prove the Go codec's bytes. An exempt change may not touch them. */
+/** The wire files each trailer can cover in a commit that touches them. */
+const TRAILER_FILES: Record<string, readonly string[]> = {
+  [WIRE_UNCHANGED_TRAILER]: [GO_PROTOCOL_FILE, GO_CONTROL_FILE, TS_CONTROL_FILE],
+  [WIRE_IGNORABLE_TRAILER]: [GO_CONTROL_FILE, TS_CONTROL_FILE],
+};
+
+/** The tests and vectors that prove the codecs' bytes. */
 export function isWireProof(f: string): boolean {
+  if (f === "packages/protocol/test/contract.test.ts") return true;
   return /^server\/internal\/protocol\/(testdata\/.+|golden_test\.go|contract_test\.go)$/.test(f);
 }
 
+interface ControlVector {
+  name: string;
+  json: string;
+}
+interface ControlVectors {
+  protocolVersion: number;
+  valid: ControlVector[];
+  invalid: ControlVector[];
+}
+
+/** True if every old vector is still there as it was, and each added one has a type no valid vector had before. */
+function onlyAddsNewTypes(before: string, after: string): boolean {
+  const typeOf = (v: ControlVector) => (JSON.parse(v.json) as { type?: unknown } | null)?.type;
+  try {
+    const a = JSON.parse(before) as ControlVectors;
+    const b = JSON.parse(after) as ControlVectors;
+    if (a.protocolVersion !== b.protocolVersion) return false;
+    const oldTypes = new Set(a.valid.map(typeOf));
+    return (["valid", "invalid"] as const).every((list) => {
+      const added = [...b[list]];
+      for (const v of a[list]) {
+        const i = added.findIndex((w) => w.name === v.name && w.json === v.json);
+        if (i < 0) return false;
+        added.splice(i, 1);
+      }
+      return added.every((v) => {
+        const type = typeOf(v);
+        return typeof type === "string" && !oldTypes.has(type);
+      });
+    });
+  } catch {
+    return false; // a vector file or a vector that cannot be read proves nothing
+  }
+}
+
 /**
- * ADR-0013 §2: `GO_PROTOCOL_FILE` alone may change without a bump when each commit that touches it carries the
- * trailer and the wire tests are untouched, so CI's Go job proves the bytes against the old vectors.
+ * ADR-0013 §2: some wire changes need no bump. Each commit that touches a wire file must carry a trailer that covers the
+ * wire files it touches, and the proof must hold: CI's Go and TS jobs then check the bytes against the old vectors.
+ * Returns the trailers used, or undefined if the change is not exempt.
  */
-function wireDeclaredUnchanged(
+function wireExemption(
   root: string,
   base: string,
   changed: readonly string[],
   wire: readonly string[],
-): boolean {
-  if (wire.length !== 1 || wire[0] !== GO_PROTOCOL_FILE || changed.some(isWireProof)) return false;
+): string[] | undefined {
+  if (!wire.length) return undefined;
   // An uncommitted edit has declared nothing.
-  if (git(["status", "--porcelain", "--", GO_PROTOCOL_FILE], root).trim()) return false;
-  const commits = git(["rev-list", "--no-merges", `${base}..HEAD`, "--", GO_PROTOCOL_FILE], root).split("\n");
-  const touching = commits.filter(Boolean);
-  return (
-    touching.length > 0 &&
-    touching.every((c) =>
-      git(["show", "-s", "--format=%(trailers:only,unfold)", c], root).split("\n").includes(WIRE_UNCHANGED_TRAILER),
-    )
-  );
+  if (git(["status", "--porcelain", "--", ...wire], root).trim()) return undefined;
+  const commits = git(["rev-list", "--no-merges", `${base}..HEAD`, "--", ...wire], root)
+    .split("\n")
+    .filter(Boolean);
+  if (!commits.length) return undefined;
+  const used = new Set<string>();
+  for (const c of commits) {
+    const trailers = git(["show", "-s", "--format=%(trailers:only,unfold)", c], root)
+      .split("\n")
+      .filter((t) => Object.hasOwn(TRAILER_FILES, t));
+    const covered = new Set(trailers.flatMap((t) => TRAILER_FILES[t] ?? []));
+    const touched = git(["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", c, "--", ...wire], root)
+      .split("\n")
+      .filter(Boolean);
+    if (!touched.every((f) => covered.has(f))) return undefined;
+    for (const t of trailers) used.add(t);
+  }
+  const proof = changed.filter(isWireProof);
+  if (used.has(WIRE_IGNORABLE_TRAILER)) {
+    if (proof.some((f) => f !== CONTROL_VECTORS_FILE && f !== CONTROL_VECTORS_TEST)) return undefined;
+    if (proof.includes(CONTROL_VECTORS_FILE)) {
+      const before = showAt(base, CONTROL_VECTORS_FILE, root);
+      const p = join(root, CONTROL_VECTORS_FILE);
+      if (before === undefined || !existsSync(p) || !onlyAddsNewTypes(before, readFileSync(p, "utf8")))
+        return undefined;
+    }
+  } else if (proof.length) return undefined;
+  return [...used].sort();
 }
 
 export type Verdict = "PASS" | "FAIL" | "WARN" | "INFO";
@@ -208,6 +275,7 @@ export async function checkVersions(o: CheckOptions): Promise<CheckLine[]> {
     changed.filter((f) => isWireSource(f)),
   );
   const protoBumped = protoBase !== undefined && PROTOCOL_VERSION !== protoBase;
+  const exempt = protoBumped ? undefined : wireExemption(root, base, changed, wire);
   if (protoBase === undefined)
     lines.push({
       check: "PROTOCOL_VERSION",
@@ -220,17 +288,17 @@ export async function checkVersions(o: CheckOptions): Promise<CheckLine[]> {
       verdict: "FAIL",
       detail: `TS (${PROTOCOL_VERSION}) and Go mirror (${goNow}, ${GO_PROTOCOL_FILE}) disagree`,
     });
-  else if (!protoBumped && wireDeclaredUnchanged(root, base, changed, wire))
+  else if (exempt)
     lines.push({
       check: "PROTOCOL_VERSION",
       verdict: "PASS",
-      detail: `${PROTOCOL_VERSION} (${GO_PROTOCOL_FILE} changed; its commits declare "${WIRE_UNCHANGED_TRAILER}" and the wire tests are untouched)`,
+      detail: `${PROTOCOL_VERSION} (${wire.join(", ")} changed; the commits declare ${exempt.map((t) => `"${t}"`).join(" and ")} and the old vectors are kept)`,
     });
   else if (wire.length && !protoBumped)
     lines.push({
       check: "PROTOCOL_VERSION",
       verdict: "FAIL",
-      detail: `wire-affecting files changed but PROTOCOL_VERSION is still ${PROTOCOL_VERSION}; bump it in ${PROTOCOL_VERSION_FILE} AND ${GO_PROTOCOL_FILE}, then regenerate golden vectors. If only ${GO_PROTOCOL_FILE} changed and no wire byte did, see ADR-0013 §2 for the "${WIRE_UNCHANGED_TRAILER}" commit trailer.\n      changed: ${wire.join(", ")}`,
+      detail: `wire-affecting files changed but PROTOCOL_VERSION is still ${PROTOCOL_VERSION}; bump it in ${PROTOCOL_VERSION_FILE} AND ${GO_PROTOCOL_FILE}, then regenerate golden vectors. For a change that old and new peers both survive, see ADR-0013 §2 for the "${WIRE_UNCHANGED_TRAILER}" and "${WIRE_IGNORABLE_TRAILER}" commit trailers.\n      changed: ${wire.join(", ")}`,
     });
   else
     lines.push({
