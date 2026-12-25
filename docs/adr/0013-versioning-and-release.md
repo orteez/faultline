@@ -49,6 +49,11 @@ Together they form the **version triple**. Rules:
   parameter needs no bump if either side may leave it out or ignore it, and every mix of old and new peers still works.
   It is still a protocol change: `WIRE.md` documents it, and tests cover both mixes. JSON fields, message types and binary
   layout always need a bump.
+- *Amended 2026-12-24.* A fix inside the Go codec that changes no wire byte, such as a bounds check, needs no bump. The
+  guard accepts it only if `server/internal/protocol/protocol.go` is the only wire file changed, every commit that touches
+  it ends with the trailer `Wire-Format: unchanged`, and the vectors and their tests (`testdata/`, `golden_test.go`,
+  `contract_test.go`) are untouched, so CI's Go job proves the bytes against the old vectors. The trailer is a claim for
+  the reviewer to check: the vectors do not cover every malformed frame.
 
 ### 3. Commits, changesets, tags
 

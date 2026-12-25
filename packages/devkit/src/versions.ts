@@ -8,7 +8,7 @@ import { PROTOCOL_VERSION } from "@faultline/protocol";
 import { SIM_VERSION } from "@faultline/sim";
 import { hex } from "./content/diff.ts";
 import { loadContentAt } from "./content/load.ts";
-import { changedFiles, showAt } from "./git.ts";
+import { changedFiles, git, showAt } from "./git.ts";
 import { parseReplayDoc } from "./replay/format.ts";
 import { normalizeSource } from "./strip.ts";
 
@@ -80,6 +80,37 @@ export function isWireSource(f: string): boolean {
   // FLR2 is a file format with its own formatVersion (ADR-0027), not wire bytes.
   if (f === "server/internal/protocol/replay.go") return false;
   return /^server\/internal\/protocol\/[^/]+\.go$/.test(f) && !f.endsWith("_test.go");
+}
+
+/** Declares, in the message of every commit that touches `GO_PROTOCOL_FILE`, that no wire byte changed (ADR-0013 §2). */
+export const WIRE_UNCHANGED_TRAILER = "Wire-Format: unchanged";
+
+/** The tests and vectors that prove the Go codec's bytes. An exempt change may not touch them. */
+export function isWireProof(f: string): boolean {
+  return /^server\/internal\/protocol\/(testdata\/.+|golden_test\.go|contract_test\.go)$/.test(f);
+}
+
+/**
+ * ADR-0013 §2: `GO_PROTOCOL_FILE` alone may change without a bump when each commit that touches it carries the
+ * trailer and the wire tests are untouched, so CI's Go job proves the bytes against the old vectors.
+ */
+function wireDeclaredUnchanged(
+  root: string,
+  base: string,
+  changed: readonly string[],
+  wire: readonly string[],
+): boolean {
+  if (wire.length !== 1 || wire[0] !== GO_PROTOCOL_FILE || changed.some(isWireProof)) return false;
+  // An uncommitted edit has declared nothing.
+  if (git(["status", "--porcelain", "--", GO_PROTOCOL_FILE], root).trim()) return false;
+  const commits = git(["rev-list", "--no-merges", `${base}..HEAD`, "--", GO_PROTOCOL_FILE], root).split("\n");
+  const touching = commits.filter(Boolean);
+  return (
+    touching.length > 0 &&
+    touching.every((c) =>
+      git(["show", "-s", "--format=%(trailers:only,unfold)", c], root).split("\n").includes(WIRE_UNCHANGED_TRAILER),
+    )
+  );
 }
 
 export type Verdict = "PASS" | "FAIL" | "WARN" | "INFO";
@@ -189,11 +220,17 @@ export async function checkVersions(o: CheckOptions): Promise<CheckLine[]> {
       verdict: "FAIL",
       detail: `TS (${PROTOCOL_VERSION}) and Go mirror (${goNow}, ${GO_PROTOCOL_FILE}) disagree`,
     });
+  else if (!protoBumped && wireDeclaredUnchanged(root, base, changed, wire))
+    lines.push({
+      check: "PROTOCOL_VERSION",
+      verdict: "PASS",
+      detail: `${PROTOCOL_VERSION} (${GO_PROTOCOL_FILE} changed; its commits declare "${WIRE_UNCHANGED_TRAILER}" and the wire tests are untouched)`,
+    });
   else if (wire.length && !protoBumped)
     lines.push({
       check: "PROTOCOL_VERSION",
       verdict: "FAIL",
-      detail: `wire-affecting files changed but PROTOCOL_VERSION is still ${PROTOCOL_VERSION}; bump it in ${PROTOCOL_VERSION_FILE} AND ${GO_PROTOCOL_FILE}, then regenerate golden vectors.\n      changed: ${wire.join(", ")}`,
+      detail: `wire-affecting files changed but PROTOCOL_VERSION is still ${PROTOCOL_VERSION}; bump it in ${PROTOCOL_VERSION_FILE} AND ${GO_PROTOCOL_FILE}, then regenerate golden vectors. If only ${GO_PROTOCOL_FILE} changed and no wire byte did, see ADR-0013 §2 for the "${WIRE_UNCHANGED_TRAILER}" commit trailer.\n      changed: ${wire.join(", ")}`,
     });
   else
     lines.push({

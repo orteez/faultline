@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -28,6 +29,23 @@ func TestDecodeErrors(t *testing.T) {
 		if _, err := Decode(c.frame); !errors.Is(err, c.want) {
 			t.Errorf("%s: got %v want %v", c.name, err, c.want)
 		}
+	}
+}
+
+// A frame can claim 65,535 commands and carry none; the claim alone must not cost memory.
+func TestDecodeDoesNotAllocateForClaimedCommands(t *testing.T) {
+	frame := []byte{byte(MsgSubmit), 0, 0, 0, 0, 0xFF, 0xFF}
+	const rounds = 100
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range rounds {
+		if _, err := Decode(frame); !errors.Is(err, ErrShortBuffer) {
+			t.Fatalf("got %v, want ErrShortBuffer", err)
+		}
+	}
+	runtime.ReadMemStats(&after)
+	if perFrame := (after.TotalAlloc - before.TotalAlloc) / rounds; perFrame > 4096 {
+		t.Fatalf("decoding a %d-byte frame allocated %d bytes", len(frame), perFrame)
 	}
 }
 

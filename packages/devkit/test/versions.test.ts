@@ -98,6 +98,64 @@ describe("fl versions check (temp git repo)", () => {
     expect(verdict(await checkVersions({ root: dir, base: "HEAD" }), "PROTOCOL_VERSION")).toBe("FAIL");
   });
 
+  describe("a Go codec change declared to leave the wire unchanged (ADR-0013 §2)", () => {
+    const GO = "server/internal/protocol/protocol.go";
+    const go = (body: string) => `package protocol\n\nconst ProtocolVersion = ${PROTOCOL_VERSION}\n\n${body}\n`;
+    const DECLARED = "fix: guard an allocation\n\nWire-Format: unchanged";
+    const commit = (message: string) => {
+      sh("add", ".");
+      sh("commit", "-qm", message);
+    };
+    const protocol = async () => verdict(await checkVersions({ root: dir, base: "base-ref" }), "PROTOCOL_VERSION");
+    const start = () => {
+      repo(SIM_VERSION);
+      write(GO, go("var a = 1"));
+      write("server/internal/protocol/testdata/golden.json", "[]\n");
+      commit("go mirror");
+      sh("tag", "base-ref");
+      write(GO, go("var a = 2"));
+    };
+
+    it("passes when the commit carries the trailer", async () => {
+      start();
+      commit(DECLARED);
+      expect(await protocol()).toBe("PASS");
+    });
+
+    it("fails without the trailer, or when only the prose mentions it", async () => {
+      start();
+      commit("fix: x\n\nWire-Format: unchanged is what I would write.\n\nMore text.");
+      expect(await protocol()).toBe("FAIL");
+    });
+
+    it("fails when a later commit to the file does not declare it", async () => {
+      start();
+      commit(DECLARED);
+      write(GO, go("var a = 3"));
+      commit("fix: something else");
+      expect(await protocol()).toBe("FAIL");
+    });
+
+    it("fails for an uncommitted edit on top of a declared one", async () => {
+      start();
+      commit(DECLARED);
+      write(GO, go("var a = 3"));
+      expect(await protocol()).toBe("FAIL");
+    });
+
+    it.each([
+      ["another Go codec file", "server/internal/protocol/body.go", "package protocol\n"],
+      ["the TypeScript codec", "packages/protocol/src/commands.ts", "export const K = 2;\n"],
+      ["the golden vectors", "server/internal/protocol/testdata/golden.json", "[1]\n"],
+      ["the vector test", "server/internal/protocol/golden_test.go", "package protocol\n"],
+    ])("fails when %s changes too", async (_name, file, text) => {
+      start();
+      write(file, text);
+      commit(DECLARED);
+      expect(await protocol()).toBe("FAIL");
+    });
+  });
+
   it("fails when golden hashes are rebaselined without a bump", async () => {
     repo(SIM_VERSION);
     const g = (hash: number) =>
