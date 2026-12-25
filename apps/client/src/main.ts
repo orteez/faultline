@@ -516,7 +516,8 @@ async function run(): Promise<void> {
     joinCode: online || resolved.replay ? undefined : (joinParam ?? undefined),
     onFirstFrame: () => {
       boot.hidden = true;
-      canvas.focus();
+      // Not from a field the player is to type in (an invite's name).
+      if (!(document.activeElement instanceof HTMLInputElement)) canvas.focus();
     },
   });
 }

@@ -100,7 +100,7 @@ export interface StartGameOptions {
   /** Set with `relay`: owns the relay ↔ sim traffic for the online match. */
   session?: OnlineSession;
   apiUrl?: string;
-  /** `?join=CODE`: open the lobby panel and join. */
+  /** `?join=CODE`: open the lobby panel, and join or invite the player to. */
   joinCode?: string;
   /** The world has been drawn for the first time. */
   onFirstFrame?: () => void;
@@ -641,6 +641,8 @@ export async function startGame(
     defaultFog: fogRule,
     onCreateMatch: (mode) => {
       queue.cancel();
+      // A link we were invited by no longer says where we are.
+      setJoinParam(null);
       multiplayerPanel.setLobbyState({
         entering: true,
         queuing: false,
@@ -662,6 +664,7 @@ export async function startGame(
       );
     },
     onJoinMatch: joinLobby,
+    onDismissInvite: () => setJoinParam(null),
     onQuickPlay: (mode) => {
       queue.cancel();
       lobby.leave();
@@ -738,8 +741,12 @@ export async function startGame(
   multiplayerPanelRef = multiplayerPanel;
   refreshRecentReplays();
   if (opts.joinCode) {
-    multiplayerPanel.show();
-    joinLobby(opts.joinCode);
+    if (lobby.joinsAtOnce(opts.joinCode, multiplayerPanel.displayName)) {
+      multiplayerPanel.show();
+      joinLobby(opts.joinCode);
+    } else {
+      multiplayerPanel.invite(opts.joinCode.toUpperCase());
+    }
   }
 
   session?.listenQuickPings((msg) => {

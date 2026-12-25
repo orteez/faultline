@@ -220,6 +220,7 @@ describe("formatNetworkStatus", () => {
 });
 
 interface FakeEl {
+  focus: () => void;
   tagName: string;
   id: string;
   type: string;
@@ -279,6 +280,7 @@ function createFakeDom() {
         list.push(fn);
         this.listeners.set(event, list);
       },
+      focus() {},
       click() {
         for (const fn of this.listeners.get("click") ?? []) {
           fn({ target: this });
@@ -666,6 +668,36 @@ describe("MultiplayerPanel name field", () => {
   it("is off from the start on a match page", () => {
     const { panel, input } = open({ inMatch: true });
     expect(input.disabled).toBe(true);
+    panel.dispose();
+  });
+
+  it("waits on an invite for a name, and joins on Enter, also without one", () => {
+    const onJoinMatch = vi.fn();
+    const onDismissInvite = vi.fn();
+    const { panel, modal, input } = open({ onJoinMatch, onDismissInvite });
+    panel.invite("ABCDEF");
+    const hint = must(findEls(modal, (el) => el.id === "multiplayer-invite")[0], "invite hint");
+    expect(panel.isOpen).toBe(true);
+    expect(hint.textContent).toBe("You're invited to lobby ABCDEF. Pick a name, then press Join.");
+    expect(hint.style.display).toBe("block");
+    expect(input.disabled).toBe(false);
+    input.value = "";
+    for (const fn of input.listeners.get("keydown") ?? []) fn({ target: input, key: "Enter" } as never);
+    expect(onJoinMatch).toHaveBeenCalledWith("ABCDEF");
+    panel.setLobbyState({ entering: true });
+    expect(hint.style.display).toBe("none");
+    panel.hide();
+    expect(onDismissInvite).not.toHaveBeenCalled();
+    panel.dispose();
+  });
+
+  it("drops an invite when the panel is closed", () => {
+    const onDismissInvite = vi.fn();
+    const { panel } = open({ onDismissInvite });
+    panel.invite("ABCDEF");
+    panel.hide();
+    panel.hide();
+    expect(onDismissInvite).toHaveBeenCalledTimes(1);
     panel.dispose();
   });
 

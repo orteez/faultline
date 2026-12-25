@@ -164,6 +164,8 @@ export interface MultiplayerPanelOptions {
   onLeaveLobby?: () => void;
   onCreateMatch?: (mode: LobbyMode) => void;
   onJoinMatch?: (code: string) => void;
+  /** The panel was closed on an invite that was not taken up. */
+  onDismissInvite?: () => void;
   onQuickPlay?: (mode: LobbyMode) => void;
   onCancelQuickPlay?: () => void;
   onLaunchMatch?: () => void;
@@ -412,6 +414,9 @@ export class MultiplayerPanel {
   private readonly fogBox: HTMLInputElement | null = null;
   private readonly nameInput: HTMLInputElement | null = null;
   private inMatch = false;
+  private readonly inviteHint: HTMLElement | null = null;
+  /** An invite link waits for the player to join. */
+  private invited = false;
   /** The lobby rows on screen, and what each was built from. */
   private readonly renderedRows: { key: string; line: HTMLElement }[] = [];
   /** Difficulty picked per open slot: the rows are rebuilt whenever anyone joins or readies. */
@@ -535,7 +540,13 @@ export class MultiplayerPanel {
       savePlayerName(nameInput.value, opts.nameStorage);
     });
     nameRow.append(nameLabel, nameInput);
-    nameSection.appendChild(nameRow);
+    const inviteHint = document.createElement("div");
+    inviteHint.id = "multiplayer-invite";
+    inviteHint.setAttribute("role", "status");
+    Object.assign(inviteHint.style, { display: "none", fontSize: "12px", color: UI.accent });
+    nameInput.setAttribute("aria-describedby", inviteHint.id);
+    nameSection.append(nameRow, inviteHint);
+    this.inviteHint = inviteHint;
     this.nameInput = nameInput;
 
     // Mode selector (1v1 / 2v2)
@@ -684,11 +695,17 @@ export class MultiplayerPanel {
     const joinRow = document.createElement("div");
     Object.assign(joinRow.style, { display: "flex", gap: "8px" });
     const joinCodeInput = this.makeInput("Enter join code");
-    const joinBtn = this.makeButton("Join", () => {
+    const join = (): void => {
       const code = joinCodeInput.value.trim();
       if (!code) return;
       this.opts.onUiClick?.();
       this.opts.onJoinMatch?.(code);
+    };
+    const joinBtn = this.makeButton("Join", join);
+    // Enter in the name field takes up the code below it.
+    this.nameInput?.addEventListener("keydown", (event) => {
+      const key = event as KeyboardEvent;
+      if (key.key === "Enter" && !key.isComposing) join();
     });
     joinRow.append(joinCodeInput, joinBtn);
     joinSection.appendChild(joinRow);
@@ -945,6 +962,28 @@ export class MultiplayerPanel {
   hide(): void {
     this._isOpen = false;
     if (this.modal) this.modal.style.display = "none";
+    if (this.invited) {
+      this.endInvite();
+      if (this.joinCodeInput) this.joinCodeInput.value = "";
+      this.opts.onDismissInvite?.();
+    }
+  }
+
+  /** Opens on an invite link: the code is filled in, and the player picks a name before joining. */
+  invite(code: string): void {
+    this.show();
+    this.invited = true;
+    if (this.joinCodeInput) this.joinCodeInput.value = code;
+    if (this.inviteHint) {
+      this.inviteHint.textContent = `You're invited to lobby ${code}. Pick a name, then press Join.`;
+      this.inviteHint.style.display = "block";
+    }
+    this.nameInput?.focus();
+  }
+
+  private endInvite(): void {
+    this.invited = false;
+    if (this.inviteHint) this.inviteHint.style.display = "none";
   }
 
   toggle(force?: boolean): void {
@@ -957,6 +996,8 @@ export class MultiplayerPanel {
     this._lobbyState = { ...this._lobbyState, ...state };
     const s = this._lobbyState;
     this.syncNameField();
+    // Joining, creating or queuing answers an invite.
+    if (this.invited && (s.entering || s.queuing || s.joinCode)) this.endInvite();
     if (this.createdBox && this.codeReadout && this.shareUrlReadout) {
       const hasCode = Boolean(s.joinCode);
       this.createdBox.style.display = hasCode ? "flex" : "none";

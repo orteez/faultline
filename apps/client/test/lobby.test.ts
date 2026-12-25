@@ -241,6 +241,18 @@ describe("LobbyController names", () => {
     t.lobby.stop();
   });
 
+  it("joins an invite at once with a saved name or a held seat, and asks otherwise", async () => {
+    const seats = memory();
+    const t = setup({ join: [open()] }, seats);
+    expect(t.lobby.joinsAtOnce("ABCD", "")).toBe(false);
+    expect(t.lobby.joinsAtOnce("ABCD", "Ada")).toBe(true);
+    await t.lobby.join("ABCD", request);
+    t.lobby.stop();
+    const reload = setup({}, seats);
+    expect(reload.lobby.joinsAtOnce("abcd", "")).toBe(true);
+    expect(reload.lobby.joinsAtOnce("WXYZ", "")).toBe(false);
+  });
+
   it("comes back to its seat after a reload as the same guest, whatever the name is now", async () => {
     const seats = memory();
     const first = setup({ join: [open()] }, seats);

@@ -79,6 +79,47 @@ test("players see each other's chosen name, in the lobby and in the match", asyn
   await host.close();
 });
 
+test("an invite link waits for a name before it joins", async ({ browser }, testInfo) => {
+  const host = await Client.open(browser, "host");
+  await host.modal.getByRole("button", { name: "Create Private Match" }).click();
+  const code = host.modal.locator("code");
+  await expect(code).toHaveText(/^[A-Z0-9]{6}$/);
+  const joinCode = (await code.textContent()) as string;
+
+  const guest = await Client.open(browser, "guest", { invite: joinCode });
+  const name = guest.modal.getByLabel("Your name");
+  const invited = async () => {
+    await expect(guest.modal.getByText(`You're invited to lobby ${joinCode}.`)).toBeVisible();
+    await expect(guest.modal.getByPlaceholder("Enter join code")).toHaveValue(joinCode);
+    await expect(name).toBeEnabled();
+    await expect(name).toBeFocused();
+  };
+  await invited();
+  await guest.page.screenshot({ path: testInfo.outputPath("invited.png") });
+  // Nothing was taken up yet, and a reload asks again.
+  await guest.page.reload();
+  await guest.waitForHook();
+  await invited();
+  await expect(host.modal.getByText("Waiting for players (1/2)")).toBeVisible();
+
+  // Typed key by key, past the game's hotkeys.
+  await name.pressSequentially("Grace Hopper");
+  await name.press("Enter");
+  await expect(host.modal.getByTitle("Grace Hopper")).toBeVisible();
+  await expect(name).toBeDisabled();
+
+  // The seat is this tab's: a reload comes straight back, also with the name forgotten.
+  await guest.page.evaluate(() => localStorage.removeItem("faultline.playerName"));
+  await guest.page.reload();
+  await guest.waitForHook();
+  await expect(guest.modal.getByTitle("Grace Hopper")).toBeVisible();
+  await expect(host.modal.getByText("2 · Team")).toContainText("Grace Hopper");
+  for (const c of [host, guest]) {
+    expect(c.errors).toEqual([]);
+    await c.close();
+  }
+});
+
 test("lobby with different leaders and chaos disasters: equal hashes, and a spectator agrees", async ({ browser }) => {
   const desyncs = await metric("relay", "desyncs_total");
   const rejected = await metric("relay", "hashes_rejected_total");

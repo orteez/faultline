@@ -76,6 +76,14 @@ export class LobbyController {
     return this.enter("join", seated ? seated : displayName, () => this.opts.api.joinMatch(code, request));
   }
 
+  /**
+   * Whether an invite link may be taken up without asking: we have a name to play under, or this tab already holds a
+   * seat there (a reload). Otherwise the player gets to type a name first, as they cannot change it once seated.
+   */
+  joinsAtOnce(code: string, savedName: string): boolean {
+    return savedName !== "" || this.seatedGuest(code.toUpperCase()) !== null;
+  }
+
   pick(pick: { leader?: string; slot?: number }): Promise<void> {
     return this.act((code) => this.opts.api.pickSlot(code, pick));
   }
