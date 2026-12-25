@@ -1,7 +1,8 @@
-# Rejoin budget measurement (ADR-0034)
+# Rejoin measurements (ADR-0034, ADR-0036)
 
-Opt-in: CI does not run it. It measures, through the real api, relay, client and sim worker, the time from socket open
-until a resuming player has control again.
+Opt-in: CI does not run them. Both measure, through the real api, relay, client and sim worker, the time from socket
+open until a resuming player has control again: after a page reload ([below](#run)), and after a socket drop with the
+page still open ([Socket drops](#socket-drops-adr-0036)). Do not run the two at once: they use the same ports.
 
 ## Requirements
 
@@ -11,9 +12,11 @@ until a resuming player has control again.
 
 ## Run
 
+The reload measurement:
+
 ```sh
 pnpm --filter @faultline/determinism-e2e measure:rejoin                  # all of it: about 1 hour
-pnpm --filter @faultline/determinism-e2e measure:rejoin --browsers chromium --groups 800:1:full   # smoke: 1 minute
+pnpm --filter @faultline/determinism-e2e measure:rejoin --browsers chromium --groups 4000:1:full  # smoke: 4 minutes
 ```
 
 `--groups` is a comma-separated list of `<turns>:<samples>:<cpu>[:norender]`. The default is
@@ -53,3 +56,57 @@ target, so check it. `bareRebuildMsNode` is the step loop alone, in Node.
 points: unchanged bots mostly end a match long before 25 minutes. The browser takes slot 0 once it reaches the group's
 turn count. Results and dates are recorded in
 [ADR-0034](../../../docs/adr/0034-rebuild-online-resumes-from-tick-0.md#measured-rejoin-times-2026-12-24).
+
+## Socket drops (ADR-0036)
+
+The acceptance run of [ADR-0036](../../../docs/adr/0036-keep-the-running-sim-across-a-socket-drop.md#verification):
+
+```sh
+pnpm --filter @faultline/determinism-e2e measure:rejoin-drop --max-outside-cpu 0.6   # about 1 hour
+pnpm --filter @faultline/determinism-e2e measure:rejoin-drop --smoke                 # checks the tool: 1 minute
+```
+
+A page holds slot 0 of one live bot match and stays open. For each sample the tool closes its socket, refuses new ones
+for 3, 10 or 12 s, and waits for control. It exits non-zero if any sample is over 1.0 s, is not the kept-sim path, or
+could not be taken.
+
+| Option              | Default                   | `--smoke`  |                                                                                  |
+| ------------------- | ------------------------- | ---------- | -------------------------------------------------------------------------------- |
+| `--browsers`        | `chromium,firefox,webkit` | `chromium` |                                                                                  |
+| `--turns`           | `30000`                   | `400`      | Match length at which sampling starts                                            |
+| `--drops`           | `3,10,12`                 | `3,12`     | Seconds for which new sockets are refused                                        |
+| `--samples`         | `8`                       | `1`        | Per browser and drop length, against the 1.0 s limit                             |
+| `--proxy-samples`   | `3`                       | `0`        | The same under proxy B (`1core` above), with no limit                            |
+| `--max-outside-cpu` | not limited               |            | As above                                                                         |
+| `--force-rebuild`   | off                       |            | Removes `from` from the socket URL, so the page rebuilds: every sample must fail |
+
+Anything less than the defaults' turns, samples, browsers and drop lengths is reported as "not an acceptance run".
+
+**One match, one browser at a time.** Only one page can hold the slot, and pages running together would take CPU and GPU
+from each other. So the browsers take turns on one match, which spends the 25 minutes of reaching 30,000 turns once. The
+match plays on meanwhile, so the later browsers are sampled at more turns (recorded per sample). The kept path runs
+only the missed turns, so the length matters little to it. The proxy B samples get a second match, started so that it
+reaches 30,000 turns when the first is done with. A match ends at 72,000 turns: if waiting for a quiet machine takes
+more than about 10 minutes in all, the last samples are not taken and the run fails.
+
+**Control** is the first order the sim has run, sent after the successful socket open. From that open on, the page
+calls `sim.send` with a one-cell terraform every 50 ms once the sim is level. The client drops it for as long as it
+would drop a player's order (not connected, not level, AI in command), and the relay refuses it while the AI holds the
+slot. The order has run when the sim worker reports its `terraform` event, accepted or not.
+
+Times come from the page's clock and are printed per sample, then as median and worst per browser and drop length:
+
+| Field                                 | Meaning                                                                                      |
+| ------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `openAfterBlockMs`                    | End of the block to the open of the socket that succeeded: the client's retry wait. No limit |
+| `levelMs`                             | That open until the sim is level                                                             |
+| `controlMs`                           | That open until the order has run. **At most 1000**                                          |
+| `missedTurns`, `historyTurns`, `from` | What the sim lacked at the open, what arrived, and what the page asked from                  |
+| `rebuilds`                            | Rebuilds posted to the sim worker: must be 0                                                 |
+| `tookOver`                            | The AI got the slot. Sure after 12 s, never after 3 s, either way after 10 s                 |
+| `ordersSent`, `orderAccepted`         | Orders that left the page, and whether the sim accepted the one that ran                     |
+| `hashesChecked`                       | Checkpoints equal to the bots' sim                                                           |
+| `outsideCpuBefore`, `outsideCpu`      | CPUs used by other processes before and during the sample                                    |
+| `failures`                            | Why the sample does not count. Its times stay out of the summary's figures                   |
+
+The JSON is `results/drop-<time>.json`.
