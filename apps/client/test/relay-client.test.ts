@@ -1343,7 +1343,8 @@ describe("RelayClient retries a first join (ADR-0037 §2)", () => {
       token: "tok",
       simVersion: 5,
       contentVersion: 1,
-      now: clock.now,
+      // Far from 0, like a real clock: an unset time must not pass for a recent one.
+      now: () => clock.now() + 1e12,
       setTimer: clock.setTimer,
       clearTimer: clock.clearTimer,
       random: () => 0.5,
@@ -1580,6 +1581,14 @@ describe("RelayClient retries a first join (ADR-0037 §2)", () => {
     expect(t.sockets).toHaveLength(3);
     t.socket().emitOpen();
     expect(hello(t.socket())).not.toHaveProperty("resume");
+  });
+
+  it("keeps the short delays after the browser is online again", () => {
+    const t = joining();
+    t.client.networkBackOnline();
+    t.socket().emitClose();
+    t.clock.advance(1000);
+    expect(t.sockets).toHaveLength(3);
   });
 
   it("cancels a pending retry on close()", () => {

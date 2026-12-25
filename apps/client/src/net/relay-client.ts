@@ -542,7 +542,10 @@ export class RelayClient {
     if (this.closedByUser || this.rejected || this.ended || !(this.isReconnecting || joining)) return;
     if (joining) {
       // This is a retry, also in place of the first attempt.
-      this._reconnectAttempt ||= 1;
+      if (this._reconnectAttempt === 0) {
+        this._reconnectAttempt = 1;
+        this.disconnectedAtMs = this.now();
+      }
       this.setState("reconnecting");
     }
     this.cancelReconnectTimer();
