@@ -18,6 +18,8 @@ interface Net {
   sockets: WebSocket[];
   /** New sockets fail until then. */
   blockedUntil: number;
+  /** New sockets on this kind of path fail: `/ws`, or a path of `/ws/<n>`. */
+  refused: "ws" | "new" | null;
   /** Rebuilds posted to the sim worker. */
   rebuilds: number;
   /** While `rebuilds` equals this, every HASH sent is wrong. */
@@ -26,14 +28,15 @@ interface Net {
 
 /** Lets the test drop the page's relay socket, keep it down, spoil its hashes and count rebuilds. */
 function instrument(): void {
-  const net: Net = { sockets: [], blockedUntil: 0, rebuilds: 0, corrupt: null };
+  const net: Net = { sockets: [], blockedUntil: 0, refused: null, rebuilds: 0, corrupt: null };
   (window as unknown as { __net: Net }).__net = net;
   window.WebSocket = class extends WebSocket {
     constructor(url: string | URL, protocols?: string | string[]) {
       // Without `match` the relay refuses the socket, so the handshake fails. The path stays the same, as on a dead
       // network: Firefox holds a path back after failures on it (ADR-0039).
       const target = new URL(url);
-      if (Date.now() < net.blockedUntil) target.searchParams.delete("match");
+      const kind = /\/ws\/\d+$/.test(target.pathname) ? "new" : "ws";
+      if (Date.now() < net.blockedUntil || net.refused === kind) target.searchParams.delete("match");
       super(target, protocols);
       net.sockets.push(this);
     }
@@ -187,6 +190,54 @@ test("a dropped socket keeps the sim, and only a wrong or dead sim is rebuilt", 
   for (const i of [1, 2, 3]) await expectKept(`quick drop ${i}`, await drop(0));
   await expectControl("three drops in a row", 13);
   await expectSameHashes("after every drop");
+
+  /** The path of every socket the page opened from the `since`th on. */
+  const paths = (since: number) =>
+    guest.page.evaluate(
+      (i) => (window as unknown as { __net: Net }).__net.sockets.slice(i).map((s) => new URL(s.url).pathname),
+      since,
+    );
+  const socketCount = async () => (await paths(0)).length;
+  const refuse = (refused: Net["refused"]) =>
+    guest.page.evaluate((kind) => {
+      (window as unknown as { __net: Net }).__net.refused = kind;
+    }, refused);
+
+  // A relay that serves only `/ws` (ADR-0039 §2). The network is down, then back, and the browser says so: the client
+  // tries a new path at once, which is refused, and gets in on `/ws` with the next attempt.
+  await refuse("new");
+  const beforeOld = await socketCount();
+  const linksBeforeOld = guest.links.length;
+  await guest.page.evaluate(() => {
+    const net = (window as unknown as { __net: Net }).__net;
+    net.blockedUntil = Number.POSITIVE_INFINITY;
+    net.sockets.at(-1)?.close();
+  });
+  await expect.poll(socketCount, { message: "retried while down" }).toBeGreaterThan(beforeOld);
+  const atOnline = await guest.page.evaluate(() => {
+    const net = (window as unknown as { __net: Net }).__net;
+    net.blockedUntil = 0;
+    const count = net.sockets.length;
+    window.dispatchEvent(new Event("online"));
+    return count;
+  });
+  const back = () => guest.links.slice(linksBeforeOld).find((l) => l.currentTurn !== null);
+  await expect.poll(back, { message: "back in by /ws" }).toBeTruthy();
+  const [onOnline, ...later] = await paths(atOnline);
+  expect(onOnline, "`online` takes a new path").toMatch(/^\/ws\/\d+$/);
+  expect(later, "and `/ws` follows").toEqual(["/ws"]);
+  await expectKept("return past a refused new path", back() as Link);
+  await expectControl("return past a refused new path", 22);
+
+  // `/ws` is refused, as a path Firefox holds back: the second retry gets in on a new one.
+  await refuse("ws");
+  const beforeNew = await socketCount();
+  await expectKept("return on a new path", await drop(0));
+  const retries = await paths(beforeNew);
+  expect(retries[0], "the first retry").toBe("/ws");
+  expect(retries.slice(1), "and the one that got in").toEqual([expect.stringMatching(/^\/ws\/\d+$/)]);
+  await expectControl("return on a new path", 25);
+  await refuse(null);
 
   // The AI holds the slot and the returning page's hashes are wrong: one resync, and no second one.
   await drop("until takeover", { corrupt: true });
