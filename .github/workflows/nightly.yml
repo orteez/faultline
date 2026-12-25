@@ -34,7 +34,7 @@ jobs:
       - name: Record long replays (10,000 ticks, new seeds each night)
         run: node scripts/record-nightly-corpus.ts "$FAULTLINE_CORPUS_DIR" "$GITHUB_RUN_NUMBER"
       - name: Install Playwright browsers
-        run: pnpm exec playwright install --with-deps chromium firefox webkit
+        run: bash scripts/ci-install-browsers.sh chromium firefox webkit
       - name: Replay corpus in Chromium, Firefox and WebKit
         run: pnpm --filter @faultline/determinism-e2e exec playwright test test/determinism.spec.ts --project=chromium --project=firefox --project=webkit
       - name: Compare hashes across engines
@@ -82,7 +82,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium
+      - run: bash scripts/ci-install-browsers.sh chromium
       - run: pnpm --filter @faultline/determinism-e2e exec playwright test test/bench-render.spec.ts --project=chromium
       - uses: actions/upload-artifact@v4
         if: always()
