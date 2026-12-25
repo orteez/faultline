@@ -17,6 +17,14 @@ One WebSocket per player. Two frame kinds are used:
 - **Text frames** carry JSON control messages (handshake, lobby, errors). Rare, so readability wins.
 - **Binary frames** carry the hot path (commands, turns, hashes, pings). Exactly one message per frame.
 
+The URL is `/ws?match=ID`, with one optional parameter:
+
+- `from=F` (ADR-0036), sent with a resume or by a spectator that still holds its sim. `F` is the first tick the
+  client has not received, as a plain decimal. The relay then starts the turns at `F` instead of 0 (§2.3). It
+  starts at 0 whenever `0 < F <= currentTurn` does not hold, the parameter is repeated or malformed, the connection is a
+  first join, or the slot's sim is not to be trusted. It never refuses a connection over `from`, and an older relay
+  ignores it. The client learns the relay's choice from the first TURN.
+
 ## 2. Handshake (JSON text frames)
 
 Client → server, first frame after the socket opens:
@@ -147,8 +155,13 @@ and `ParseControl` (Go). Integers are u32 unless stated. `tick` and `hash` follo
 | `botHostEnd`       | relay → client | `slot`                              | Stop running it                                                                                                                  |
 
 `resumeState` **always** follows a resume or spectate `welcome`, and may arrive on a live connection to resync an
-outlier. The relay always sends `data: null`, `tick: 0` and `hash: 0`, followed by TURNs `0 .. currentTurn - 1`; the
+outlier. The relay always sends `data: null`, `tick: 0` and `hash: 0`, followed by TURNs `S .. currentTurn - 1`.
+After a `welcome`, `S` is the URL's `from` when the relay accepts it (§1) and 0 otherwise; if `from = currentTurn`
+nothing is missing and the next TURN is a live one. Without a `welcome` it is a resync and `S` is 0. At `S = 0` the
 client builds tick 0 from the descriptor and runs them (ADR-0034). A client never loads state from the network.
+
+A resync follows a lost checkpoint vote, or a `HASH` or `caughtUp` for an AI-held slot that differs from the judged
+hash (at most once until the slot is handed back).
 
 The message still allows `data`, a base64 snapshot (at most 2 MiB decoded), because relays from before ADR-0034 send
 it. A client answers it with `snapshotRejected` (the received `tick` and `hash`) and waits for the next `resumeState`;

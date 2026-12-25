@@ -87,7 +87,7 @@ func TestBotHostIsLowestHumanAndHandsOver(t *testing.T) {
 	}
 
 	// The old host comes back and does not take the bots with it.
-	if _, err := r.Rejoin(resume(ws[0].ResumeToken)); err != nil {
+	if _, err := r.Rejoin(resume(ws[0].ResumeToken), 0); err != nil {
 		t.Fatal(err)
 	}
 	wantEvents(t, step(r, clk))
@@ -100,7 +100,7 @@ func TestBotHostIsLowestHumanAndHandsOver(t *testing.T) {
 func TestBotHostIsToldAgainOnResume(t *testing.T) {
 	r, clk, ws := coopRoom(t, Config{})
 	step(r, clk)
-	if _, err := r.Rejoin(resume(ws[0].ResumeToken)); err != nil {
+	if _, err := r.Rejoin(resume(ws[0].ResumeToken), 0); err != nil {
 		t.Fatal(err)
 	}
 	wantEvents(t, step(r, clk), [3]int{1, 0, 2}, [3]int{1, 0, 3})

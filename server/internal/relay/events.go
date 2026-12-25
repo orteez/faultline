@@ -37,6 +37,13 @@ type ResyncEvent struct {
 	CatchUp CatchUp
 }
 
+// KeptUnvotedEvent: nobody was left to judge Player's claim at Tick, and the
+// sim behind it was kept across a reconnect (ADR-0036 §2). For the log only.
+type KeptUnvotedEvent struct {
+	Player PlayerID
+	Tick   uint32
+}
+
 // EndEvent is the last event of a room. SetupMismatch means the tick-0 hashes
 // differed: clients get a reject instead of matchEnd.
 type EndEvent struct {
@@ -49,10 +56,11 @@ type EndEvent struct {
 // ReasonSetupMismatch is the end reason of a room that failed the tick-0 gate.
 const ReasonSetupMismatch = string(protocol.RejectSetupMismatch)
 
-func (StartEvent) isEvent()      {}
-func (TurnEvent) isEvent()       {}
-func (InputDelayEvent) isEvent() {}
-func (TakeoverEvent) isEvent()   {}
-func (DesyncEvent) isEvent()     {}
-func (ResyncEvent) isEvent()     {}
-func (EndEvent) isEvent()        {}
+func (StartEvent) isEvent()       {}
+func (TurnEvent) isEvent()        {}
+func (InputDelayEvent) isEvent()  {}
+func (TakeoverEvent) isEvent()    {}
+func (DesyncEvent) isEvent()      {}
+func (ResyncEvent) isEvent()      {}
+func (KeptUnvotedEvent) isEvent() {}
+func (EndEvent) isEvent()         {}

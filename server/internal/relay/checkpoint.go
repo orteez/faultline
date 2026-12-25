@@ -211,7 +211,7 @@ func (r *Room) resyncLocked(id PlayerID, s *slot, tick uint32) []Event {
 	if !s.connected {
 		return nil
 	}
-	s.rebuilding = true
+	s.rebuilding, s.servedFrom = true, 0
 	return []Event{ResyncEvent{Player: id, CatchUp: CatchUp{CurrentTurn: r.nextTurn}}}
 }
 
@@ -294,7 +294,12 @@ func (r *Room) claimLocked(id PlayerID, s *slot, tick, hash uint32) ([]Event, er
 		cp.judged, cp.hash = true, hash
 		cp.reports[id] = hash
 		r.judged = max(r.judged, tick)
-		return r.settleLocked(tick, hash), nil
+		var evs []Event
+		if s.servedFrom > 0 {
+			r.stats.KeptUnvoted++
+			evs = append(evs, KeptUnvotedEvent{Player: id, Tick: tick})
+		}
+		return append(evs, r.settleLocked(tick, hash)...), nil
 	}
 	return nil, nil
 }

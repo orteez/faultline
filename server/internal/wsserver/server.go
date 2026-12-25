@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -49,6 +50,7 @@ type MetricsSnapshot struct {
 	DesyncsTotal        uint64
 	RejectedHashes      uint64
 	ShortCheckpoints    uint64
+	KeptUnvoted         uint64
 	RoomsForming        int
 	RoomsRunning        int
 	RoomsEnded          int
@@ -289,6 +291,7 @@ func (m *match) releaseLocked(force bool) {
 	st := m.room.Stats()
 	s.released.RejectedHashes += st.RejectedHashes
 	s.released.ShortCheckpoints += st.ShortCheckpoints
+	s.released.KeptUnvoted += st.KeptUnvoted
 	for _, c := range m.conns {
 		c.finish(websocket.StatusNormalClosure, "match ended")
 	}
@@ -395,12 +398,14 @@ func (s *Server) Metrics() MetricsSnapshot {
 		DesyncsTotal:     s.desyncsTotal.Load(),
 		RejectedHashes:   s.released.RejectedHashes,
 		ShortCheckpoints: s.released.ShortCheckpoints,
+		KeptUnvoted:      s.released.KeptUnvoted,
 		Endings:          maps.Clone(s.endings),
 	}
 	for _, m := range s.matches {
 		st := m.room.Stats()
 		snap.RejectedHashes += st.RejectedHashes
 		snap.ShortCheckpoints += st.ShortCheckpoints
+		snap.KeptUnvoted += st.KeptUnvoted
 		switch m.room.Phase() {
 		case relay.PhaseForming:
 			snap.RoomsForming++
@@ -417,7 +422,20 @@ func (s *Server) Metrics() MetricsSnapshot {
 	return snap
 }
 
-// ServeHTTP handles /ws?match=ID.
+// parseFrom reads the optional from parameter (ADR-0036 §1). Anything but one
+// plain decimal asks for everything; a bad value is never refused.
+func parseFrom(values []string) uint32 {
+	if len(values) != 1 {
+		return 0
+	}
+	n, err := strconv.ParseUint(values[0], 10, 32)
+	if err != nil {
+		return 0
+	}
+	return uint32(n)
+}
+
+// ServeHTTP handles /ws?match=ID[&from=TURN].
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	matchID := r.URL.Query().Get("match")
 	if matchID == "" || len(matchID) > 64 {
@@ -444,7 +462,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(s.opts.MaxFrameBytes)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	s.handle(ctx, cancel, ws, matchID, queryPlayers)
+	s.handle(ctx, cancel, ws, matchID, queryPlayers, parseFrom(r.URL.Query()["from"]))
 }
 
 func writeJSON(ctx context.Context, ws *websocket.Conn, v any) error {
@@ -460,7 +478,7 @@ func (s *Server) reject(ctx context.Context, ws *websocket.Conn, reason protocol
 	_ = ws.Close(websocket.StatusCode(protocol.CloseCode(reason)), string(reason))
 }
 
-func (s *Server) handle(ctx context.Context, cancel context.CancelFunc, ws *websocket.Conn, matchID string, queryPlayers int) {
+func (s *Server) handle(ctx context.Context, cancel context.CancelFunc, ws *websocket.Conn, matchID string, queryPlayers int, from uint32) {
 	hctx, hcancel := context.WithTimeout(ctx, s.opts.HelloTimeout)
 	typ, data, err := ws.Read(hctx)
 	hcancel()
@@ -473,7 +491,7 @@ func (s *Server) handle(ctx context.Context, cancel context.CancelFunc, ws *webs
 		_ = ws.Close(websocket.StatusPolicyViolation, "bad hello")
 		return
 	}
-	m, c, err := s.attach(cancel, ws, matchID, queryPlayers, hello)
+	m, c, err := s.attach(cancel, ws, matchID, queryPlayers, from, hello)
 	if err != nil {
 		var reason protocol.RejectReason
 		if !errors.As(err, &reason) {
@@ -485,14 +503,14 @@ func (s *Server) handle(ctx context.Context, cancel context.CancelFunc, ws *webs
 		s.reject(ctx, ws, reason)
 		return
 	}
-	m.log.Info("connected", "player", c.id, "resume", hello.Resume, "spectator", c.spectator, "client", hello.ClientBuild)
+	m.log.Info("connected", "player", c.id, "resume", hello.Resume, "from", from, "spectator", c.spectator, "client", hello.ClientBuild)
 	go c.writer(ctx, m.room.TurnsFrom)
 	m.reader(ctx, c)
 	m.detach(c)
 }
 
 // attach admits a connection with its opening frames already queued.
-func (s *Server) attach(cancel context.CancelFunc, ws *websocket.Conn, matchID string, queryPlayers int, hello protocol.Hello) (*match, *conn, error) {
+func (s *Server) attach(cancel context.CancelFunc, ws *websocket.Conn, matchID string, queryPlayers int, from uint32, hello protocol.Hello) (*match, *conn, error) {
 	if hello.MatchID != "" && hello.MatchID != matchID {
 		return nil, nil, protocol.RejectMatchNotFound
 	}
@@ -552,7 +570,7 @@ func (s *Server) attach(cancel context.CancelFunc, ws *websocket.Conn, matchID s
 		if reason := m.room.CheckVersions(hello.Versions()); reason != "" {
 			return nil, nil, reason
 		}
-		cu, err := m.room.SpectatorCatchUp(uint32(s.opts.SpectatorDelayTicks))
+		cu, err := m.room.SpectatorCatchUp(uint32(s.opts.SpectatorDelayTicks), from)
 		if errors.Is(err, relay.ErrNotStarted) {
 			return nil, nil, protocol.RejectMatchNotFound
 		} else if err != nil {
@@ -564,7 +582,7 @@ func (s *Server) attach(cancel context.CancelFunc, ws *websocket.Conn, matchID s
 		c = s.newConn(ws, cancel, relay.PlayerID(relay.SpectatorPlayerID))
 		c.spectator = true
 	case resume:
-		cu, err := m.room.Rejoin(hello)
+		cu, err := m.room.Rejoin(hello, from)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -609,9 +627,9 @@ func marshalResumeState(currentTurn uint32) ([]byte, error) {
 	return json.Marshal(protocol.ResumeState{Type: "resumeState", CurrentTurn: currentTurn})
 }
 
-// catchUpItem is a resume or resync: the frames, then the turns from 0.
+// catchUpItem is a resume or resync: the frames, then the turns from cu.From.
 func catchUpItem(cu relay.CatchUp, welcome bool) (outItem, error) {
-	it := outItem{replay: true, upTo: cu.CurrentTurn}
+	it := outItem{replay: true, from: cu.From, upTo: cu.CurrentTurn}
 	if welcome {
 		f, err := textFrame(cu.Welcome)
 		if err != nil {
@@ -927,6 +945,8 @@ func (m *match) dispatch(evs []relay.Event) {
 			if c != nil {
 				c.enqueue(it)
 			}
+		case relay.KeptUnvotedEvent:
+			m.log.Warn("kept sim believed with nobody to judge it", "player", v.Player, "tick", v.Tick)
 		case relay.EndEvent:
 			m.ended(v)
 		}

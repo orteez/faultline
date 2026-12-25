@@ -53,7 +53,7 @@ func (m *holdMatch) hash(id PlayerID, tick uint32) []Event {
 func (m *holdMatch) reload(id PlayerID) {
 	m.t.Helper()
 	m.r.Disconnect(id)
-	c, err := m.r.Rejoin(resume(m.tokens[id]))
+	c, err := m.r.Rejoin(resume(m.tokens[id]), 0)
 	if err != nil {
 		m.t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package relay
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -176,33 +177,33 @@ func TestResumeTokens(t *testing.T) {
 	for _, bad := range []string{"", "00112233445566778899aabbccddeeff"} {
 		h := resume(bad)
 		h.PlayerID = 0 // ignored
-		if _, err := r.Rejoin(h); !errors.Is(err, protocol.RejectBadResumeToken) {
+		if _, err := r.Rejoin(h, 0); !errors.Is(err, protocol.RejectBadResumeToken) {
 			t.Fatalf("token %q: %v", bad, err)
 		}
 	}
-	second, err := r.Rejoin(resume(first))
+	second, err := r.Rejoin(resume(first), 0)
 	if err != nil || second.Welcome.PlayerID != 1 {
 		t.Fatalf("%+v %v", second.Welcome, err)
 	}
 	// The welcome was lost: the previous token still works.
-	third, err := r.Rejoin(resume(first))
+	third, err := r.Rejoin(resume(first), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Rejoin(resume(second.Welcome.ResumeToken)); !errors.Is(err, protocol.RejectBadResumeToken) {
+	if _, err := r.Rejoin(resume(second.Welcome.ResumeToken), 0); !errors.Is(err, protocol.RejectBadResumeToken) {
 		t.Fatalf("superseded token: %v", err)
 	}
 	r.Confirm(1)
-	if _, err := r.Rejoin(resume(first)); !errors.Is(err, protocol.RejectBadResumeToken) {
+	if _, err := r.Rejoin(resume(first), 0); !errors.Is(err, protocol.RejectBadResumeToken) {
 		t.Fatalf("old token after confirm: %v", err)
 	}
 	run(r, clk, 12000) // ten minutes later
-	if _, err := r.Rejoin(resume(third.Welcome.ResumeToken)); err != nil {
+	if _, err := r.Rejoin(resume(third.Welcome.ResumeToken), 0); err != nil {
 		t.Fatal(err)
 	}
 	bad := resume(third.Welcome.ResumeToken)
 	bad.SimVersion = 99
-	if _, err := r.Rejoin(bad); !errors.Is(err, protocol.RejectSimMismatch) {
+	if _, err := r.Rejoin(bad, 0); !errors.Is(err, protocol.RejectSimMismatch) {
 		t.Fatal(err)
 	}
 }
@@ -219,7 +220,7 @@ func TestHandBackWithoutSnapshot(t *testing.T) {
 		r.Disconnect(1)
 		run(r, clk, 30)
 		report(t, r, 30, 3)
-		c, err := r.Rejoin(resume(token))
+		c, err := r.Rejoin(resume(token), 0)
 		if err != nil || c.Welcome.StartTick != 0 || c.CurrentTurn != 30 {
 			t.Fatalf("rejoin %+v %v", c, err)
 		}
@@ -246,7 +247,7 @@ func TestHandBackWaitsForJudgement(t *testing.T) {
 	openGate(t, r)
 	r.Disconnect(1)
 	run(r, clk, 20)
-	if _, err := r.Rejoin(resume(token)); err != nil {
+	if _, err := r.Rejoin(resume(token), 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.CaughtUp(1, 20, 5); err != nil {
@@ -395,7 +396,7 @@ func TestLifecycleDeadlines(t *testing.T) {
 }
 
 func TestSpectatorCatchUp(t *testing.T) {
-	if _, err := NewRoom("u", Config{}, NewFakeClock(t0)).SpectatorCatchUp(10); !errors.Is(err, ErrNotStarted) {
+	if _, err := NewRoom("u", Config{}, NewFakeClock(t0)).SpectatorCatchUp(10, 0); !errors.Is(err, ErrNotStarted) {
 		t.Fatal(err)
 	}
 	r, clk := newStartedRoom(t, 2, Config{HashInterval: 5})
@@ -404,14 +405,14 @@ func TestSpectatorCatchUp(t *testing.T) {
 		run(r, clk, 5)
 		report(t, r, tick, tick, tick)
 	}
-	c, err := r.SpectatorCatchUp(4)
+	c, err := r.SpectatorCatchUp(4, 0)
 	if err != nil || c.CurrentTurn != 6 || c.Welcome.StartTick != 0 || c.Welcome.PlayerID != SpectatorPlayerID || c.Welcome.ResumeToken != "" {
 		t.Fatalf("%+v %v", c, err)
 	}
 	if len(r.TurnsFrom(make([]protocol.Turn, 0, 8), 0, 6)[2].Commands) != 1 {
 		t.Fatal("turn 2 is empty")
 	}
-	c, _ = r.SpectatorCatchUp(999)
+	c, _ = r.SpectatorCatchUp(999, 0)
 	if c.CurrentTurn != 0 {
 		t.Fatalf("%+v", c)
 	}
@@ -458,7 +459,7 @@ func (c *claimant) rejoin(t *testing.T) {
 	t.Helper()
 	c.r.Disconnect(1)
 	run(c.r, c.clk, 20)
-	cu, err := c.r.Rejoin(resume(c.token))
+	cu, err := c.r.Rejoin(resume(c.token), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -592,5 +593,78 @@ func TestLyingRivalCannotLockOrWin(t *testing.T) {
 	end := endOf(run(c.r, c.clk, 1000))
 	if end == nil || end.Reason != protocol.EndUnresolved || end.WinnerTeam != -1 {
 		t.Fatalf("end = %+v", end)
+	}
+}
+
+// ADR-0036 §1: the relay starts at from unless the slot is marked, and for a
+// spectator only up to the delayed position.
+func TestResumeFrom(t *testing.T) {
+	c := newClaimant(t)
+	at := func(from uint32) CatchUp {
+		t.Helper()
+		c.r.Disconnect(1)
+		cu, err := c.r.Rejoin(resume(c.token), from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.token = cu.Welcome.ResumeToken
+		return cu
+	}
+	n := c.r.NextTurn()
+	for from, want := range map[uint32]uint32{0: 0, 1: 1, n - 1: n - 1, n: n, n + 1: 0, math.MaxUint32: 0} {
+		if cu := at(from); cu.From != want || cu.CurrentTurn != n {
+			t.Fatalf("from %d of %d: %+v", from, n, cu)
+		}
+	}
+	// A resync lost with the socket still forces a rebuild: only a hand-back
+	// clears the mark.
+	tick := c.next()
+	if evs := c.claim(t, tick, 9, 3, false, true); resyncs(evs) != 1 {
+		t.Fatalf("events = %+v", evs)
+	}
+	for range 2 {
+		if cu := at(tick); cu.From != 0 {
+			t.Fatalf("marked slot: %+v", cu)
+		}
+	}
+	tick = c.next()
+	c.claim(t, tick, 3, 3, false, true)
+	if cu := at(tick); cu.From != tick {
+		t.Fatalf("after the hand-back: %+v", cu)
+	}
+	for from, want := range map[uint32]uint32{3: 3, tick - 8: tick - 8, tick - 7: 0} {
+		if cu, err := c.r.SpectatorCatchUp(8, from); err != nil || cu.From != want {
+			t.Fatalf("spectator from %d at %d: %+v %v", from, tick-8, cu, err)
+		}
+	}
+}
+
+// ADR-0036 §2: with every human AI-held the first to return is believed. The
+// relay counts it when that client kept its sim.
+func TestKeptUnvotedCounter(t *testing.T) {
+	for _, from := range []uint32{0, 5} {
+		clk := NewFakeClock(t0)
+		r := NewRoom("m", Config{HashInterval: 10, SilenceTimeout: 500 * time.Millisecond}, clk)
+		mustJoin(t, r)
+		token := mustJoin(t, r).ResumeToken
+		openGate(t, r)
+		run(r, clk, 10)
+		r.Disconnect(0)
+		r.Disconnect(1)
+		run(r, clk, 20)
+		if _, err := r.Rejoin(resume(token), from); err != nil {
+			t.Fatal(err)
+		}
+		evs, err := r.CaughtUp(1, 30, 3)
+		if err != nil || r.slots[1].ai {
+			t.Fatalf("not believed: %v %v", err, evs)
+		}
+		want := uint64(0)
+		if from > 0 {
+			want = 1
+		}
+		if got := r.Stats().KeptUnvoted; got != want || len(evs) != int(want) {
+			t.Fatalf("from %d: counted %d, events %+v", from, got, evs)
+		}
 	}
 }
