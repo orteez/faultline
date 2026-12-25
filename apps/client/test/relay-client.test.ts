@@ -820,6 +820,18 @@ describe("RelayClient keeps the sim (ADR-0036 §1)", () => {
     expect(t.client.gaveUp).toBe(false);
   });
 
+  it("rebuilds from turn 0 behind a resumeState with data, without waiting for another", () => {
+    const t = seated();
+    t.turn(0, 1, 2);
+    t.reconnect();
+    t.resumeState(8, "AAAA");
+    t.turn(0, 1);
+    expect(t.resumed.map((m) => m.data)).toEqual(["AAAA", null]);
+    expect(t.turns).toEqual([0, 1, 2, 0, 1]);
+    expect(t.client.resuming).toBe(false);
+    expect(t.kept).toEqual([]);
+  });
+
   it("does not take turns after a resumeState with data as an answer", () => {
     const t = seated();
     t.turn(0, 1, 2);

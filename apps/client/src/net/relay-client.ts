@@ -414,8 +414,8 @@ export class RelayClient {
   private hasWelcomed = false;
   private isReconnecting = false;
   private awaitingResume = false;
-  /** A `resumeState` with `data` was refused: its turns are not ours to run. */
-  private ignoringTurns = false;
+  /** A `resumeState` with `data` was refused: the turns that go with that state are not ours to run. */
+  private refused: ResumeStateControlMessage | null = null;
   /** The tick the next turn must have: turns reach `onTurn` in order, without a gap. Never stored. */
   private nextTick = 0;
   /** The `from` of this socket's URL; 0 when it has none. */
@@ -681,7 +681,7 @@ export class RelayClient {
     const ws = this.createSocket(url);
     ws.binaryType = "arraybuffer";
     this.socket = ws;
-    this.ignoringTurns = false;
+    this.refused = null;
 
     ws.onopen = () => {
       if (this.socket !== ws) return;
@@ -976,8 +976,8 @@ export class RelayClient {
         }
         this._lastTurnAtMs = this.now();
         // A relay from before ADR-0034: `onResume` refuses the state, and another `resumeState` follows.
-        this.ignoringTurns = resume.data !== null;
-        if (this.ignoringTurns) {
+        this.refused = resume.data !== null ? resume : null;
+        if (this.refused) {
           this.opts.onResume?.(resume);
           return;
         }
@@ -1052,7 +1052,13 @@ export class RelayClient {
     switch (msg.type) {
       case MsgType.Turn: {
         this._lastTurnAtMs = this.now();
-        if (this.ignoringTurns) break;
+        if (this.refused) {
+          if (msg.tick !== 0) break;
+          // Turn 0 means the whole match is coming: it is rebuilt from that, and no other `resumeState` is needed.
+          const meta = this.refused;
+          this.refused = null;
+          this.rebuildFrom({ ...meta, data: null });
+        }
         // Rule B (ADR-0036 §1). A failure meanwhile would have dropped this socket, so the sim is still good.
         if (this.undecided) {
           if (msg.tick === this.nextTick) this.keep(this.undecided);

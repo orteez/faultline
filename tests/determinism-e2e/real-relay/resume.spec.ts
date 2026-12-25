@@ -174,6 +174,7 @@ test("a dropped socket keeps the sim, and only a wrong or dead sim is rebuilt", 
   await expect.poll(aiHolds, { message: "AI takeover", timeout: 30_000 }).toBe(true);
   await spoiled;
   await expect.poll(rebuilds, { message: "resync after a wrong hash" }).toBe(1);
+  await guest.waitForMatchTick(await host.tick());
   await expectControl("after a wrong hash", 16);
   expect(await rebuilds()).toBe(1);
 
@@ -194,6 +195,10 @@ test("a dropped socket keeps the sim, and only a wrong or dead sim is rebuilt", 
     });
   }
   await expect.poll(rebuilds, { message: "rebuild after the killed step" }).toBe(2);
+  // The dead sim stopped short of this, so only the rebuilt one gets there.
+  const resumed = () => guest.links.slice(opened).find((l) => l.currentTurn !== null)?.currentTurn;
+  await expect.poll(resumed, { message: "resumed after the killed step" }).toBeTruthy();
+  await guest.waitForMatchTick(resumed() as number);
   await expectControl("after a killed step", 19);
   expect(await rebuilds()).toBe(2);
   expect(guest.links.slice(opened).map((l) => l.from)).toEqual([0]);
