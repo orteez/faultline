@@ -374,8 +374,35 @@ Steps 1 and 3 are independent and can be built in parallel. Client files are und
   control also needs a judged checkpoint, the hand-back turn, up to 4 ticks until the page sees it, and the order's own input delay:
   about 0.5 s in all on localhost. The 1.0 s limit leaves room for that, but not much for a slow link.
 - **Chosen, not measured:** the limits of 5, 10 and 15 s and the retry times.
-- **Unknown:** whether a browser delays new sockets after failures, how often loss bursts exceed 5 s, and how often and
+- **Unknown:** whether a browser delays new sockets after failures (Firefox does, see below), how often loss bursts exceed 5 s, and how often and
   for how long players drop.
+
+## Measured (2026-12-25)
+
+The acceptance run above, on the reference laptop (Ryzen 5 PRO 6650U), from about 30,000 turns on, 8 samples per row.
+Every sample kept its sim: no rebuilds, and all checkpoint hashes matched. The figures are median / worst in ms.
+
+| Browser | Drop | Open → control, first run (`68ce313`) | Open → control, second run (`1a1ab54`) | End of block → open, second run |
+| --- | --- | --- | --- | --- |
+| Chromium | 3 s | 200 / 219 | 215 / 265 | 1366 / 1962 |
+| Chromium | 10 s | 1281 / **2079** | 240 / 384 | 973 / 1901 |
+| Chromium | 12 s | 301 / 398 | 329 / 405 | 1549 / 1902 |
+| Firefox | 3 s | 239 / **2565** | 230 / 265 | 4165 / 6082 |
+| Firefox | 10 s | 417 / **1940** | 460 / 488 | 9630 / 11419 |
+| Firefox | 12 s | 382 / 474 | 368 / 464 | 6911 / 8744 |
+| WebKit | 3 s | 295 / 447 | 301 / 507 | 1347 / 1786 |
+| WebKit | 10 s | 1212 / **2340** | 445 / 501 | 1015 / 2335 |
+| WebKit | 12 s | 487 / **1066** | 453 / 671 | 1179 / 1838 |
+
+- **The first run failed:** 12 of 72 samples were over 1.0 s. At a takeover the newest checkpoint still waited for the
+  silent slot's own report, and the relay did not count it again without that slot. A player back just after the takeover
+  waited for the next checkpoint, up to 2.5 s.
+- **The relay now counts open checkpoints again after a takeover for silence** (PR #54). **The second run passed:** 72 of
+  72, the worst 671 ms.
+- **Firefox does delay new sockets after failures.** It took up to 11.4 s from the end of the block to the open, against
+  2.3 s for the others. No limit covers this wait, and the player sees "Reconnecting…" for all of it.
+- **Under ADR-0034's proxy B** (no limit, 3 samples per row, second run) the worst control times were 0.8 s in Chromium,
+  2.5 s in Firefox and 5.0 s in WebKit.
 
 ## Revisit when
 
