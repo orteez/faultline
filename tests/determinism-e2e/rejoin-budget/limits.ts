@@ -10,8 +10,8 @@ export const defaultDrops = (browser: string): number[] => [...DROPS, ...(EXTRA_
 /** The worst "Block end → open" allowed, in ms by drop length in s; a browser's own entries come first. */
 const OPEN_LIMITS_MS: Record<string, Record<number, number>> = {
   all: { 3: 3500, 10: 6000, 12: 6000 },
-  // The remedy of ADR-0039 adds `30: 8000`; until then the 30 s drop is only recorded.
-  firefox: {},
+  // By then Firefox holds `/ws` back, and every second attempt takes a new path instead (ADR-0039).
+  firefox: { 30: 8000 },
 };
 
 /** ADR-0036: no sample may take longer from open to control. It was set for these drops, so longer ones are only recorded. */

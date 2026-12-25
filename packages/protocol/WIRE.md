@@ -16,7 +16,12 @@ One WebSocket per player. Two frame kinds are used:
 - **Text frames** carry JSON control messages (handshake, lobby, errors). Rare, so readability wins.
 - **Binary frames** carry the hot path (commands, turns, hashes, pings). Exactly one message per frame.
 
-The URL is `/ws?match=ID`, with one optional parameter:
+The URL is `/ws?match=ID`. The relay serves the same endpoint, with the same handler and frames, on a second path,
+`/ws/<n>?match=ID`, and does not read `n` (ADR-0039). A client uses it only in turn with `/ws`, with an `n` it has not
+used before, so that a browser does not hold the attempt back for earlier failures. An older relay may refuse it (404):
+that costs a retry, never the connection.
+
+There is one optional parameter:
 
 - `from=F` (ADR-0036), sent with a resume or by a spectator that still holds its sim. `F` is the first tick the
   client has not received, as a plain decimal. The relay then starts the turns at `F` instead of 0 (§2.3). It
@@ -295,5 +300,6 @@ of old and new peers still works as before. A new command kind always needs a bu
 Only these need no bump, each with the proof that ADR-0013 §2 asks for:
 
 - an optional URL parameter (§1);
+- a second path for an endpoint that exists, used only in turn with the old path (§1);
 - a codec fix that changes no byte;
 - a new relay → client JSON type that every client of this version ignores, and whose loss changes only what is displayed.

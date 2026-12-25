@@ -81,7 +81,8 @@ The tool exits non-zero if any sample could not be taken, is not the kept-sim pa
 | Open → control, at most 1 s     | 3, 10, 12 s | All                                 |
 | Block end → open, at most 3.5 s | 3 s         | All                                 |
 | Block end → open, at most 6 s   | 10, 12 s    | All                                 |
-| None: recorded only             | 30 s        | Firefox (not sampled in the others) |
+| Block end → open, at most 8 s   | 30 s        | Firefox (not sampled in the others) |
+| Open → control: recorded only   | 30 s        | Firefox                             |
 
 The block end → open limits are for the worst sample; they are in `limits.ts`.
 
