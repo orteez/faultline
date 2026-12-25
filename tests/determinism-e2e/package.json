@@ -12,7 +12,8 @@
     "test:real-relay": "playwright test -c playwright.relay.config.ts",
     "test:real-relay:parallel": "node real-relay/parallel.ts",
     "test:desync-gate": "playwright test -c playwright.gate.config.ts",
-    "measure:rejoin": "node rejoin-budget/measure.ts"
+    "measure:rejoin": "node rejoin-budget/measure.ts",
+    "measure:rejoin-drop": "node rejoin-budget/drop.ts"
   },
   "dependencies": {
     "@faultline/arena": "workspace:*",
