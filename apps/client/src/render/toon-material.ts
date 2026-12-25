@@ -66,6 +66,7 @@ export function biomeLight(biome: BiomePalette): ToonLight {
 interface ToonOptions {
   fill: number;
   rim: boolean;
+  ramp: ToonRamp;
 }
 
 class ToonModel extends LightingModel {
@@ -80,13 +81,14 @@ class ToonModel extends LightingModel {
 
   override direct({ lightDirection, lightColor, reflectedLight }: Parameters<LightingModel["direct"]>[0]): void {
     const nDotL = clamp(dot(normalView, lightDirection as Node<"vec3">), 0, 1);
-    let ramp: Node<"float"> = float(RAMP.stops[0].value);
-    for (let i = 1; i < RAMP.stops.length; i++) {
-      const stop = RAMP.stops[i] as ToonRamp["stops"][number];
-      const step = stop.value - (RAMP.stops[i - 1] as ToonRamp["stops"][number]).value;
-      ramp = ramp.add(smoothstep(stop.at - RAMP.softness, stop.at + RAMP.softness, nDotL).mul(step));
+    const bands = this.opts.ramp;
+    let ramp: Node<"float"> = float(bands.stops[0].value);
+    for (let i = 1; i < bands.stops.length; i++) {
+      const stop = bands.stops[i] as ToonRamp["stops"][number];
+      const step = stop.value - (bands.stops[i - 1] as ToonRamp["stops"][number]).value;
+      ramp = ramp.add(smoothstep(stop.at - bands.softness, stop.at + bands.softness, nDotL).mul(step));
     }
-    const flat = rampValue(Math.sin((LIGHT_RIG.sunElevationDeg * Math.PI) / 180));
+    const flat = rampValue(Math.sin((LIGHT_RIG.sunElevationDeg * Math.PI) / 180), bands);
     const shadow = (lightColor as Node<"vec3">).r;
     const sunlit = max(ramp.div(flat), this.opts.fill).sub(this.opts.fill).mul(shadow);
     // Brightness is the ramp's; the hue goes from the cool fill to the warm sun as the sun's share grows.
@@ -97,9 +99,9 @@ class ToonModel extends LightingModel {
       const facing = clamp(dot(normalView, positionViewDirection), 0, 1);
       const rim = float(1)
         .sub(facing)
-        .pow(RAMP.rim.power)
-        .mul(RAMP.rim.strength * LIGHT_RIG.rimScale);
-      out = out.add(vec3(...toLinear(hexToRgb(RAMP.rim.color))).mul(rim.mul(shadow.mul(0.7).add(0.3))));
+        .pow(bands.rim.power)
+        .mul(bands.rim.strength * LIGHT_RIG.rimScale);
+      out = out.add(vec3(...toLinear(hexToRgb(bands.rim.color))).mul(rim.mul(shadow.mul(0.7).add(0.3))));
     }
     (reflectedLight as unknown as { directDiffuse: Node<"vec3"> }).directDiffuse.addAssign(out);
   }
@@ -121,13 +123,14 @@ class ToonMaterial extends MeshToonNodeMaterial {
 
   override customProgramCacheKey(): string {
     // The base key covers the material's own nodes: without it two toon materials would share one shader.
-    return `${super.customProgramCacheKey()}:toon:${this.light.sun}:${this.light.shade}:${this.opts.fill}:${this.opts.rim}`;
+    return `${super.customProgramCacheKey()}:toon:${this.light.sun}:${this.light.shade}:${this.opts.fill}:${this.opts.rim}:${this.opts.ramp.stops.map((s) => `${s.at},${s.value}`)}:${this.opts.ramp.rim.color}`;
   }
 }
 
-export function toonMaterial(light: ToonLight, kind: "terrain" | "unit"): MeshToonNodeMaterial {
+export function toonMaterial(light: ToonLight, kind: "terrain" | "unit", ramp: ToonRamp = RAMP): MeshToonNodeMaterial {
   return new ToonMaterial(light, {
     fill: kind === "unit" ? LIGHT_RIG.unitShadowFill : LIGHT_RIG.terrainShadowFill,
     rim: kind === "unit",
+    ramp,
   });
 }

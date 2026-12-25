@@ -8,6 +8,9 @@ export interface SnapEntity {
   x: number;
   z: number;
   hp?: number;
+  maxHp?: number;
+  def?: number;
+  flags?: number;
 }
 
 /** Builds a render snapshot (packages/sim snapshot layout) for tests. */
@@ -24,6 +27,9 @@ export function makeSnapshot(tick: number, entities: SnapEntity[]): Int32Array {
     s[o + SnapField.X] = Math.round(e.x * 65536);
     s[o + SnapField.Y] = Math.round(e.z * 65536);
     s[o + SnapField.Hp] = e.hp ?? 100;
+    s[o + SnapField.MaxHp] = e.maxHp ?? 0;
+    s[o + SnapField.Def] = e.def ?? 0;
+    s[o + SnapField.Flags] = e.flags ?? 0;
   });
   return s;
 }

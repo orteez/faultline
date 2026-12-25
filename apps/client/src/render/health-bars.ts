@@ -150,6 +150,8 @@ export class HealthBars {
     ground: GroundSampler,
     selectedIds: EntityIdSet,
     cameraQuat: Quaternion,
+    /** Top of what is drawn for each record above its ground (m): bars stay above it. */
+    tops?: Float32Array,
   ): void {
     const n = snapshot[1] as number;
     const bgArr = this.bgMesh.instanceMatrix.array as Float32Array;
@@ -180,7 +182,8 @@ export class HealthBars {
       const metrics = barMetrics(type, def);
       const w = metrics[0];
       const h = metrics[1];
-      const lift = (flags & SnapEntityFlag.Building) !== 0 ? metrics[2] * 0.65 : metrics[2];
+      const shape = (flags & SnapEntityFlag.Building) !== 0 ? metrics[2] * 0.65 : metrics[2];
+      const lift = Math.max(shape, (tops?.[i] ?? 0) + h);
 
       const x = interp.x[i] as number;
       const z = interp.z[i] as number;

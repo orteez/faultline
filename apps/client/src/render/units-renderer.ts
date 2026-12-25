@@ -1,14 +1,22 @@
 /**
- * Instanced unit rendering (FL-027, ADR-0007): one `InstancedMesh` per silhouette archetype
- * (10 archetypes total, well under the 16-draw budget), so every unit role, building class,
- * turret, dozer, hub, and titan has an unmistakable silhouette at RTS camera height.
+ * Instanced unit rendering (FL-027, ADR-0007). An entity is drawn with its 3D model (`model-table.ts`,
+ * one instanced draw per model and LOD) once that has loaded. Until then, and for defs without one, it is one
+ * of 10 procedural silhouette archetypes, again one `InstancedMesh` each.
  * Per-instance data: translation (interpolated, see `EntityInterpolator`), vertical scale
  * (`0.55` while under construction), and team colour from `@faultline/art-tokens`.
  * Only the used prefix of each instance buffer is uploaded.
  */
 import { BIOMES, TEAM_COLORS, type TeamPaletteId } from "@faultline/art-tokens";
 import { BUILDINGS, UNITS } from "@faultline/content";
-import { EntityType, MAX_ENTITIES, SNAPSHOT_HEADER, SNAPSHOT_STRIDE, SnapEntityFlag, SnapField } from "@faultline/sim";
+import {
+  EntityType,
+  MAX_ENTITIES,
+  NO_ENTITY,
+  SNAPSHOT_HEADER,
+  SNAPSHOT_STRIDE,
+  SnapEntityFlag,
+  SnapField,
+} from "@faultline/sim";
 import { attribute, float, max, mix, normalWorld, smoothstep, uv, vec3 } from "three/tsl";
 import {
   BoxGeometry,
@@ -23,8 +31,11 @@ import {
   type Object3D,
   PlaneGeometry,
 } from "three/webgpu";
+import { Facing, yawTowards } from "./facing.ts";
 import { InstanceBuckets } from "./instance-buckets.ts";
 import type { EntityInterpolator } from "./interpolation.ts";
+import type { ModelLibrary, ModelMesh } from "./model-library.ts";
+import { lodFor, modelFor } from "./model-table.ts";
 import { biomeLight, type ToonLight, toonMaterial } from "./toon-material.ts";
 
 const CONSTRUCTION_SCALE_Y = 0.55;
@@ -149,6 +160,14 @@ export function teamColorsLinear(palette: TeamPaletteId = "default"): Float32Arr
 /** World-space ground height (m) at world x/z (m). */
 export type GroundSampler = (x: number, z: number) => number;
 
+export interface UnitModels {
+  library: ModelLibrary;
+  /** The faction index of a player slot, or -1 while unknown. */
+  factionOf: (player: number) => number;
+  /** Map centre (m): newcomers face it. */
+  centre: readonly [number, number];
+}
+
 export class UnitsRenderer {
   readonly meshes: InstancedMesh[] = [];
   readonly buckets: InstanceBuckets;
@@ -164,8 +183,24 @@ export class UnitsRenderer {
   private readonly halfHeights: number[];
   private readonly hoverHeights: number[];
   private teamRgb: Float32Array;
+  private readonly models: UnitModels | undefined;
+  private readonly facing = new Facing();
+  /** Camera distance (m), which picks the LOD. */
+  viewDistance = 95;
+  /** By snapshot record: the top of the model drawn there above its ground (m), 0 for a procedural shape. */
+  readonly tops = new Float32Array(MAX_ENTITIES);
+  private readonly headings = new Float32Array(MAX_ENTITIES);
+  private readonly rowOfId = new Int32Array(MAX_ENTITIES).fill(-1);
+  /** Snapshot records per model mesh this frame. */
+  private readonly modelRecords = new Map<ModelMesh, number[]>();
 
-  constructor(parent: Object3D, palette: TeamPaletteId = "default", light: ToonLight = biomeLight(BIOMES.canyon)) {
+  constructor(
+    parent: Object3D,
+    palette: TeamPaletteId = "default",
+    light: ToonLight = biomeLight(BIOMES.canyon),
+    models?: UnitModels,
+  ) {
+    this.models = models;
     const material = toonMaterial(light, "unit");
     // Darker feet and sides, lighter tops: the placeholder shapes get volume, and team colour reads from above.
     const height = mix(float(0.76), float(1.14), attribute("lift", "float"));
@@ -215,26 +250,56 @@ export class UnitsRenderer {
     this.teamRgb = teamColorsLinear(palette);
   }
 
-  /** Instanced draws issued for units this frame (non-empty buckets). */
+  /** Instanced draws issued for units this frame (non-empty buckets and model meshes). */
   get drawCalls(): number {
-    return this.buckets.drawCount;
+    let n = this.buckets.drawCount;
+    for (const list of this.modelRecords.values()) if (list.length > 0) n++;
+    return n;
   }
 
   get instances(): number {
     let n = 0;
     for (const m of this.meshes) n += m.count;
+    for (const m of this.modelRecords.keys()) n += m.mesh.count;
     return n;
   }
 
   /** Rebuild instance buffers from `cur` with positions from `interp` (same record order). */
-  update(cur: Int32Array, interp: EntityInterpolator, ground: GroundSampler): void {
+  update(cur: Int32Array, interp: EntityInterpolator, ground: GroundSampler, dt = 1 / 60): void {
     const buckets = this.buckets;
     buckets.counts.fill(0);
     buckets.overflow = 0;
     buckets.unrendered = 0;
     const entityCount = cur[1] as number;
+    const models = this.models;
+    for (const list of this.modelRecords.values()) list.length = 0;
+    const lod = lodFor(this.viewDistance, entityCount);
+    if (models) this.indexIds(cur, entityCount);
     for (let i = 0; i < entityCount; i++) {
       const o = SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE;
+      this.tops[i] = 0;
+      if (models) {
+        const type = cur[o + SnapField.Type] as number;
+        const def = cur[o + SnapField.Def] as number;
+        const owner = cur[o + SnapField.Owner] as number;
+        const spec = modelFor(type, def, models.factionOf(owner));
+        if (spec) {
+          // Followed even before the model arrives, so that it appears already facing the right way.
+          this.headings[i] = this.heading(cur, interp, i, models.centre, dt);
+          const model = models.library.ready(spec, lod);
+          if (model) {
+            let list = this.modelRecords.get(model);
+            if (!list) {
+              list = [];
+              this.modelRecords.set(model, list);
+            }
+            if (list.length < model.mesh.instanceMatrix.count) {
+              list.push(i);
+              continue;
+            }
+          }
+        }
+      }
       const b = resolveArchetype(cur[o + SnapField.Type] as number, cur[o + SnapField.Def] as number);
       if (b < 0) {
         buckets.unrendered++;
@@ -287,18 +352,8 @@ export class UnitsRenderer {
         mat[m + 13] = ground(x, z) + half * scaleY + hover;
         mat[m + 14] = z;
         mat[m + 15] = 1;
-        if (this.blobsOn && blobs < MAX_ENTITIES) {
-          const r = this.blobRadii[b] as number;
-          const n = blobs++ * 16;
-          blob.fill(0, n, n + 16);
-          blob[n] = r;
-          blob[n + 5] = 1;
-          blob[n + 10] = r;
-          blob[n + 12] = x;
-          blob[n + 13] = ground(x, z) + 0.05;
-          blob[n + 14] = z;
-          blob[n + 15] = 1;
-        }
+        if (this.blobsOn && blobs < MAX_ENTITIES)
+          writeBlob(blob, blobs++, this.blobRadii[b] as number, x, ground(x, z), z);
         const owner = cur[o + SnapField.Owner] as number;
         const t = ((owner % teams) + teams) % teams;
         col[k * 3] = team[t * 3] as number;
@@ -312,12 +367,81 @@ export class UnitsRenderer {
         markPrefix(mesh.instanceColor as InstancedBufferAttribute, count * 3);
       }
     }
+    for (const [model, list] of this.modelRecords) {
+      const { mesh, spec, team: teamAttr } = model;
+      const mat = mesh.instanceMatrix.array as Float32Array;
+      const col = teamAttr.array as Float32Array;
+      for (let k = 0; k < list.length; k++) {
+        const i = list[k] as number;
+        const o = SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE;
+        const x = interp.x[i] as number;
+        const z = interp.z[i] as number;
+        const y = ground(x, z);
+        const flags = cur[o + SnapField.Flags] as number;
+        const scaleY = (flags & SnapEntityFlag.Building) !== 0 ? CONSTRUCTION_SCALE_Y : 1;
+        writeModelMatrix(mat, k, this.headings[i] as number, spec.scale, scaleY, x, y + spec.hover, z);
+        this.tops[i] = spec.hover + (model.top - spec.hover) * scaleY;
+        if (this.blobsOn && blobs < MAX_ENTITIES) {
+          const b = resolveArchetype(cur[o + SnapField.Type] as number, cur[o + SnapField.Def] as number);
+          writeBlob(blob, blobs++, this.blobRadii[b] as number, x, y, z);
+        }
+        const owner = cur[o + SnapField.Owner] as number;
+        const t = ((owner % teams) + teams) % teams;
+        col[k * 3] = team[t * 3] as number;
+        col[k * 3 + 1] = team[t * 3 + 1] as number;
+        col[k * 3 + 2] = team[t * 3 + 2] as number;
+      }
+      mesh.count = list.length;
+      mesh.visible = list.length > 0;
+      if (list.length > 0) {
+        markPrefix(mesh.instanceMatrix, list.length * 16);
+        markPrefix(teamAttr, list.length * 3);
+      }
+    }
     this.blobs.count = blobs;
     this.blobs.visible = blobs > 0;
     if (blobs > 0) markPrefix(this.blobs.instanceMatrix, blobs * 16);
   }
 
+  private indexIds(cur: Int32Array, count: number): void {
+    this.rowOfId.fill(-1);
+    for (let i = 0; i < count; i++) {
+      const id = cur[SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE + SnapField.Id] as number;
+      if (id >= 0 && id < this.rowOfId.length) this.rowOfId[id] = i;
+    }
+  }
+
+  /** The yaw of the entity in record `i`: at its target, along its movement, or as it was. */
+  private heading(
+    cur: Int32Array,
+    interp: EntityInterpolator,
+    i: number,
+    centre: readonly [number, number],
+    dt: number,
+  ): number {
+    const o = SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE;
+    const type = cur[o + SnapField.Type] as number;
+    const x = interp.x[i] as number;
+    const z = interp.z[i] as number;
+    const target = cur[o + SnapField.TargetId] as number;
+    const row = target !== NO_ENTITY && target >= 0 ? (this.rowOfId[target] ?? -1) : -1;
+    const mobile = type === EntityType.Unit || type === EntityType.Dozer;
+    return this.facing.update(
+      cur[o + SnapField.Id] as number,
+      (type << 24) | ((cur[o + SnapField.Def] as number) << 8) | (cur[o + SnapField.Owner] as number),
+      x,
+      z,
+      row >= 0 ? (interp.x[row] as number) : Number.NaN,
+      row >= 0 ? (interp.z[row] as number) : Number.NaN,
+      // Structures show their front to the default camera.
+      mobile ? yawTowards(centre[0] - x, centre[1] - z) : 0,
+      dt,
+    );
+  }
+
   dispose(): void {
+    this.models?.library.dispose();
+    this.modelRecords.clear();
     for (const m of this.meshes) {
       m.removeFromParent();
       m.geometry.dispose();
@@ -329,6 +453,43 @@ export class UnitsRenderer {
     this.blobs.dispose();
     this.blobMaterial.dispose();
   }
+}
+
+/** Instance matrix `k`: turned `yaw` about +Y, scaled (height also by `scaleY`), at (x, y, z). Column-major. */
+export function writeModelMatrix(
+  out: Float32Array,
+  k: number,
+  yaw: number,
+  scale: number,
+  scaleY: number,
+  x: number,
+  y: number,
+  z: number,
+): void {
+  const c = Math.cos(yaw) * scale;
+  const s = Math.sin(yaw) * scale;
+  const m = k * 16;
+  out[m] = c;
+  out[m + 1] = 0;
+  out[m + 2] = -s;
+  out[m + 3] = 0;
+  out[m + 4] = 0;
+  out[m + 5] = scale * scaleY;
+  out[m + 6] = 0;
+  out[m + 7] = 0;
+  out[m + 8] = s;
+  out[m + 9] = 0;
+  out[m + 10] = c;
+  out[m + 11] = 0;
+  out[m + 12] = x;
+  out[m + 13] = y;
+  out[m + 14] = z;
+  out[m + 15] = 1;
+}
+
+/** Blob shadow `k`: a disc of radius `r` just above the ground. */
+function writeBlob(out: Float32Array, k: number, r: number, x: number, y: number, z: number): void {
+  writeModelMatrix(out, k, 0, r, 1 / r, x, y + 0.05, z);
 }
 
 function markPrefix(attr: InstancedBufferAttribute, floats: number): void {
