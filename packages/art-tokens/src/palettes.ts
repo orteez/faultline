@@ -143,6 +143,8 @@ export interface BiomePalette {
   readonly fog: Hex;
   /** Light on sunlit flat ground; 1 shows albedo unchanged. Pale biomes stay below it so height bands do not clip. */
   readonly exposure: number;
+  /** Overrides `LIGHT_RIG.shadeTint` where its blue shadows would swamp the biome. */
+  readonly shadeTint?: number;
 }
 
 export const BIOMES: Readonly<Record<BiomeId, BiomePalette>> = {
@@ -180,13 +182,14 @@ export const BIOMES: Readonly<Record<BiomeId, BiomePalette>> = {
       crystal: "#c38bff",
     },
     dugEarth: "#2f2230",
-    strata: ["#2e2440", "#3f2f57", "#5a3f6e", "#6d5a8a", "#4f7a7a", "#5f9a8a", "#8a7aa8", "#b7a6d6"],
+    strata: ["#6b5482", "#7d6296", "#9274ac", "#a48fc0", "#6a9c9a", "#7fbba8", "#ab9ac8", "#cdbde8"],
     sky: "#6a5a9e",
     ambient: "#7f8fd0",
     sun: "#ffc59e",
     sunIntensity: 2.2,
     fog: "#7d6aa0",
     exposure: 0.86,
+    shadeTint: 0.55,
   },
   snow: {
     id: "snow",
@@ -208,6 +211,7 @@ export const BIOMES: Readonly<Record<BiomeId, BiomePalette>> = {
     sunIntensity: 3.2,
     fog: "#e3eef8",
     exposure: 0.82,
+    shadeTint: 0.55,
   },
   ruins: {
     id: "ruins",

@@ -16,6 +16,8 @@ export const LEVEL_HEIGHT = 1.25; // metres of rendered height per level
 /** Height levels 0..MAX_LEVEL (sim MAX_HEIGHT). */
 export const MAX_LEVEL = 7;
 
+/** Sim TerrainType.Water. */
+const TERRAIN_WATER = 2;
 /** World flag bit for bedrock lanes (sim CellFlag.Bedrock). */
 const FLAG_BEDROCK = 1;
 /** World flag bit for ramps (sim CellFlag.Ramp). */
@@ -35,6 +37,8 @@ export interface ChunkGeometry {
   normals: Float32Array;
   colors: Float32Array;
   indices: Uint32Array;
+  /** Index at which the water tops begin: everything before it is land and walls. */
+  waterStart: number;
 }
 
 /** Precomputed linear-RGB colours for one biome. */
@@ -165,6 +169,10 @@ export function buildChunkGeometry(
   const colors = new Float32Array(quads * 12);
   const indices = new Uint32Array(quads * 6);
   let q = 0;
+  // Water tops are indexed from the back, so that each material gets one run of indices.
+  let landIndex = 0;
+  let waterIndex = indices.length;
+  let water = false;
   const quad = (
     ax: number,
     ay: number,
@@ -205,7 +213,11 @@ export function buildChunkGeometry(
       colors[p + k + 2] = c[2];
     }
     const v = q * 4;
-    const i = q * 6;
+    let i = landIndex;
+    if (water) {
+      waterIndex -= 6;
+      i = waterIndex;
+    } else landIndex += 6;
     indices[i] = v;
     indices[i + 1] = v + 1;
     indices[i + 2] = v + 2;
@@ -224,8 +236,10 @@ export function buildChunkGeometry(
       const wx = x * W;
       const wz = y * W;
       // Top face (counter-clockwise seen from +Y).
+      water = view.terrain[cell] === TERRAIN_WATER;
       quad(wx, top, wz, wx, top, wz + W, wx + W, top, wz + W, wx + W, top, wz, 0, 1, 0, topColor(view, cell, palette));
 
+      water = false;
       // Walls toward lower neighbours, one quad per level so strata show.
       for (let s = 0; s < 4; s++) {
         const sx = SIDE_DX[s];
@@ -244,5 +258,5 @@ export function buildChunkGeometry(
       }
     }
   }
-  return { positions, normals, colors, indices };
+  return { positions, normals, colors, indices, waterStart: landIndex };
 }

@@ -5,7 +5,7 @@
  * so they can be unit tested directly. `CombatVfx` drives pooled meshes with minimal GPU draws
  * and zero per-frame allocations inside `update`.
  */
-import { LEADERS, type LeaderId, RELATION_COLORS, type TeamPaletteId, UI, VFX } from "@faultline/art-tokens";
+import { LEADERS, type LeaderId, type TeamPaletteId, UI, VFX } from "@faultline/art-tokens";
 import { UNITS } from "@faultline/content";
 import {
   EntityType,
@@ -19,9 +19,11 @@ import {
 } from "@faultline/sim";
 import {
   BoxGeometry,
+  BufferGeometry,
   CircleGeometry,
   Color,
   CylinderGeometry,
+  Float32BufferAttribute,
   InstancedBufferAttribute,
   InstancedMesh,
   Matrix4,
@@ -212,6 +214,39 @@ function muzzleLift(type: number, def: number): number {
   }
 }
 
+/**
+ * The capture ring, dark at both rims so that it stands out on pale and dark ground alike. Its colour is the
+ * vertex brightness times the material's, so an owned ring keeps dark rims too.
+ */
+function outlinedRing(): BufferGeometry {
+  const radii = [0.83, 0.87, 0.97, 1.0];
+  const shades = [0.04, 1, 0.04];
+  const segments = 48;
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  for (let band = 0; band < shades.length; band++) {
+    const base = positions.length / 3;
+    const shade = shades[band] as number;
+    for (let i = 0; i <= segments; i++) {
+      const a = (i / segments) * Math.PI * 2;
+      for (const r of [radii[band] as number, radii[band + 1] as number]) {
+        positions.push(Math.cos(a) * r, 0, -Math.sin(a) * r);
+        colors.push(shade, shade, shade);
+      }
+    }
+    for (let i = 0; i < segments; i++) {
+      const v = base + i * 2;
+      indices.push(v, v + 1, v + 3, v, v + 3, v + 2);
+    }
+  }
+  const geo = new BufferGeometry();
+  geo.setAttribute("position", new Float32BufferAttribute(positions, 3));
+  geo.setAttribute("color", new Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
 interface ControlPointVisual {
   ring: Mesh;
   progress: Mesh;
@@ -239,7 +274,7 @@ export class CombatVfx {
   private readonly tracerMat: MeshBasicNodeMaterial;
   private readonly tracerColorAttr: InstancedBufferAttribute;
 
-  private readonly cpRingGeom: RingGeometry;
+  private readonly cpRingGeom: BufferGeometry;
   private readonly cpDiscGeom: CircleGeometry;
   private readonly cpSpireGeom: CylinderGeometry;
 
@@ -250,7 +285,7 @@ export class CombatVfx {
   private readonly teleDiscGeom: CircleGeometry;
 
   private readonly idToIndex = new Int32Array(MAX_ENTITIES).fill(-1);
-  private readonly neutralColor = new Color(RELATION_COLORS.neutral);
+  private readonly neutralColor = new Color(UI.text);
   private readonly zAxis = new Vector3(0, 0, 1);
   private readonly dir = new Vector3();
   private readonly pos = new Vector3();
@@ -285,8 +320,7 @@ export class CombatVfx {
     parent.add(this.tracerMesh);
 
     // 2. Control point beacon pool (5 points).
-    this.cpRingGeom = new RingGeometry(0.88, 1.0, 36);
-    this.cpRingGeom.rotateX(-Math.PI / 2);
+    this.cpRingGeom = outlinedRing();
     this.cpDiscGeom = new CircleGeometry(0.86, 36);
     this.cpDiscGeom.rotateX(-Math.PI / 2);
     this.cpSpireGeom = new CylinderGeometry(0.28, 0.72, SPIRE_HEIGHT, 8);
@@ -294,8 +328,9 @@ export class CombatVfx {
       const ringMat = new MeshBasicNodeMaterial({
         color: this.neutralColor,
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.95,
         depthWrite: false,
+        vertexColors: true,
       });
       const progressMat = new MeshBasicNodeMaterial({
         color: this.neutralColor,

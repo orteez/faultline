@@ -1083,10 +1083,11 @@ export async function startGame(
     }
     interp.update(pair.from, shown, pair.alpha);
     units.setBlobShadows(lighting.level === "off");
+    terrain.setDetail(lighting.level === "high");
     units.update(shown, interp, groundAt);
     healthBars.update(shown, interp, groundAt, input.selection, camera.quaternion);
     combatVfx.update(dt, shown, interp, groundAt, shownState, settings.teamPalette);
-    terrain.update(now);
+    terrain.update(now, rts.settings.reducedMotion);
 
     // Throttled combat audio cue when any unit is actively firing.
     const count = shown[1] ?? 0;
