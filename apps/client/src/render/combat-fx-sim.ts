@@ -237,10 +237,13 @@ export class FlashGate {
 }
 
 const linear = (hex: string): Rgb => toLinear(hexToRgb(hex));
+const between = (a: Rgb, b: Rgb): Rgb => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
 
 interface BlastColors {
   core: Rgb;
   hot: Rgb;
+  /** The darker lumps of the fireball: never the pure shock red, which reads as a red team's unit. */
+  deep: Rgb;
   shock: Rgb;
   smoke: readonly [Rgb, Rgb];
   chunks: readonly [Rgb, Rgb];
@@ -251,6 +254,7 @@ export const BLAST_COLORS: Readonly<Record<FactionId, BlastColors>> = {
   vanguard: {
     core: linear(LEADERS.terra.core),
     hot: linear(LEADERS.terra.signature),
+    deep: between(linear(LEADERS.terra.signature), linear(LEADERS.rook.signature)),
     shock: linear(LEADERS.rook.signature),
     smoke: [linear(LEADERS.rook.residue), linear(LEADERS.terra.residue)],
     chunks: [linear(FACTIONS.vanguard.dark), linear(FACTIONS.vanguard.primary)],
@@ -258,6 +262,7 @@ export const BLAST_COLORS: Readonly<Record<FactionId, BlastColors>> = {
   verdant: {
     core: linear(FACTIONS.verdant.energy),
     hot: linear(LEADERS.sylva.signature),
+    deep: linear(FACTIONS.verdant.secondary),
     shock: linear(FACTIONS.verdant.secondary),
     smoke: [linear(LEADERS.sylva.residue), linear(LEADERS.vex.residue)],
     chunks: [linear(FACTIONS.verdant.primary), linear(FACTIONS.verdant.secondary)],
@@ -352,7 +357,7 @@ export class CombatFxSim {
         const s = this.scatter(R * 0.5, R * 1.6, R * 1.4);
         s.gravity = organic ? 9 : 0;
         s.drag = 5;
-        const color = i === 0 && flash ? c.core : i % 3 === 2 ? c.shock : c.hot;
+        const color = i === 0 && flash ? c.core : i % 3 === 2 ? c.deep : c.hot;
         const big = R * (i === 0 ? 0.62 : 0.34 + this.rand() * 0.2);
         this.emit(this.solid, x, y + R * 0.45, z, big, 0.26 + this.rand() * 0.2 + size * 0.03, color, 1);
       }
