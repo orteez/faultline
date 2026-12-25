@@ -1,6 +1,10 @@
 package relay
 
-import "github.com/orteez/faultline/server/internal/protocol"
+import (
+	"time"
+
+	"github.com/orteez/faultline/server/internal/protocol"
+)
 
 // Event is something the transport must deliver, in order.
 type Event interface{ isEvent() }
@@ -23,6 +27,13 @@ type TakeoverEvent struct {
 	Player PlayerID
 	Tick   uint32
 	Reason string
+}
+
+// QuietEvent: Player has been silent for a while and the AI takes over in
+// TakeoverIn. It is for players only, and nothing depends on it (ADR-0038).
+type QuietEvent struct {
+	Player     PlayerID
+	TakeoverIn time.Duration
 }
 
 // DesyncEvent: state hashes disagree at Tick.
@@ -60,6 +71,7 @@ func (StartEvent) isEvent()       {}
 func (TurnEvent) isEvent()        {}
 func (InputDelayEvent) isEvent()  {}
 func (TakeoverEvent) isEvent()    {}
+func (QuietEvent) isEvent()       {}
 func (DesyncEvent) isEvent()      {}
 func (ResyncEvent) isEvent()      {}
 func (KeptUnvotedEvent) isEvent() {}

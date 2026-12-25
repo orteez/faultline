@@ -30,6 +30,12 @@ type PlayerID uint8
 // SpectatorPlayerID is the reserved playerId sent in Welcome frames to read-only spectators.
 const SpectatorPlayerID uint8 = 0xFE
 
+// A silent player is announced to the others (ADR-0038).
+const (
+	quietAfter = 3 * time.Second // silent this long -> first notice
+	quietEvery = time.Second     // at most one notice per slot in this long
+)
+
 // AnySlot lets Join pick the next unclaimed human slot (unverified dev only).
 const AnySlot = -1
 
@@ -185,6 +191,7 @@ type slot struct {
 	// that it is level with the match (see levelLocked).
 	rebuilding bool
 	lastSeen   time.Time
+	noticedAt  time.Time // newest QuietEvent for this slot
 	bucket     *tokenBucket
 	rtts       []time.Duration // last rttWindow RTT samples, oldest first
 	logBytes   int
@@ -823,6 +830,8 @@ func (r *Room) Tick() []Event {
 		}
 	}
 	evs = append(evs, r.hostBotsLocked()...)
+	// After the checkpoints, which can end the match or give a slot to the AI.
+	evs = append(evs, r.quietLocked(now)...)
 
 	// System commands travel before player commands of the same turn.
 	turn := protocol.Turn{Tick: r.nextTurn, Commands: append(r.system, r.pending[r.nextTurn]...)}
@@ -837,6 +846,21 @@ func (r *Room) Tick() []Event {
 	evs = append(evs, TurnEvent{Turn: turn})
 	r.nextTurn++
 	r.stats.Turns++
+	return evs
+}
+
+// quietLocked returns the notices due for the slots that have gone silent. A
+// closed socket makes no difference: most such clients are back within a second.
+func (r *Room) quietLocked(now time.Time) []Event {
+	var evs []Event
+	for i, s := range r.slots {
+		silent := now.Sub(s.lastSeen)
+		if !s.claimed || s.ai || silent < quietAfter || now.Sub(s.noticedAt) < quietEvery {
+			continue
+		}
+		s.noticedAt = now
+		evs = append(evs, QuietEvent{Player: PlayerID(i), TakeoverIn: max(r.cfg.SilenceTimeout-silent, 0)})
+	}
 	return evs
 }
 

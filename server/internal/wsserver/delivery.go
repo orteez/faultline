@@ -126,8 +126,9 @@ func (c *conn) release(upTo uint32) {
 
 func (c *conn) send(f ...outFrame) { c.enqueue(outItem{frames: f}) }
 
-// sendDroppable queues a frame nothing depends on (a ping) only while the
-// queue is less than half full, so pings can never get a client disconnected.
+// sendDroppable queues a frame nothing depends on (a ping, a quiet notice) only
+// while the queue is less than half full, so such frames can never get a client
+// disconnected.
 func (c *conn) sendDroppable(f outFrame) {
 	c.mu.Lock()
 	room := len(c.queue) < c.maxQueue/2

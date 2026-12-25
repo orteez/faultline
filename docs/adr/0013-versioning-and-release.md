@@ -36,7 +36,7 @@ breaking account or progression changes.
 | Constant | Where | Bump when |
 |---|---|---|
 | `SIM_VERSION` (u16) | `packages/sim/src/version.ts` | **Any** change that can alter a state hash given the same seed and commands: sim code, fixed-point math, PRNG use, iteration order, pathing |
-| `PROTOCOL_VERSION` (u16) | `packages/protocol/src/version.ts` and `server/internal/protocol/version.go` | Any wire format change (fields, message types, encoding) |
+| `PROTOCOL_VERSION` (u16) | `packages/protocol/src/version.ts` and `server/internal/protocol/version.go` | Any wire format change (fields, message types, encoding), except as listed below |
 | `CONTENT_VERSION` (u32) | generated hash (ADR-0012) | Automatically, whenever content data changes |
 
 Together they form the **version triple**. Rules:
@@ -45,15 +45,19 @@ Together they form the **version triple**. Rules:
 - A CI "determinism guard" replays 20 golden replays. If any hash changes and `SIM_VERSION` was not bumped, the build fails.
   If `SIM_VERSION` was bumped, the golden hashes are regenerated in the same PR.
 - The triple is orthogonal to SemVer: a PATCH may bump CONTENT_VERSION, and a MINOR may bump none.
-- *Amended 2026-12-24 by [ADR-0036](0036-keep-the-running-sim-across-a-socket-drop.md).* One exception for `PROTOCOL_VERSION`: an optional relay URL
-  parameter needs no bump if either side may leave it out or ignore it, and every mix of old and new peers still works.
-  It is still a protocol change: `WIRE.md` documents it, and tests cover both mixes. JSON fields, message types and binary
-  layout always need a bump.
-- *Amended 2026-12-24.* A fix inside the Go codec that changes no wire byte, such as a bounds check, needs no bump. The
-  guard accepts it only if `server/internal/protocol/protocol.go` is the only wire file changed, every commit that touches
-  it ends with the trailer `Wire-Format: unchanged`, and the vectors and their tests (`testdata/`, `golden_test.go`,
-  `contract_test.go`) are untouched, so CI's Go job proves the bytes against the old vectors. The trailer is a claim for
-  the reviewer to check: the vectors do not cover every malformed frame.
+- *Amended 2026-12-25 by [ADR-0038](0038-tell-players-when-another-player-goes-silent.md), replacing two amendments of 2026-12-24.*
+  **`PROTOCOL_VERSION` separates peers that cannot work together. Every wire change bumps it, unless every mix of old and
+  new peers still works as before.** Only these qualify, each with its own proof:
+  - **(a) An optional URL parameter** that either side may leave out or ignore
+    ([ADR-0036](0036-keep-the-running-sim-across-a-socket-drop.md)). *Proof:* `WIRE.md` documents it, and tests cover both mixes.
+  - **(b) A codec fix that changes no byte,** such as a bounds check. *Proof:* every commit that touches the codec has the
+    trailer `Wire-Format: unchanged`, and the vectors and their tests are untouched, so CI proves the bytes against the old
+    vectors. They do not cover every malformed frame, so the reviewer checks the claim. The guard accepts this for
+    `server/internal/protocol/protocol.go`, `control.go` and `control.ts`.
+  - **(c) A new relay→client JSON type** that every client of this version ignores, and whose loss changes only what is
+    displayed. *Proof:* a test that clients ignore unknown types, unchanged old vectors, and the trailer
+    `Wire-Format: ignorable-message`, which the guard accepts for `control.go` and `control.ts`. The reviewer checks that
+    only the display depends on it.
 
 ### 3. Commits, changesets, tags
 

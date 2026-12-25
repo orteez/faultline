@@ -32,6 +32,14 @@
     {
       "name": "bot_host_end",
       "json": "{\"type\":\"botHostEnd\",\"slot\":3}"
+    },
+    {
+      "name": "player_quiet",
+      "json": "{\"type\":\"playerQuiet\",\"slot\":1,\"takeoverInMs\":6980}"
+    },
+    {
+      "name": "player_quiet_zero",
+      "json": "{\"type\":\"playerQuiet\",\"slot\":7,\"takeoverInMs\":0}"
     }
   ],
   "invalid": [
@@ -94,6 +102,22 @@
     {
       "name": "bot_host_end_no_slot",
       "json": "{\"type\":\"botHostEnd\"}"
+    },
+    {
+      "name": "player_quiet_bad_slot",
+      "json": "{\"type\":\"playerQuiet\",\"slot\":8,\"takeoverInMs\":1}"
+    },
+    {
+      "name": "player_quiet_negative_ms",
+      "json": "{\"type\":\"playerQuiet\",\"slot\":1,\"takeoverInMs\":-1}"
+    },
+    {
+      "name": "player_quiet_fraction_ms",
+      "json": "{\"type\":\"playerQuiet\",\"slot\":1,\"takeoverInMs\":1.5}"
+    },
+    {
+      "name": "player_quiet_no_ms",
+      "json": "{\"type\":\"playerQuiet\",\"slot\":1}"
     }
   ]
 }

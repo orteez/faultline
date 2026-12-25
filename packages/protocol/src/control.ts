@@ -86,6 +86,13 @@ export interface BotHostEndControlMessage {
   slot: number;
 }
 
+/** relay → client (ADR-0038). `slot` has been silent; the AI takes over in `takeoverInMs`. Display only. */
+export interface PlayerQuietControlMessage {
+  type: "playerQuiet";
+  slot: number;
+  takeoverInMs: number;
+}
+
 export type CheckedControlMessage =
   | BotHostControlMessage
   | BotHostEndControlMessage
@@ -93,7 +100,8 @@ export type CheckedControlMessage =
   | SnapshotRejectedControlMessage
   | CaughtUpControlMessage
   | MatchResultControlMessage
-  | MatchEndControlMessage;
+  | MatchEndControlMessage
+  | PlayerQuietControlMessage;
 
 /** Strictly parses the control messages above. Unknown keys are ignored. */
 export function parseControlMessage(text: string): CheckedControlMessage {
@@ -163,6 +171,8 @@ export function parseControlMessage(text: string): CheckedControlMessage {
     }
     case "botHostEnd":
       return { type: m.type, slot: int("slot", 0, 7) };
+    case "playerQuiet":
+      return { type: m.type, slot: int("slot", 0, 7), takeoverInMs: int("takeoverInMs") };
     default:
       throw new ProtocolError(`unknown control type ${String(m.type)}`);
   }

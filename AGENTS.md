@@ -88,11 +88,11 @@ Every client runs the same simulation from the same commands. Any divergence is 
 | Constant                                                                                   | Bump when                                                                                                                                | How to verify                                                                                   |
 | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `SIM_VERSION` (`packages/sim/src/constants.ts`)                                            | **Any** change that can alter a state hash for the same seed and commands: sim or fixed code, constants, LUTs, PRNG use, iteration order | `pnpm fl golden check` fails → bump, then `pnpm fl golden update` in the same PR                |
-| `PROTOCOL_VERSION` (`packages/protocol/src/version.ts` **and** `server/internal/protocol`) | Any change to wire bytes (fields, message types, encoding)                                                                               | Regenerate the protocol golden vectors, then `go test ./...`                                    |
+| `PROTOCOL_VERSION` (`packages/protocol/src/version.ts` **and** `server/internal/protocol`) | Any wire change, unless every mix of old and new peers still works as before (only the cases in ADR-0013 §2)                             | Regenerate the protocol golden vectors, then `go test ./...`                                    |
 | `CONTENT_VERSION`                                                                          | Never by hand: it is a hash of the content data                                                                                          | `pnpm fl content diff origin/main`; run `pnpm fl golden update` if goldens record the old value |
 
 `pnpm fl versions check --base origin/main` enforces all three. It ignores comment-only and formatting-only edits.
-A Go codec fix that changes no wire byte can use the `Wire-Format: unchanged` commit trailer instead of a bump (ADR-0013 §2).
+A Go codec fix that changes no wire byte needs the commit trailer `Wire-Format: unchanged` instead of a bump (ADR-0013 §2).
 
 ## Contract-first package boundaries
 
