@@ -13,7 +13,7 @@ test("a break in drawing is not counted as a frame's time", async ({ page }) => 
     undefined,
     { timeout: 60_000 },
   );
-  const GAP_MS = 3000;
+  const GAP_MS = 4000;
   const worst = await page.evaluate(async (gap) => {
     const { perf } = (window as unknown as { __faultline: { perf: PerfHook } }).__faultline;
     const frame = () => new Promise(requestAnimationFrame);
@@ -25,5 +25,6 @@ test("a break in drawing is not counted as a frame's time", async ({ page }) => 
     return Math.max(...perf.recentIntervalMs(5));
   }, GAP_MS);
   expect(worst).toBeGreaterThan(0);
-  expect(worst).toBeLessThan(GAP_MS);
+  // Half: Firefox may stamp the first frame back with a time from inside the gap, which splits it in two.
+  expect(worst).toBeLessThan(GAP_MS / 2);
 });
