@@ -45,7 +45,7 @@ are defined in [ADR-0001](0001-record-architecture-decisions.md). New ADRs start
 | [0037](0037-retry-a-first-connection-until-the-client-speaks.md) | Retry a first connection, and let a ticket claim its slot again until the client speaks | Accepted | 2026-12-25 |
 | [0038](0038-tell-players-when-another-player-goes-silent.md) | Tell players when another player goes silent, without a protocol bump | Accepted | 2026-12-25 |
 | [0039](0039-reconnect-on-a-new-path.md) | Reconnect on a new path, so that Firefox does not hold the socket back | Accepted | 2026-12-25 |
-| [0040](0040-graphics-quality-tiers-one-ladder.md) | Graphics quality tiers as one ladder, stepped down by frame pace | Proposed | 2026-12-25 |
+| [0040](0040-graphics-quality-tiers-one-ladder.md) | Graphics quality tiers as one ladder, stepped down by frame pace | Accepted | 2026-12-25 |
 
 ## Reading order
 
