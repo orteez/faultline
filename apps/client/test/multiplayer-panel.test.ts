@@ -235,6 +235,7 @@ interface FakeEl {
   appendChild: (child: FakeEl) => FakeEl;
   append: (...nodes: FakeEl[]) => void;
   replaceChildren: (...nodes: FakeEl[]) => void;
+  replaceWith: (node: FakeEl) => void;
   setAttribute: (k: string, v: string) => void;
   addEventListener: (event: string, fn: (event: { target: FakeEl }) => void) => void;
   click: () => void;
@@ -265,6 +266,10 @@ function createFakeDom() {
       },
       replaceChildren(...nodes) {
         this.children = [...nodes];
+      },
+      replaceWith(node) {
+        const parent = findEls(body, (candidate) => candidate.children.includes(this))[0];
+        if (parent) parent.children[parent.children.indexOf(this)] = node;
       },
       setAttribute(k, v) {
         this.attributes[k] = v;
@@ -448,14 +453,14 @@ describe("MultiplayerPanel coop bots", () => {
     Object.defineProperty(globalThis, "document", { value: originalDocument, configurable: true, writable: true });
   });
 
-  it("keeps the picked difficulty when the lobby rows are rebuilt", () => {
+  it("replaces only the rows that changed, and keeps the picked difficulty", () => {
     const { document, body } = createFakeDom();
     Object.defineProperty(globalThis, "document", { value: document, configurable: true, writable: true });
     const onSetBot = vi.fn();
     const panel = new MultiplayerPanel({ onSetBot });
     const host = { slot: 0, team: 0, occupied: true, ready: false, host: true, leader: "terra" };
     const open = (slot: number) => ({ slot, team: 0, occupied: false, ready: false, host: false });
-    const lobby = (second: typeof host | ReturnType<typeof open>): Lobby => ({
+    const lobby = (second: typeof host | ReturnType<typeof open>, third: typeof second = open(2)): Lobby => ({
       matchId: "m",
       joinCode: "ABCDEF",
       mapId: "snow-ridge",
@@ -464,7 +469,7 @@ describe("MultiplayerPanel coop bots", () => {
       maxPlayers: 3,
       playerCount: 1,
       status: "open",
-      slots: [host, second, open(2)],
+      slots: [host, second, third],
       yourSlot: 0,
     });
     const modal = must(
@@ -477,10 +482,21 @@ describe("MultiplayerPanel coop bots", () => {
     const first = must(pickers()[0], "difficulty picker");
     first.value = "brutal";
     for (const fn of first.listeners.get("change") ?? []) fn({ target: first });
-    // Someone joins: the rows are rebuilt.
-    panel.setLobbyState({ lobby: lobby({ ...host, slot: 1, host: false }) });
+    // Someone joins, then picks a leader. Neither may replace a control in slot 3: a click under way would be lost.
+    const guest = { ...host, slot: 1, host: false };
+    panel.setLobbyState({ lobby: lobby(guest) });
+    panel.setLobbyState({ lobby: lobby({ ...guest, leader: "mara" }) });
+    expect(findEls(modal, (el) => el.textContent.includes("Mara · not ready"))).toHaveLength(1);
+    expect(pickers()).toHaveLength(1);
+    expect(pickers()[0]).toBe(first);
+    // Slot 3 is taken and freed: its own row is rebuilt, in the same place.
+    panel.setLobbyState({ lobby: lobby(guest, { ...host, slot: 2, host: false }) });
+    expect(pickers()).toHaveLength(0);
+    panel.setLobbyState({ lobby: lobby(guest) });
     const rebuilt = must(pickers()[0], "rebuilt picker");
     expect(rebuilt).not.toBe(first);
+    const rows = findEls(modal, (el) => / · Team \d · /.test(el.textContent)).map((el) => el.textContent[0]);
+    expect(rows).toEqual(["1", "2", "3"]);
     expect(rebuilt.value).toBe("brutal");
     panel.dispose();
   });
