@@ -10,6 +10,7 @@ import {
   FACTIONS,
   LEADER_IDS,
   LEADERS,
+  LIGHT_RIG,
   RELATION_COLORS,
   TEAM_COLORS,
   TEAM_MIN_DELTA_E,
@@ -67,6 +68,7 @@ export function toJson(): string {
     relationColors: RELATION_COLORS,
     biomes: BIOMES,
     toonRamps: TOON_RAMPS,
+    lightRig: LIGHT_RIG,
     vfx: VFX,
     ui: UI,
     atlas: {

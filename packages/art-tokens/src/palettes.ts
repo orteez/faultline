@@ -141,6 +141,8 @@ export interface BiomePalette {
   /** Sun intensity (renderer units, physically-based lights off). */
   readonly sunIntensity: number;
   readonly fog: Hex;
+  /** Light on sunlit flat ground; 1 shows albedo unchanged. Pale biomes stay below it so height bands do not clip. */
+  readonly exposure: number;
 }
 
 export const BIOMES: Readonly<Record<BiomeId, BiomePalette>> = {
@@ -163,6 +165,7 @@ export const BIOMES: Readonly<Record<BiomeId, BiomePalette>> = {
     sun: "#fff1d6",
     sunIntensity: 3.0,
     fog: "#f6dcc0",
+    exposure: 0.94,
   },
   marsh: {
     id: "marsh",
@@ -183,6 +186,7 @@ export const BIOMES: Readonly<Record<BiomeId, BiomePalette>> = {
     sun: "#ffc59e",
     sunIntensity: 2.2,
     fog: "#7d6aa0",
+    exposure: 0.86,
   },
   snow: {
     id: "snow",
@@ -203,6 +207,7 @@ export const BIOMES: Readonly<Record<BiomeId, BiomePalette>> = {
     sun: "#ffffff",
     sunIntensity: 3.2,
     fog: "#e3eef8",
+    exposure: 0.82,
   },
   ruins: {
     id: "ruins",
@@ -223,6 +228,7 @@ export const BIOMES: Readonly<Record<BiomeId, BiomePalette>> = {
     sun: "#ffd08a",
     sunIntensity: 2.6,
     fog: "#f0d8b4",
+    exposure: 0.93,
   },
 };
 
@@ -270,6 +276,33 @@ export const TOON_RAMPS: Readonly<Record<FactionId, ToonRamp>> = {
     rim: { power: 2.2, strength: 0.5, color: "#e9d6ff" },
     outlinePx: 2,
   },
+};
+
+// ---------------------------------------------------------------- light rig
+
+/** One warm sun and a cool fill, shared by every biome; the colours come from `BIOMES`. */
+export interface LightRig {
+  /** Compass angle of the sun, degrees from north (-Z) clockwise; the default camera looks north. */
+  readonly sunAzimuthDeg: number;
+  readonly sunElevationDeg: number;
+  /** Light left in shadow, as a share of sunlit flat ground. Units keep more so team colours still read. */
+  readonly terrainShadowFill: number;
+  readonly unitShadowFill: number;
+  /** How far (0..1) sunlight takes on the biome's `sun`, and shade its `ambient`. More sun tint shifts identifying colours. */
+  readonly sunTint: number;
+  readonly shadeTint: number;
+  /** Share of the toon ramp's rim strength applied to units. */
+  readonly rimScale: number;
+}
+
+export const LIGHT_RIG: LightRig = {
+  sunAzimuthDeg: 250,
+  sunElevationDeg: 40,
+  terrainShadowFill: 0.5,
+  unitShadowFill: 0.6,
+  sunTint: 0.4,
+  shadeTint: 0.85,
+  rimScale: 0.6,
 };
 
 // ---------------------------------------------------------------- VFX
