@@ -380,12 +380,10 @@ describe("Sim v6 faction mechanics (v0.4)", () => {
       }
     }
 
-    expect(seenBrackets.get(0)).toBe(20);
-    expect(seenBrackets.get(1)).toBe(25);
-    expect(seenBrackets.get(2)).toBe(30);
-    expect(seenBrackets.get(3)).toBe(35);
-    expect(seenBrackets.get(4)).toBe(40);
-    expect(seenBrackets.get(5)).toBe(40);
+    // The pod deals acid damage to an infantry target, so the damage table scales every value (type 3, armour 0).
+    const acidVsInfantry = sim.content.matrix[3 * 4 + 0];
+    const seen = [0, 1, 2, 3, 4, 5].map((bracket) => seenBrackets.get(bracket));
+    expect(seen).toEqual([20, 25, 30, 35, 40, 40].map((base) => Math.trunc((base * acidVsInfantry) / 100)));
   });
 
   it("unit trait: vg_titan flattens Forest to Grass while normal vehicles leave Forest intact", () => {
