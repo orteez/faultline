@@ -2,7 +2,7 @@
  * Lazy-loaded game view (three.js). Kept out of the boot chunk so the shell paints
  * and the sim worker starts generating the map while three downloads.
  */
-import { BIOMES, type BiomeId } from "@faultline/art-tokens";
+import type { BiomeId } from "@faultline/art-tokens";
 import { CommandKind, type MatchDescriptor } from "@faultline/protocol";
 import {
   CHUNK,
@@ -15,17 +15,7 @@ import {
   SnapEntityFlag,
   SnapField,
 } from "@faultline/sim";
-import {
-  Color,
-  DirectionalLight,
-  Fog,
-  HemisphereLight,
-  PerspectiveCamera,
-  Raycaster,
-  Scene,
-  Vector2,
-  WebGPURenderer,
-} from "three/webgpu";
+import { PerspectiveCamera, Raycaster, Scene, Vector2, WebGPURenderer } from "three/webgpu";
 import { GameSfx } from "./audio/game-sfx.ts";
 import { sfxKindForEvent, TerraformSfx } from "./audio/terraform-sfx.ts";
 import { RtsCamera } from "./camera.ts";
@@ -53,6 +43,7 @@ import { PerfHud } from "./perf/perf-hud.ts";
 import { CombatVfx } from "./render/combat-vfx.ts";
 import { HealthBars } from "./render/health-bars.ts";
 import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpolation.ts";
+import { SceneLighting } from "./render/lighting.ts";
 import { TerraformGhost } from "./render/terraform-ghost.ts";
 import { TerraformJuice } from "./render/terraform-juice.ts";
 import { TerrainRenderer } from "./render/terrain-renderer.ts";
@@ -146,7 +137,6 @@ export async function startGame(
   const params = new URLSearchParams(location.search);
   const bootStartMs = opts.bootStartMs ?? performance.now();
   const biomeId: BiomeId = opts.biome ?? "canyon";
-  const biome = BIOMES[biomeId];
   const mapId = opts.mapId ?? "sunlit-canyon";
   const leaderId = opts.leaderId ?? "terra";
   const aiBot = opts.aiBot ?? "normal";
@@ -207,12 +197,7 @@ export async function startGame(
   const worldH = info.height * CELL_SIZE;
 
   const scene = new Scene();
-  scene.background = new Color(biome.sky);
-  scene.fog = new Fog(biome.fog, 260, 620);
-  scene.add(new HemisphereLight(new Color(biome.ambient), 0x6a5a48, 0.95));
-  const sun = new DirectionalLight(new Color(biome.sun), biome.sunIntensity * 0.65);
-  sun.position.set(-80, 160, 60);
-  scene.add(sun);
+  const lighting = new SceneLighting(scene, renderer, biomeId, worldW, worldH, settings.shadows);
 
   const camera = new PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.5, 2000);
   const rts = new RtsCamera(camera, canvas, worldW, worldH);
@@ -279,6 +264,7 @@ export async function startGame(
     chunksX: info.chunksX,
     chunksY: info.chunksY,
     palette: terrainPalette,
+    light: lighting.light,
   });
   const chunkMeshes = terrain.meshes;
   const previewer = new TerraformPreviewer({
@@ -291,7 +277,7 @@ export async function startGame(
     anchor: sim.anchor,
     dozerCost: info.dozerCost,
   });
-  const units = new UnitsRenderer(scene, settings.teamPalette);
+  const units = new UnitsRenderer(scene, settings.teamPalette, lighting.light);
   const healthBars = new HealthBars(scene);
   const combatVfx = new CombatVfx(scene);
   const tickClock = new TickClock();
@@ -737,6 +723,7 @@ export async function startGame(
       settings = next;
       saveClientSettings(next);
       units.setTeamPalette(next.teamPalette);
+      lighting.setSetting(next.shadows);
       minimap.setTeamPalette(next.teamPalette);
       matchHudRef?.setTeamPalette(next.teamPalette);
       gameSfx.setLevels({
@@ -1009,6 +996,7 @@ export async function startGame(
       telemetry,
       units,
       healthBars,
+      lighting,
       combatVfx,
       matchHud,
       minimap,
@@ -1090,6 +1078,7 @@ export async function startGame(
       minimap.setFog(fog);
     }
     interp.update(pair.from, shown, pair.alpha);
+    units.setBlobShadows(lighting.level === "off");
     units.update(shown, interp, groundAt);
     healthBars.update(shown, interp, groundAt, input.selection, camera.quaternion);
     combatVfx.update(dt, shown, interp, groundAt, shownState, settings.teamPalette);
@@ -1138,6 +1127,7 @@ export async function startGame(
     replayBar?.update(cur[0] ?? 0);
     minimap.render(shown, shownState, rts.targetX, rts.targetZ, 36, now);
 
+    lighting.update(camera, now, (n) => perf.recentIntervalMs(n));
     renderer.render(scene, camera);
     if (firstFrame) {
       firstFrame = false;

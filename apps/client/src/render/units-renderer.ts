@@ -6,9 +6,10 @@
  * (`0.55` while under construction), and team colour from `@faultline/art-tokens`.
  * Only the used prefix of each instance buffer is uploaded.
  */
-import { TEAM_COLORS, type TeamPaletteId } from "@faultline/art-tokens";
+import { BIOMES, TEAM_COLORS, type TeamPaletteId } from "@faultline/art-tokens";
 import { BUILDINGS, UNITS } from "@faultline/content";
-import { EntityType, SNAPSHOT_HEADER, SNAPSHOT_STRIDE, SnapEntityFlag, SnapField } from "@faultline/sim";
+import { EntityType, MAX_ENTITIES, SNAPSHOT_HEADER, SNAPSHOT_STRIDE, SnapEntityFlag, SnapField } from "@faultline/sim";
+import { attribute, float, max, mix, normalWorld, smoothstep, uv, vec3 } from "three/tsl";
 import {
   BoxGeometry,
   BufferAttribute,
@@ -18,11 +19,13 @@ import {
   InstancedBufferAttribute,
   InstancedMesh,
   type Material,
-  MeshToonNodeMaterial,
+  MeshBasicNodeMaterial,
   type Object3D,
+  PlaneGeometry,
 } from "three/webgpu";
 import { InstanceBuckets } from "./instance-buckets.ts";
 import type { EntityInterpolator } from "./interpolation.ts";
+import { biomeLight, type ToonLight, toonMaterial } from "./toon-material.ts";
 
 const CONSTRUCTION_SCALE_Y = 0.55;
 const AIR_HOVER_HEIGHT = 3.2;
@@ -149,13 +152,36 @@ export type GroundSampler = (x: number, z: number) => number;
 export class UnitsRenderer {
   readonly meshes: InstancedMesh[] = [];
   readonly buckets: InstanceBuckets;
+  /**
+   * Grounding for when shadows are off: a soft disc under each drawn entity. Filled from the same records as
+   * the meshes, so what is hidden leaves none.
+   */
+  readonly blobs: InstancedMesh;
+  private blobsOn = false;
   private readonly material: Material;
+  private readonly blobMaterial: MeshBasicNodeMaterial;
+  private readonly blobRadii: number[];
   private readonly halfHeights: number[];
   private readonly hoverHeights: number[];
   private teamRgb: Float32Array;
 
-  constructor(parent: Object3D, palette: TeamPaletteId = "default") {
-    this.material = new MeshToonNodeMaterial();
+  constructor(parent: Object3D, palette: TeamPaletteId = "default", light: ToonLight = biomeLight(BIOMES.canyon)) {
+    const material = toonMaterial(light, "unit");
+    // Darker feet and sides, lighter tops: the placeholder shapes get volume, and team colour reads from above.
+    const height = mix(float(0.76), float(1.14), attribute("lift", "float"));
+    material.colorNode = vec3(height.mul(mix(float(0.8), float(1), max(normalWorld.y, 0))));
+    this.material = material;
+    this.blobRadii = UNIT_SHAPES.map((s) => Math.max(s.size[0], s.size[2]) * 0.8);
+    this.blobMaterial = new MeshBasicNodeMaterial({ color: 0x000000, transparent: true, depthWrite: false });
+    this.blobMaterial.opacityNode = smoothstep(0.5, 0.24, uv().sub(0.5).length()).mul(0.5);
+    const disc = new PlaneGeometry(2, 2);
+    disc.rotateX(-Math.PI / 2);
+    this.blobs = new InstancedMesh(disc, this.blobMaterial, MAX_ENTITIES);
+    this.blobs.name = "units:blobs";
+    this.blobs.count = 0;
+    this.blobs.visible = false;
+    this.blobs.frustumCulled = false;
+    parent.add(this.blobs);
     this.buckets = new InstanceBuckets(
       UNIT_SHAPES.map((s) => s.type),
       UNIT_SHAPES.map((s) => s.capacity),
@@ -172,10 +198,17 @@ export class UnitsRenderer {
       mesh.visible = false;
       // Instances span the map; per-instance culling is a later LOD ticket.
       mesh.frustumCulled = false;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
       mesh.name = `units:${shape.archetype}`;
       this.meshes.push(mesh);
       parent.add(mesh);
     }
+  }
+
+  setBlobShadows(on: boolean): void {
+    this.blobsOn = on;
+    if (!on) this.blobs.visible = false;
   }
 
   setTeamPalette(palette: TeamPaletteId): void {
@@ -217,6 +250,8 @@ export class UnitsRenderer {
       buckets.counts[b] = k + 1;
     }
 
+    const blob = this.blobs.instanceMatrix.array as Float32Array;
+    let blobs = 0;
     const team = this.teamRgb;
     const teams = team.length / 3;
     for (let b = 0; b < this.meshes.length; b++) {
@@ -252,6 +287,18 @@ export class UnitsRenderer {
         mat[m + 13] = ground(x, z) + half * scaleY + hover;
         mat[m + 14] = z;
         mat[m + 15] = 1;
+        if (this.blobsOn && blobs < MAX_ENTITIES) {
+          const r = this.blobRadii[b] as number;
+          const n = blobs++ * 16;
+          blob.fill(0, n, n + 16);
+          blob[n] = r;
+          blob[n + 5] = 1;
+          blob[n + 10] = r;
+          blob[n + 12] = x;
+          blob[n + 13] = ground(x, z) + 0.05;
+          blob[n + 14] = z;
+          blob[n + 15] = 1;
+        }
         const owner = cur[o + SnapField.Owner] as number;
         const t = ((owner % teams) + teams) % teams;
         col[k * 3] = team[t * 3] as number;
@@ -265,6 +312,9 @@ export class UnitsRenderer {
         markPrefix(mesh.instanceColor as InstancedBufferAttribute, count * 3);
       }
     }
+    this.blobs.count = blobs;
+    this.blobs.visible = blobs > 0;
+    if (blobs > 0) markPrefix(this.blobs.instanceMatrix, blobs * 16);
   }
 
   dispose(): void {
@@ -274,6 +324,10 @@ export class UnitsRenderer {
       m.dispose();
     }
     this.material.dispose();
+    this.blobs.removeFromParent();
+    this.blobs.geometry.dispose();
+    this.blobs.dispose();
+    this.blobMaterial.dispose();
   }
 }
 
@@ -375,7 +429,11 @@ function mergeGeometries(parts: readonly BufferGeometry[], targetHeight: number)
     positions[i] = ((positions[i] as number) - centerY) * scaleY;
   }
 
+  const lift = new Float32Array(totalVerts);
+  for (let i = 0; i < totalVerts; i++) lift[i] = (positions[i * 3 + 1] as number) / targetHeight + 0.5;
+
   const out = new BufferGeometry();
+  out.setAttribute("lift", new BufferAttribute(lift, 1));
   out.setAttribute("position", new BufferAttribute(positions, 3));
   out.setAttribute("normal", new BufferAttribute(normals, 3));
   out.setIndex(new BufferAttribute(indices, 1));

@@ -14,12 +14,13 @@ import {
   Matrix4,
   Mesh,
   MeshBasicNodeMaterial,
-  MeshToonNodeMaterial,
+  type MeshToonNodeMaterial,
   Quaternion,
   type Scene,
   Vector3,
 } from "three/webgpu";
 import { CELL_SIZE } from "../terrain-mesh.ts";
+import { biomeLight, toonMaterial } from "./toon-material.ts";
 
 export interface Particle {
   x: number;
@@ -192,9 +193,7 @@ export class TerraformJuice {
       opacity: 0.52,
       depthWrite: false,
     });
-    this.debrisMat = new MeshToonNodeMaterial({
-      color: 0xffffff,
-    });
+    this.debrisMat = toonMaterial(biomeLight(BIOMES[biome]), "terrain");
     this.debrisMat.color.setRGB(dug[0], dug[1], dug[2]);
 
     this.dustMesh = new InstancedMesh(new DodecahedronGeometry(0.65, 0), this.dustMat, MAX_DUST);

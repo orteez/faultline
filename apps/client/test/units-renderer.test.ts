@@ -19,7 +19,8 @@ describe("UnitsRenderer", () => {
   it("renders 300 units with one visible InstancedMesh per type present (≤ 5 draws)", () => {
     const scene = new Scene();
     const units = new UnitsRenderer(scene);
-    expect(scene.children).toHaveLength(UNIT_SHAPES.length);
+    // One mesh per shape, plus the blob shadows.
+    expect(scene.children).toHaveLength(UNIT_SHAPES.length + 1);
     const ents: SnapEntity[] = [];
     for (let i = 0; i < 300; i++)
       ents.push({ id: i, type: i % 10 === 0 ? EntityType.Dozer : EntityType.Unit, owner: i % 2, x: i, z: 2 * i });

@@ -130,6 +130,7 @@ describe("client settings persistence", () => {
       muted: true,
       reducedMotion: true,
       tutorialEnabled: false,
+      shadows: "low" as const,
     };
     saveClientSettings(custom, store);
     expect(store.data.has(SETTINGS_STORAGE_KEY)).toBe(true);
@@ -145,6 +146,7 @@ describe("client settings persistence", () => {
         muted: "yes",
         reducedMotion: true,
         tutorialEnabled: 0,
+        shadows: "ultra",
       }),
     });
     expect(loadClientSettings(store)).toEqual({
@@ -154,6 +156,7 @@ describe("client settings persistence", () => {
       muted: false,
       reducedMotion: true,
       tutorialEnabled: true,
+      shadows: "auto",
     });
 
     const corrupt = memoryStore({ [SETTINGS_STORAGE_KEY]: "[1,2,3]" });
