@@ -269,6 +269,62 @@ matches will take longer. There is still no rejoin-time metric from real clients
 5. Alternative (c), an agreed snapshot digest, which keeps rejoin time nearly constant.
 6. Change the budgets or the supported browsers for long team games.
 
+## Measured again after the client changes (2026-12-24)
+
+**Result: the 25-minute budget is not yet confirmed in Firefox.** The samples below are longer matches than the budget
+case, because the measurement waited for the machine while the live match played on. Even so, Chromium and WebKit were
+within 5 s at up to about 40,000 turns, and Chromium mostly at 44,000. The 12-minute low-tier case was not measured again. The baseline above stays the only measurement at the budget's
+match lengths.
+
+**What changed, client only.** The world is not drawn while the sim catches up; a progress screen covers it. The client
+loads the map and starts the sim worker before it sends `hello`, so no load waits behind the burst of turns, and it posts
+history turns to the worker 256 at a time. It remembers the match's map for a reload. No wire, relay, sim-rule or content
+change; state hashes are unchanged.
+
+**What had blocked the start.** The history is one message a turn, and every later step that needed a browser task (a
+script chunk, the map fetch) waited behind all of them. So the rebuild was posted only once the turns were in. It is now
+posted 16–135 ms after the socket opens on a full CPU, while turns are still arriving.
+
+**Method.** As above, on commit `50e6467`, in two runs. The page URL now holds `map=`, as a launched match's URL does.
+Samples taken while another project's tests ran on the machine are left out (5 of 78). Both runs overran their target
+lengths, so their turn counts are given. Full CPU, both runs together:
+
+| Browser | Samples | Turns | Socket open → control | Turns delivered |
+| --- | --- | --- | --- | --- |
+| Chromium | 4 | 38,000–39,000 | 3.8 s median (3.0–3.9; one sample was at 30,255 turns) | 1.1 s |
+| Chromium | 5 | 41,000–45,000 | 4.5 s (4.2–5.3) | 1.2 s |
+| Chromium | 8 | 49,000–51,000 | 5.3 s (5.1–5.5) | 1.4 s |
+| Firefox | 3 | 38,000–39,000 | 6.0 s (5.8–6.0) | 2.9 s |
+| Firefox | 3 | 44,000–45,000 | 7.1 s (6.9–7.1) | 3.3 s |
+| Firefox | 14 | 48,000–52,000 | 8.0 s (7.6–8.3) | 3.8 s |
+| WebKit | 3 | 38,000–40,000 | 4.3 s (4.1–4.5) | 1.1 s |
+| WebKit | 3 | 44,000–45,000 | 5.0 s (4.9–5.1) | 1.1 s |
+| WebKit | 14 | 49,000–62,000 | 6.0 s (5.5–6.9) | 1.2–1.3 s |
+
+These matches also had somewhat larger armies than the baseline (74–93 units against 74–81). The world was on screen
+0.02–0.34 s after control.
+
+**Estimate for 30,000 turns, not a measurement.** A least-squares line of time against turns through each browser's
+samples above, read at 30,000. The last column instead scales every sample in proportion to its turns, which ignores fixed
+start-up cost.
+
+| Browser | n | Linear fit at 30,000 | Residual standard deviation (largest) | Proportional scaling, median (range) |
+| --- | --- | --- | --- | --- |
+| Chromium | 17 | 3.0 s | 0.26 s (0.9 s) | 3.1 s (3.0–3.8) |
+| Firefox | 20 | 4.4 s | 0.07 s (0.24 s) | 4.8 s (4.6–4.9) |
+| WebKit | 20 | 3.4 s | 0.24 s (0.5 s) | 3.4 s (3.1–3.7) |
+
+The fit for Firefox reaches 8,000 turns below its shortest sample, and the two methods differ by 0.4 s, which is as large
+as the margin under 5 s. That is why Firefox is left open. Firefox also needs about 75 ms to deliver 1,000 one-turn
+messages to the page, so roughly 2.3 s of a 30,000-turn rejoin is delivery alone. Shortening that needs batched turns on
+the wire (a `PROTOCOL_VERSION` bump).
+
+**12 minutes.** Not measured again: every sample meant for this case was taken at 38,000 turns or more. Under proxy A at
+that length, control took 14–16 s in Chromium, 18–25 s in WebKit and 26–35 s in Firefox. These say nothing about the
+10 s budget at 14,400 turns.
+
+Of the options above, 1 and 2 are now built.
+
 ## Revisit when
 
 - p95 rejoin time exceeds 5 s (this needs a rejoin-time metric, which does not exist yet), low-tier devices become a
