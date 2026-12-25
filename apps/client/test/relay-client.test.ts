@@ -1146,7 +1146,36 @@ describe("RelayClient paths (ADR-0039 §1)", () => {
       socket().emitOpen();
       socket().emitJson(WELCOME_MSG);
     };
-    return { client, clock, sockets, socket, opened, n, settle, untilNextSocket, fail, welcome };
+    /** Connects, returns from a drop on a new path, and has the resume answered. Leaves `opened()` empty. */
+    const welcomedOnNewPath = async () => {
+      client.connect();
+      // A spectator's first attempt needs no ticket, so this is the same for both.
+      welcome();
+      await fail(2);
+      welcome();
+      socket().emitJson({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: 0 });
+      expect(Number.isInteger(n(socket()))).toBe(true);
+      opened();
+    };
+    /** Fails attempts on new paths until the newest one is on `/ws`. */
+    const failUntilWs = async () => {
+      for (let i = 0; i < 40 && (i === 0 || Number.isInteger(n(socket()))); i++) await fail(1);
+      expect(Number.isInteger(n(socket()))).toBe(false);
+    };
+    return {
+      client,
+      clock,
+      sockets,
+      socket,
+      opened,
+      n,
+      settle,
+      untilNextSocket,
+      fail,
+      welcome,
+      welcomedOnNewPath,
+      failUntilWs,
+    };
   }
 
   it.each([
@@ -1170,16 +1199,17 @@ describe("RelayClient paths (ADR-0039 §1)", () => {
   it.each([
     ["a player", {}],
     ["a spectator", { role: "spectator" as const, refreshTicket: async () => "fresh" }],
-  ])("starts again on /ws after %s loses a socket that had its welcome, on either path", async (_name, opts) => {
+  ])("starts again on /ws after %s loses a socket welcomed on /ws", async (_name, opts) => {
     const t = paths(opts);
     t.client.connect();
     t.welcome();
     await t.fail(2);
     expect(t.opened()).toEqual(["ws", "ws", "new"]);
-    // The new path got through.
+    // `/ws` got through: the attempt after the next one.
+    await t.fail(1);
     t.welcome();
-    await t.fail(2);
-    expect(t.opened()).toEqual(["ws", "new"]);
+    await t.fail(3);
+    expect(t.opened()).toEqual(["ws", "ws", "new", "ws"]);
     // Silence, not a close, also counts.
     t.welcome();
     await t.untilNextSocket();
@@ -1190,7 +1220,7 @@ describe("RelayClient paths (ADR-0039 §1)", () => {
     ["on a live socket", 0],
     ["while the last attempt was on /ws", 1],
     ["while the last attempt was on a new path", 2],
-  ])("takes /ws after a sim failure %s", async (_name, retries) => {
+  ])("takes /ws after a sim failure %s, after a welcome on /ws", async (_name, retries) => {
     const t = paths();
     t.client.connect();
     t.welcome();
@@ -1199,6 +1229,225 @@ describe("RelayClient paths (ADR-0039 §1)", () => {
     t.client.reportFailure();
     await t.fail(1);
     expect(t.opened()).toEqual(["ws", "new"]);
+  });
+
+  it.each([
+    ["a player", {}],
+    ["a spectator", { role: "spectator" as const, refreshTicket: async () => "fresh" }],
+  ])("keeps %s welcomed on a new path on new ones for 30 s, then alternates from /ws", async (_name, opts) => {
+    const t = paths(opts);
+    await t.welcomedOnNewPath();
+    const lostAt = t.clock.now();
+    const attempts: [number, string][] = [];
+    for (let i = 0; i < 30 && t.clock.now() - lostAt < 50_000; i++) {
+      await t.fail(1);
+      const [kind] = t.opened();
+      attempts.push([t.clock.now() - lostAt, kind as string]);
+    }
+    const before = attempts.filter(([ms]) => ms < 30_000).map(([, kind]) => kind);
+    const after = attempts.filter(([ms]) => ms >= 30_000).map(([, kind]) => kind);
+    expect(before.length).toBeGreaterThan(10);
+    expect(new Set(before)).toEqual(new Set(["new"]));
+    expect(after.slice(0, 4)).toEqual(["ws", "new", "ws", "new"]);
+  });
+
+  it.each([
+    [29_999, "new"],
+    [30_000, "ws"],
+  ])("takes, %i ms after the loss, a path of kind %s", async (ms, kind) => {
+    const t = paths();
+    await t.welcomedOnNewPath();
+    const lostAt = t.clock.now();
+    await t.fail(1);
+    t.opened();
+    t.socket().emitClose();
+    // The retry's timer fires late, at exactly this moment.
+    t.clock.freeze(lostAt + ms - t.clock.now());
+    expect(t.opened()).toEqual([kind]);
+  });
+
+  it("takes a new path for the first attempt after a loss, however late it is made", async () => {
+    const t = paths();
+    await t.welcomedOnNewPath();
+    t.socket().emitClose();
+    t.clock.freeze(60_000);
+    expect(t.opened()).toEqual(["new"]);
+    await t.fail(1);
+    expect(t.opened()).toEqual(["ws"]);
+  });
+
+  it("starts the next loss on /ws after a welcome on it that followed one on a new path", async () => {
+    const t = paths();
+    await t.welcomedOnNewPath();
+    await t.failUntilWs();
+    t.welcome();
+    t.socket().emitJson({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: 0 });
+    t.opened();
+    await t.fail(3);
+    expect(t.opened()).toEqual(["ws", "new", "ws"]);
+  });
+
+  it.each([
+    ["on a live socket", 0],
+    ["while the last attempt was on a new path", 2],
+    ["while the last attempt was on /ws", 0],
+  ])("takes a new path after a sim failure %s, after a welcome on a new one", async (name, retries) => {
+    const t = paths();
+    await t.welcomedOnNewPath();
+    await t.fail(retries);
+    if (name.endsWith("on /ws")) await t.failUntilWs();
+    t.opened();
+    t.client.reportFailure();
+    expect(t.opened()).toEqual(["new"]);
+  });
+
+  it("takes a new path after a sim failure long after an earlier drop", async () => {
+    const t = paths();
+    await t.welcomedOnNewPath();
+    t.clock.freeze(40_000);
+    t.client.reportFailure();
+    expect(t.opened()).toEqual(["new"]);
+  });
+
+  it.each([0, 40_000])("takes a new path after a sim failure with no earlier drop, %i ms on", async (ms) => {
+    const t = paths();
+    t.client.connect();
+    // The first join's first attempt fails: the welcome comes on a new path, and no welcomed socket was ever lost.
+    await t.fail(1);
+    t.welcome();
+    t.opened();
+    t.clock.freeze(ms);
+    t.client.reportFailure();
+    expect(t.opened()).toEqual(["new"]);
+  });
+
+  it("takes a new path after losing a welcome on one before the first turn, with 30 s gone", async () => {
+    const t = paths();
+    t.client.connect();
+    t.welcome();
+    const lostAt = t.clock.now();
+    while (t.clock.now() - lostAt < 35_000) await t.fail(1);
+    if (!Number.isInteger(t.n(t.socket()))) await t.fail(1);
+    expect(Number.isInteger(t.n(t.socket()))).toBe(true);
+    t.opened();
+    // Welcomed, and lost again before the relay answered the resume.
+    t.welcome();
+    await t.fail(1);
+    expect(t.opened()).toEqual(["new"]);
+    await t.fail(1);
+    expect(t.opened()).toEqual(["ws"]);
+  });
+
+  it.each([
+    ["a new path without a welcome, after one on /ws", false, ["ws"]],
+    ["/ws without a welcome, after one on a new path", true, ["new"]],
+  ])("is not changed by the open of %s", async (_name, onNew, next) => {
+    const t = paths();
+    if (onNew) {
+      await t.welcomedOnNewPath();
+      await t.failUntilWs();
+    } else {
+      t.client.connect();
+      t.welcome();
+      await t.fail(2);
+    }
+    t.socket().emitOpen();
+    t.opened();
+    t.client.reportFailure();
+    expect(t.opened()).toEqual(next);
+  });
+
+  it("gets back through /ws when new paths stop working, and starts the next loss there", async () => {
+    const t = paths();
+    await t.welcomedOnNewPath();
+    const lostAt = t.clock.now();
+    await t.failUntilWs();
+    // The first attempt after 30 s, which comes at most one wait later.
+    expect(t.clock.now() - lostAt).toBeGreaterThanOrEqual(30_000);
+    expect(t.clock.now() - lostAt).toBeLessThan(36_000);
+    expect(t.opened().filter((kind) => kind === "ws")).toHaveLength(1);
+    t.welcome();
+    expect(t.client.state).toBe("connected");
+    await t.fail(2);
+    expect(t.opened()).toEqual(["ws", "new"]);
+  });
+
+  it.each([
+    ["waiting", true],
+    ["hanging", false],
+  ])("takes a new path for `online` while %s after a welcome on one, also after 30 s", async (_name, waiting) => {
+    const t = paths();
+    await t.welcomedOnNewPath();
+    await t.fail(1);
+    if (waiting) t.socket().emitClose();
+    t.client.networkBackOnline();
+    await t.fail(1);
+    expect(t.opened()).toEqual(["new", "new", "new"]);
+    await t.failUntilWs();
+    t.opened();
+    if (waiting) t.socket().emitClose();
+    t.client.networkBackOnline();
+    await t.fail(2);
+    expect(t.opened()).toEqual(["new", "ws", "new"]);
+  });
+
+  it.each([
+    ["while connected", false],
+    ["while waiting to retry", true],
+  ])("forgets the new path on a second connect() %s", async (_name, waiting) => {
+    const t = paths();
+    await t.welcomedOnNewPath();
+    if (waiting) t.socket().emitClose();
+    else t.client.close();
+    t.client.connect();
+    await t.fail(2);
+    expect(t.opened()).toEqual(["ws", "new", "ws"]);
+  });
+
+  it("reads a spectator's 30 s after the ticket refresh, not before it", async () => {
+    let hold = false;
+    let answer: () => void = () => {};
+    const t = paths({
+      role: "spectator",
+      refreshTicket: () =>
+        hold
+          ? new Promise((resolve) => {
+              answer = () => resolve("fresh");
+            })
+          : Promise.resolve("fresh"),
+    });
+    await t.welcomedOnNewPath();
+    await t.fail(1);
+    t.opened();
+    hold = true;
+    t.socket().emitClose();
+    // The retry starts well inside the 30 s, and its refresh ends after them.
+    t.clock.advance(5000);
+    t.clock.freeze(30_000);
+    answer();
+    await t.settle();
+    expect(t.opened()).toEqual(["ws"]);
+  });
+
+  it("follows the welcome for a spectator's first attempt after a failed ticket refresh, however late", async () => {
+    let down = false;
+    const t = paths({
+      role: "spectator",
+      refreshTicket: async () => {
+        if (!down) return "fresh";
+        down = false;
+        throw new Error("api down");
+      },
+    });
+    await t.welcomedOnNewPath();
+    down = true;
+    t.socket().emitClose();
+    t.clock.advance(1000);
+    await t.settle();
+    expect(t.opened()).toEqual([]);
+    t.clock.freeze(40_000);
+    await t.settle();
+    expect(t.opened()).toEqual(["new"]);
   });
 
   it("does not count a failed ticket refresh", async () => {
@@ -1304,7 +1553,7 @@ describe("RelayClient paths (ADR-0039 §1)", () => {
     for (let i = 0; i < onlines; i++) t.client.networkBackOnline();
     // It is back: the old relay refuses a new path and seats the player on /ws, at most one timer attempt later.
     let refused = 0;
-    while (Number.isInteger(t.n(t.socket()))) {
+    while (Number.isInteger(t.n(t.socket())) && refused < 3) {
       await t.fail(1);
       refused++;
     }
@@ -1313,7 +1562,7 @@ describe("RelayClient paths (ADR-0039 §1)", () => {
     expect(t.client.state).toBe("connected");
   });
 
-  it("never follows a new path with another by timer, over failures and hung attempts", async () => {
+  it("never follows a new path with another by timer while only /ws has welcomed it", async () => {
     const t = paths();
     t.client.connect();
     // Welcomed, so that no first-join limit ends the row.
@@ -1333,12 +1582,13 @@ describe("RelayClient paths (ADR-0039 §1)", () => {
       for (let i = 0; i < 2; i++) {
         t.welcome();
         await t.fail(2);
-        used.push(t.n(t.socket()));
       }
+      used.push(...t.sockets.map(t.n).filter(Number.isInteger));
       t.client.close();
     }
     const first = used[0] as number;
-    expect(used).toEqual([first, first + 1, first + 2, first + 3]);
+    expect(used.length).toBeGreaterThan(4);
+    expect(used).toEqual(used.map((_, i) => first + i));
   });
 
   it("puts the path before the query of the relay URL", async () => {

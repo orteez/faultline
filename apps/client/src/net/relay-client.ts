@@ -463,8 +463,15 @@ export class RelayClient {
   private closedByUser = false;
   private rejected = false;
   private reconnectTimer: unknown = null;
-  /** The next attempt's kind of path: the other one than the last attempt's, `/ws` after a `welcome` (ADR-0039 §1). */
+  /**
+   * The next attempt takes a new path: the other kind than the last attempt's, or, first after a welcomed socket or a
+   * sim failure, the kind of the last `welcome` (ADR-0039 §1).
+   */
   private nextNewPath = false;
+  /** The newest socket's URL has a new path. */
+  private onNewPath = false;
+  /** The last `welcome` came on a new path, so the relay serves them. Never stored. */
+  private welcomedOnNewPath = false;
   /** The browser came online: the next socket takes a new path, whatever the turn. */
   private onlineAttempt = false;
   private disconnectedAtMs = 0;
@@ -595,6 +602,7 @@ export class RelayClient {
     this.rejected = false;
     this.startJoinTimer();
     this.nextNewPath = false;
+    this.welcomedOnNewPath = false;
     this.onlineAttempt = false;
     this.openSocket();
   }
@@ -713,7 +721,7 @@ export class RelayClient {
     this.dropSocket("restart");
     this.opts.onBotHostEnd?.(null);
     this.expectResume();
-    this.nextNewPath = false;
+    this.nextNewPath = this.welcomedOnNewPath;
     this.attemptReconnect();
   }
 
@@ -729,7 +737,10 @@ export class RelayClient {
     this.welcomed = false;
     this.maySend = false;
     this.undecided = null;
-    const newPath = this.onlineAttempt || this.nextNewPath;
+    // Once a new path has worked, only new ones, until `/ws` comes back into turn for a relay that stopped serving them.
+    const onlyNew = this.welcomedOnNewPath && this.now() - this.disconnectedAtMs < SLOW_RETRY_AFTER_MS;
+    const newPath = this.onlineAttempt || this.nextNewPath || onlyNew;
+    this.onNewPath = newPath;
     this.onlineAttempt = false;
     this.nextNewPath = !newPath;
     const url = buildRelaySocketUrl(this.opts.relayUrl, this.opts.matchId, this.askedFrom, newPath);
@@ -789,7 +800,7 @@ export class RelayClient {
   }
 
   private lost(ws: SocketLike): void {
-    if (this.maySend) this.nextNewPath = false;
+    if (this.maySend) this.nextNewPath = this.welcomedOnNewPath;
     this.detachSocket(ws);
     this.socket = null;
     this.stopWatching();
@@ -991,6 +1002,7 @@ export class RelayClient {
         this.hasWelcomed = true;
         this.cancelJoinTimer();
         this.welcomed = true;
+        this.welcomedOnNewPath = this.onNewPath;
         this._playerId = welcome.playerId;
         this._inputDelayTicks = welcome.inputDelayTicks;
         this.resumeToken = welcome.resumeToken;

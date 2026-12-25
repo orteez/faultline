@@ -89,8 +89,12 @@ interface Cell {
   delta: number;
 }
 
+/** Which of the two kinds of relay path a socket used (ADR-0039 §1). */
+type PathKind = "/ws" | "new";
+
 /** What one relay socket of the page did. */
 interface Link {
+  path: PathKind;
   from: number;
   openAt: number | null;
   currentTurn: number | null;
@@ -117,8 +121,16 @@ interface Probe {
   ranAt: number | null;
   ranTick: number | null;
   ranOk: boolean | null;
-  /** SUBMIT frames that left the page since the sample was armed. */
+  /** SUBMIT frames that left the page since the sample was armed, and when the first did. */
   sent: number;
+  sentAt: number | null;
+  /** The path of the socket that had the last `welcome`, now and when the sample was armed. */
+  welcomedOn: PathKind | null;
+  previousPath: PathKind | null;
+  /** The `caughtUp` claims the page sent, which ask for the slot back, each by its checkpoint. */
+  claims: { tick: number; at: number }[];
+  /** The turn that gave the slot back from the AI, and when the sim worker was handed it. */
+  handBack: { tick: number; at: number } | null;
   hashes: Map<number, number>;
   errors: string[];
   /** Starts a sample, before the drop. */
@@ -133,7 +145,15 @@ function instrument({
 }: {
   record: ResumeRecord;
   forceRebuild: boolean;
-  kinds: { terraform: number; control: number; ai: number; noUnit: number; turn: number; submit: number };
+  kinds: {
+    terraform: number;
+    control: number;
+    ai: number;
+    human: number;
+    noUnit: number;
+    turn: number;
+    submit: number;
+  };
 }): void {
   sessionStorage.setItem("faultline.activeMatch", JSON.stringify(record));
   type Hook = {
@@ -159,6 +179,11 @@ function instrument({
     ranTick: null,
     ranOk: null,
     sent: 0,
+    sentAt: null,
+    welcomedOn: null,
+    previousPath: null,
+    claims: [],
+    handBack: null,
     hashes: new Map(),
     errors: [],
     arm(n) {
@@ -169,6 +194,9 @@ function instrument({
       probe.order = null;
       probe.levelAt = probe.ranAt = probe.ranTick = probe.ranOk = null;
       probe.sent = 0;
+      probe.sentAt = probe.handBack = null;
+      probe.claims = [];
+      probe.previousPath = probe.welcomedOn;
     },
   };
   (window as unknown as { __drop: Probe }).__drop = probe;
@@ -205,6 +233,7 @@ function instrument({
       const target = new URL(url);
       if (forceRebuild) target.searchParams.delete("from");
       const link: Link = {
+        path: /\/ws\/\d+$/.test(target.pathname) ? "new" : "/ws",
         from: Number(target.searchParams.get("from") ?? 0),
         openAt: null,
         currentTurn: null,
@@ -222,6 +251,7 @@ function instrument({
       this.addEventListener("message", ({ data }) => {
         if (typeof data === "string") {
           const msg = JSON.parse(data) as { type: string; currentTurn: number };
+          if (msg.type === "welcome") probe.welcomedOn = link.path;
           if (msg.type === "resumeState") {
             link.currentTurn = msg.currentTurn;
             probe.link = link;
@@ -238,7 +268,14 @@ function instrument({
       });
     }
     override send(data: Parameters<WebSocket["send"]>[0]): void {
-      if (data instanceof Uint8Array && data[0] === kinds.submit) probe.sent++;
+      if (data instanceof Uint8Array && data[0] === kinds.submit) {
+        probe.sent++;
+        probe.sentAt ??= performance.now();
+      }
+      if (typeof data === "string") {
+        const msg = JSON.parse(data) as { type?: string; tick: number };
+        if (msg.type === "caughtUp") probe.claims.push({ tick: msg.tick, at: performance.now() });
+      }
       super.send(data);
     }
   };
@@ -248,7 +285,9 @@ function instrument({
     if (tick !== probe.handed) probe.workerGap = true;
     probe.handed = tick + 1;
     for (const c of commands) {
-      if (c.kind === kinds.control && c.slot === 0 && c.mode === kinds.ai) probe.tookOver = true;
+      if (c.kind !== kinds.control || c.slot !== 0) continue;
+      if (c.mode === kinds.ai) probe.tookOver = true;
+      if (c.mode === kinds.human) probe.handBack ??= { tick, at: performance.now() };
     }
   };
   const NativeWorker = window.Worker;
@@ -295,11 +334,22 @@ interface Sample {
   historyTurns: number | null;
   rebuilds: number | null;
   tookOver: boolean | null;
+  /** The path kind of the socket that succeeded, and of the one that had the `welcome` before the drop. */
+  path: PathKind | null;
+  previousPath: PathKind | null;
   /** ms from the proxy listening again to the open of the socket that succeeded. */
   openAfterBlockMs: number | null;
   /** ms from that open until the sim was level, and until it had run an order: control. */
   levelMs: number | null;
   controlMs: number | null;
+  /**
+   * ms from the open to the `caughtUp` claims, to the turn that gave the slot back and to the first order that left the
+   * page. No claim and no hand-back without a takeover.
+   */
+  claims: { tick: number; ms: number }[];
+  handBackMs: number | null;
+  handBackTick: number | null;
+  firstOrderMs: number | null;
   ordersSent: number | null;
   /** Whether the sim accepted the terraform; either way it ran it. */
   orderAccepted: boolean | null;
@@ -332,6 +382,7 @@ async function openPage(name: string, profile: Profile, record: ResumeRecord): P
         terraform: CommandKind.Terraform,
         control: CommandKind.PlayerControl,
         ai: PlayerControlMode.Ai,
+        human: PlayerControlMode.Human,
         noUnit: NO_UNIT,
         turn: MsgType.Turn,
         submit: MsgType.Submit,
@@ -379,9 +430,15 @@ async function takeSample(
     historyTurns: null,
     rebuilds: null,
     tookOver: null,
+    path: null,
+    previousPath: null,
     openAfterBlockMs: null,
     levelMs: null,
     controlMs: null,
+    claims: [],
+    handBackMs: null,
+    handBackTick: null,
+    firstOrderMs: null,
     ordersSent: null,
     orderAccepted: null,
     hashesChecked: null,
@@ -418,6 +475,7 @@ async function takeSample(
   const seen = await page.evaluate(() => {
     const d = (window as unknown as { __drop: Probe }).__drop;
     const { link, rebuilds, tookOver, levelAt, ranAt, ranOk, sent, workerGap, errors } = d;
+    const { sentAt, previousPath, claims, handBack } = d;
     return {
       link,
       rebuilds,
@@ -426,6 +484,10 @@ async function takeSample(
       ranAt,
       ranOk,
       sent,
+      sentAt,
+      previousPath,
+      claims,
+      handBack,
       workerGap,
       errors,
       timeOrigin: performance.timeOrigin,
@@ -439,8 +501,16 @@ async function takeSample(
   result.tookOver = seen.tookOver;
   result.ordersSent = seen.sent;
   result.orderAccepted = seen.ranOk;
+  result.previousPath = seen.previousPath;
+  result.handBackTick = seen.handBack?.tick ?? null;
   if (seen.rebuilds > 0) result.failures.push(`rebuilt (${seen.rebuilds} posted): not the kept-sim path`);
   if (link?.openAt != null && link.currentTurn !== null) {
+    const { openAt } = link;
+    const sinceOpen = (at: number) => Math.round(at - openAt);
+    result.path = link.path;
+    result.claims = seen.claims.map(({ tick, at }) => ({ tick, ms: sinceOpen(at) }));
+    if (seen.handBack) result.handBackMs = sinceOpen(seen.handBack.at);
+    if (seen.sentAt !== null) result.firstOrderMs = sinceOpen(seen.sentAt);
     result.currentTurn = link.currentTurn;
     result.from = link.from;
     result.missedTurns = link.currentTurn - link.handedAtOpen;
@@ -481,7 +551,7 @@ const median = (xs: number[]) => {
 function overLimits(s: Sample): string[] {
   if (s.profile !== "full") return [];
   const over: string[] = [];
-  const controlLimit = controlLimitMs(s.dropSeconds);
+  const controlLimit = controlLimitMs(s.browser, s.dropSeconds);
   if (controlLimit !== undefined && s.controlMs !== null && s.controlMs > controlLimit) {
     over.push(`open → control ${s.controlMs} ms > ${controlLimit}`);
   }
@@ -531,6 +601,12 @@ function summarize(samples: Sample[], wanted: Record<string, number>): boolean {
       }
     }
   }
+  for (const [profile, browser] of Object.keys(wanted).flatMap((p) => BROWSERS.map((b) => [p, b]))) {
+    const short = samples.filter((x) => x.browser === browser && x.profile === profile && x.dropSeconds === 3);
+    if (short.length === 0) continue;
+    const after = short.filter((x) => x.previousPath === "new").length;
+    console.log(`${browser} ${profile}: ${after} of ${short.length} samples of 3 s followed a return on a new path`);
+  }
   return passed;
 }
 
@@ -579,7 +655,7 @@ async function main(): Promise<boolean> {
       commit: commit(),
       map: MAP_ID,
       controlLimitsMs: Object.fromEntries(
-        [...new Set(BROWSERS.flatMap(dropsFor))].map((d) => [d, controlLimitMs(d) ?? null]),
+        BROWSERS.map((b) => [b, Object.fromEntries(dropsFor(b).map((d) => [d, controlLimitMs(b, d) ?? null]))]),
       ),
       openLimitsMs: Object.fromEntries(
         BROWSERS.map((b) => [b, Object.fromEntries(dropsFor(b).map((d) => [d, openLimitMs(b, d) ?? null]))]),

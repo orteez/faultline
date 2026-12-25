@@ -14,11 +14,14 @@ const OPEN_LIMITS_MS: Record<string, Record<number, number>> = {
   firefox: { 30: 8000 },
 };
 
-/** ADR-0036: no sample may take longer from open to control. It was set for these drops, so longer ones are only recorded. */
+/**
+ * ADR-0036: no sample may take longer from open to control, at the drops it was set for, and after 30 s in Firefox
+ * (ADR-0039 §5). Any other drop is only recorded.
+ */
 const CONTROL_LIMIT_MS = 1000;
 
-export const controlLimitMs = (dropSeconds: number): number | undefined =>
-  DROPS.includes(dropSeconds) ? CONTROL_LIMIT_MS : undefined;
+export const controlLimitMs = (browser: string, dropSeconds: number): number | undefined =>
+  defaultDrops(browser).includes(dropSeconds) ? CONTROL_LIMIT_MS : undefined;
 
 /** Undefined for a drop that is recorded without a limit. */
 export const openLimitMs = (browser: string, dropSeconds: number): number | undefined =>

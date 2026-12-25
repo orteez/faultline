@@ -52,9 +52,14 @@ test("the drop lengths and their limits are those of ADR-0039", () => {
   for (const browser of ["chromium", "firefox", "webkit"]) {
     expect([3, 10, 12].map((d) => openLimitMs(browser, d))).toEqual([3500, 6000, 6000]);
   }
-  expect([3, 10, 12].map(controlLimitMs)).toEqual([1000, 1000, 1000]);
+  for (const browser of ["chromium", "firefox", "webkit"]) {
+    expect([3, 10, 12].map((d) => controlLimitMs(browser, d))).toEqual([1000, 1000, 1000]);
+    // A 40 s drop is recorded without a limit.
+    expect([controlLimitMs(browser, 40), openLimitMs(browser, 40)]).toEqual([undefined, undefined]);
+  }
   expect(openLimitMs("firefox", 30)).toBe(8000);
-  // Open → control after 30 s is recorded only, and the other browsers are not judged at it.
-  expect(controlLimitMs(30)).toBeUndefined();
+  expect(controlLimitMs("firefox", 30)).toBe(1000);
+  // The other browsers are not judged at 30 s.
+  expect(controlLimitMs("chromium", 30)).toBeUndefined();
   expect(openLimitMs("chromium", 30)).toBeUndefined();
 });
