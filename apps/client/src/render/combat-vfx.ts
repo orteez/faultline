@@ -263,7 +263,21 @@ interface TelegraphVisual {
   fillMat: MeshBasicNodeMaterial;
 }
 
+/** A tracer left an attacker: its type and def, the muzzle, and the point it flies to. */
+export type ShotListener = (
+  type: number,
+  def: number,
+  x0: number,
+  y0: number,
+  z0: number,
+  x1: number,
+  y1: number,
+  z1: number,
+) => void;
+
 export class CombatVfx {
+  /** Called for each tracer as it is fired, so for shots between entities in the snapshot only. */
+  onShot: ShotListener | null = null;
   readonly tracers = new TracerPool({ capacity: MAX_TRACERS });
   readonly tracerMesh: InstancedMesh;
   readonly padMesh: InstancedMesh;
@@ -464,7 +478,10 @@ export class CombatVfx {
       const ty =
         ground(tx, tz) + muzzleLift(snapshot[to + SnapField.Type] as number, snapshot[to + SnapField.Def] as number);
 
-      this.tracers.tryFire(id, ax, ay, az, tx, ty, tz, owner);
+      if (this.tracers.tryFire(id, ax, ay, az, tx, ty, tz, owner)) {
+        const type = snapshot[o + SnapField.Type] as number;
+        this.onShot?.(type, snapshot[o + SnapField.Def] as number, ax, ay, az, tx, ty, tz);
+      }
     }
 
     // Clear only touched lookup entries (matches EntityInterpolator).
