@@ -130,17 +130,50 @@ describe("Auto shadows", () => {
     expect(auto.level).toBe("high");
   });
 
-  it("steps down one level at a time after sustained slow frames, and never back up", () => {
+  /** Plays 0.1 s at a time, with a pace that depends on the level, and returns every level it went through. */
+  const play = (auto: AutoShadows, from: number, ms: number, pace: (level: string) => number) => {
+    const levels: string[] = [auto.level];
+    for (let t = from; t < from + ms; t += 100) {
+      if (auto.update(t, () => new Array<number>(120).fill(pace(auto.level)))) levels.push(auto.level);
+    }
+    return levels;
+  };
+
+  it("steps down one level at a time after sustained slow frames, and stays down when that helped", () => {
     const auto = new AutoShadows("high");
-    expect(run(auto, 0, SETTLE_MS + OVER_BUDGET_FOR_MS - 500, 30)).toBe(0);
-    expect(run(auto, SETTLE_MS + OVER_BUDGET_FOR_MS - 500, 1500, 30)).toBe(1);
+    expect(run(auto, 0, SETTLE_MS + OVER_BUDGET_FOR_MS - 500, 40)).toBe(0);
+    expect(run(auto, SETTLE_MS + OVER_BUDGET_FOR_MS - 500, 1500, 40)).toBe(1);
     expect(auto.level).toBe("low");
-    // The same slowness right after the step is not held against the new level.
+    // Slowness right after the step is not held against the new level.
     expect(run(auto, SETTLE_MS + OVER_BUDGET_FOR_MS + 1000, SETTLE_MS - 1500, 30)).toBe(0);
-    expect(run(auto, 30_000, 20_000, 30)).toBe(1);
+    expect(run(auto, 30_000, OVER_BUDGET_FOR_MS + 1000, 30)).toBe(1);
     expect(auto.level).toBe("off");
     expect(run(auto, 60_000, 60_000, 8)).toBe(0);
     expect(auto.level).toBe("off");
+  });
+
+  it.each([
+    ["a 50 Hz screen", 20],
+    ["a 30 fps battery saver", 33.3],
+  ])("brings shadows back when turning them off gains nothing: %s", (_name, pace) => {
+    for (const start of ["high", "low"] as const) {
+      const auto = new AutoShadows(start);
+      const down = start === "high" ? ["high", "low", "off"] : ["low", "off"];
+      expect(play(auto, 0, 120_000, () => pace)).toEqual([...down, start]);
+    }
+  });
+
+  it("still steps down when frames get slower than that pace", () => {
+    const auto = new AutoShadows("low");
+    expect(play(auto, 0, 60_000, () => 20)).toEqual(["low", "off", "low"]);
+    expect(play(auto, 60_000, 60_000, (level) => (level === "low" ? 40 : 20))).toEqual(["low", "off"]);
+  });
+
+  it("tries off before it decides that shadows are not the cause", () => {
+    // Vsync hides what the first step gained.
+    const auto = new AutoShadows("high");
+    const pace = (level: string) => (level === "off" ? 16.7 : 33.3);
+    expect(play(auto, 0, 120_000, pace)).toEqual(["high", "low", "off"]);
   });
 
   it("forgives a short spike", () => {
