@@ -210,3 +210,40 @@ describe("SimClient turn batching", () => {
     expect(order(posted)).toEqual(["restoreState", 0, 1, "botHost", 2, "restoreState"]);
   });
 });
+
+describe("SimClient worker errors (ADR-0036 §3)", () => {
+  const setup = () => {
+    const worker = {
+      onmessage: null as ((ev: { data: FromWorker }) => void) | null,
+      onerror: null as ((ev: { message: string }) => void) | null,
+      postMessage: () => {},
+      terminate: () => {},
+    };
+    const sim = new SimClient({ seed: 1, players: [] } as never, 0, {
+      mode: "lockstep",
+      worker: worker as unknown as Worker,
+    });
+    const seen: [string, boolean][] = [];
+    sim.onError = (message, fatal) => seen.push([message, fatal]);
+    const post = (data: object) => worker.onmessage?.({ data: data as FromWorker });
+    return { sim, worker, seen, post };
+  };
+
+  it("is fatal for an uncaught error, and for an error between a rebuild and its restored", () => {
+    const t = setup();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    t.post({ type: "error", message: "export failed" });
+    t.sim.rebuild(0);
+    t.post({ type: "error", message: "restore failed" });
+    t.sim.rebuild(0);
+    t.post({ type: "restored", tick: 0, hash: 0, fastForwardTicks: 0 });
+    t.post({ type: "error", message: "export failed" });
+    t.worker.onerror?.({ message: "step threw" });
+    expect(t.seen).toEqual([
+      ["export failed", false],
+      ["restore failed", true],
+      ["export failed", false],
+      ["step threw", true],
+    ]);
+  });
+});

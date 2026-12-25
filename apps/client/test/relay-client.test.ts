@@ -22,6 +22,7 @@ import {
   loadActiveMatch,
   RECONNECT_BACKOFF_MS,
   RelayClient,
+  type RelayClientOptions,
   rejectReasonMessage,
   type SocketLike,
   STALL_THRESHOLD_MS,
@@ -342,11 +343,11 @@ describe("RelayClient", () => {
     expect(autoPong).toEqual({ type: MsgType.Pong, nonce: 77 });
 
     // Inbound Turn (both Uint8Array and ArrayBuffer)
-    ws.emitBinary(encodeMessage({ type: MsgType.Turn, tick: 12, commands: [MOVE_CMD] }));
-    ws.emitBinary(encodeMessage({ type: MsgType.Turn, tick: 13, commands: [] }), true);
-    expect(turns.map((t) => t.tick)).toEqual([12, 13]);
+    ws.emitBinary(encodeMessage({ type: MsgType.Turn, tick: 0, commands: [MOVE_CMD] }));
+    ws.emitBinary(encodeMessage({ type: MsgType.Turn, tick: 1, commands: [] }), true);
+    expect(turns.map((t) => t.tick)).toEqual([0, 1]);
     expect(turns[0].commands).toEqual([MOVE_CMD]);
-    expect(client.highestTurnTick).toBe(13);
+    expect(client.highestTurnTick).toBe(1);
   });
 
   it("handles inputDelay updates and checkStall threshold accurately", () => {
@@ -384,7 +385,7 @@ describe("RelayClient", () => {
     expect(client.checkStall(clock + STALL_THRESHOLD_MS + 1)).toBe(true);
 
     clock += 400;
-    ws.emitBinary(encodeMessage({ type: MsgType.Turn, tick: 1, commands: [] }));
+    ws.emitBinary(encodeMessage({ type: MsgType.Turn, tick: 0, commands: [] }));
     expect(client.checkStall(clock + 100)).toBe(false);
   });
 
@@ -422,7 +423,7 @@ describe("RelayClient", () => {
     client.close();
   });
 
-  it("reconnects with backoff, resumes, buffers turns until resumeState, flushes and sends caughtUp", () => {
+  it("reconnects with backoff, resumes, takes the history from tick 0 and sends caughtUp", () => {
     const sockets: FakeSocket[] = [];
     const timers = createFakeTimers();
     const directTurns: TurnPacket[] = [];
@@ -450,7 +451,7 @@ describe("RelayClient", () => {
     sockets[0].emitOpen();
     sockets[0].emitJson(WELCOME_MSG);
     sockets[0].emitJson({ type: "start", startTick: 0, players: [0, 1] });
-    sockets[0].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 1, commands: [] }));
+    sockets[0].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 0, commands: [] }));
     expect(directTurns).toHaveLength(1);
 
     // Drop connection -> first reconnect attempt uses RECONNECT_BACKOFF_MS[0]
@@ -474,23 +475,16 @@ describe("RelayClient", () => {
     sockets[2].emitOpen();
     sockets[2].emitJson(WELCOME_MSG);
 
-    // Turns arriving before resumeState must be buffered (out-of-order ticks sorted on flush)
-    sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 12, commands: [] }));
-    sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 11, commands: [MOVE_CMD] }));
-    expect(directTurns).toHaveLength(1);
-    expect(client.bufferedTurnCount).toBe(2);
-
     sockets[2].emitJson({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: 12 });
-
     expect(resumed).toHaveLength(1);
-    expect(directTurns.map((t) => t.tick)).toEqual([1, 11, 12]);
     expect(resumed[0].currentTurn).toBe(12);
-    expect(client.bufferedTurnCount).toBe(0);
     expect(client.reconnectAttempts).toBe(0);
 
-    // Subsequent turns stream directly to onTurn
-    sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 13, commands: [] }));
-    expect(directTurns.map((t) => t.tick)).toEqual([1, 11, 12, 13]);
+    // The history, then live turns: each the next tick from 0.
+    for (let tick = 0; tick <= 13; tick++) {
+      sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick, commands: [] }));
+    }
+    expect(directTurns.slice(1).map((t) => t.tick)).toEqual([...Array(14).keys()]);
 
     // sendCaughtUp emits JSON control frame
     expect(client.sendCaughtUp(13, 0x55667788)).toBe(true);
@@ -542,6 +536,153 @@ describe("RelayClient", () => {
 
     ws.emitJson({ type: "quickPing", playerId: 0, kind: "attack", x: 10, y: 20, tick: 55 });
     expect(pings).toEqual([{ type: "quickPing", playerId: 0, kind: "attack", x: 10, y: 20, tick: 55 }]);
+  });
+});
+
+/** A seated client whose sockets, turns and `resumeState`s the test sees. */
+function seated(opts: Partial<RelayClientOptions> = {}) {
+  const sockets: FakeSocket[] = [];
+  const timers = createFakeTimers();
+  const storage = createMemoryStorage();
+  const turns: number[] = [];
+  const resumed: ResumeStateControlMessage[] = [];
+  let gaveUp = 0;
+  const client = new RelayClient({
+    relayUrl: "ws://relay/ws",
+    matchId: "m1",
+    token: "tok",
+    simVersion: 5,
+    contentVersion: 1,
+    sessionStorage: storage,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    createSocket: (url) => {
+      const s = new FakeSocket(url);
+      sockets.push(s);
+      return s;
+    },
+    onTurn: (t) => turns.push(t.tick),
+    onResume: (meta) => resumed.push(meta),
+    onGaveUp: () => gaveUp++,
+    ...opts,
+  });
+  const socket = () => sockets[sockets.length - 1] as FakeSocket;
+  const turn = (...ticks: number[]) => {
+    for (const tick of ticks) socket().emitBinary(encodeMessage({ type: MsgType.Turn, tick, commands: [] }));
+  };
+  const welcome = () => {
+    socket().emitOpen();
+    socket().emitJson(WELCOME_MSG);
+  };
+  const resumeState = (currentTurn: number, data: string | null = null) =>
+    socket().emitJson({ type: "resumeState", tick: 0, hash: 0, data, currentTurn });
+  const hello = () => JSON.parse(socket().sent[0] as string) as HelloMessage;
+  client.connect();
+  welcome();
+  return {
+    client,
+    sockets,
+    socket,
+    timers,
+    storage,
+    turns,
+    resumed,
+    turn,
+    welcome,
+    resumeState,
+    hello,
+    gaveUp: () => gaveUp,
+  };
+}
+
+describe("RelayClient failures (ADR-0036 §3)", () => {
+  it("rebuilds at once after an unexpected tick, and gives up after the second", () => {
+    const t = seated();
+    t.turn(0, 1, 3);
+    expect(t.turns).toEqual([0, 1]);
+    expect(t.sockets).toHaveLength(2);
+    expect(t.sockets[0].closeCalls).toHaveLength(1);
+    expect(t.client.state).toBe("reconnecting");
+    expect(t.timers.scheduled.size).toBe(0);
+
+    t.welcome();
+    expect(t.hello()).toMatchObject({ resume: true });
+    t.resumeState(3);
+    expect(t.resumed).toHaveLength(1);
+    t.turn(0, 1, 2);
+    // Neither a caughtUp nor a later resync resets the count.
+    t.client.sendCaughtUp(3, 1);
+    t.resumeState(3);
+    t.turn(0, 1, 2, 2);
+    expect(t.client.gaveUp).toBe(true);
+    expect(t.gaveUp()).toBe(1);
+    expect(t.client.state).toBe("closed");
+    expect(t.socket().closeCalls).toHaveLength(1);
+    expect(t.sockets).toHaveLength(2);
+    expect(t.timers.scheduled.size).toBe(0);
+    // The saved session stays, so a reload can still resume.
+    expect(loadActiveMatch(t.storage)).not.toBeNull();
+    t.client.connect();
+    t.client.reportFailure();
+    expect(t.sockets).toHaveLength(2);
+    expect(t.gaveUp()).toBe(1);
+  });
+
+  it("counts a worker's fatal error, also while already reconnecting", () => {
+    const t = seated();
+    t.socket().emitClose();
+    expect(t.timers.scheduled.size).toBe(1);
+    t.client.reportFailure();
+    expect(t.timers.scheduled.size).toBe(0);
+    expect(t.sockets).toHaveLength(2);
+    t.client.reportFailure();
+    expect(t.client.gaveUp).toBe(true);
+    expect(t.sockets).toHaveLength(2);
+  });
+
+  it("treats a turn before resumeState as a fault", () => {
+    const t = seated();
+    t.socket().emitClose();
+    t.timers.runNext();
+    t.welcome();
+    t.turn(0);
+    expect(t.turns).toEqual([]);
+    expect(t.sockets).toHaveLength(3);
+  });
+
+  it("ignores the turns behind a resumeState with data until the next one", () => {
+    const t = seated();
+    t.turn(0, 1);
+    t.socket().emitClose();
+    t.timers.runNext();
+    t.welcome();
+    t.resumeState(10, "AAAA");
+    t.turn(5, 6);
+    expect(t.turns).toEqual([0, 1]);
+    expect(t.client.resuming).toBe(true);
+    expect(t.sockets).toHaveLength(2);
+    t.resumeState(10);
+    t.turn(0, 1);
+    expect(t.turns).toEqual([0, 1, 0, 1]);
+    expect(t.client.resuming).toBe(false);
+    expect(t.client.gaveUp).toBe(false);
+  });
+
+  it("gives up on screen when the relay refuses the rebuild a failure asked for", () => {
+    const t = seated();
+    t.turn(1);
+    t.socket().emitOpen();
+    t.socket().emitJson({ type: "reject", reason: "match_ended" });
+    expect(t.client.gaveUp).toBe(true);
+    expect(t.gaveUp()).toBe(1);
+  });
+
+  it("gives up at once when the match is over and nothing can restore the sim", () => {
+    const t = seated();
+    t.socket().emitJson({ type: "matchEnd", reason: "time_limit", winnerTeam: -1, tick: 9 });
+    t.client.reportFailure();
+    expect(t.client.gaveUp).toBe(true);
+    expect(t.sockets).toHaveLength(1);
   });
 });
 

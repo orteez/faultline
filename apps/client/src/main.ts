@@ -422,7 +422,12 @@ if (online) {
   });
   catchUpScreen = screen;
   sim.catchUp.onChange = () => screen.update();
-  sim.onError = (message) => screen.fail(message);
+  sim.onError = (message, fatal) => {
+    if (fatal) online.relay.reportFailure();
+    else screen.fail(message);
+  };
+  online.relay.setHandlers({ onGaveUp: () => screen.giveUp() });
+  if (online.relay.gaveUp) screen.giveUp();
 }
 
 if (online && onlineApi) {

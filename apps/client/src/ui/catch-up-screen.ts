@@ -24,7 +24,18 @@ export interface CatchUpModel {
   percent: number;
   /** Offers a reload next to leaving. */
   failed: boolean;
+  /** False hides the progress bar: nothing is being run. */
+  bar?: boolean;
 }
+
+/** The permanent state: the client has given up restoring the match (ADR-0036 §3). */
+const GAVE_UP: CatchUpModel = {
+  title: "The match could not be restored",
+  detail: "Reload to try again.",
+  percent: 0,
+  failed: true,
+  bar: false,
+};
 
 export function formatCatchUp(progress: number, status: CatchUpStatus, stalled: boolean): CatchUpModel {
   const percent = Math.max(0, Math.min(100, Math.floor(progress * 100)));
@@ -66,6 +77,7 @@ export class CatchUpScreen {
   private progress = 0;
   private progressAt = 0;
   private error: string | null = null;
+  private gaveUp = false;
 
   constructor(opts: CatchUpScreenOptions) {
     this.opts = opts;
@@ -74,6 +86,7 @@ export class CatchUpScreen {
 
   /** Call whenever the tracker changes. Polls on its own in between: a hidden tab has no frames. */
   update(): void {
+    if (this.gaveUp) return;
     const { tracker } = this.opts;
     if (!tracker.active) {
       this.stop();
@@ -104,9 +117,17 @@ export class CatchUpScreen {
 
   /** The sim worker reported an error: do not wait for the stall timeout. */
   fail(message: string): void {
-    if (!this.opts.tracker.active) return;
+    if (!this.opts.tracker.active || this.gaveUp) return;
     this.error = message;
     this.update();
+  }
+
+  /** Shows that the match cannot be restored, whether or not a catch-up is running. Nothing takes it down. */
+  giveUp(): void {
+    this.stop();
+    this.gaveUp = true;
+    this.shown = true;
+    this.opts.view.show(GAVE_UP);
   }
 
   dispose(): void {
@@ -211,6 +232,8 @@ export function createCatchUpView(actions: { leave: () => void; reload: () => vo
       write(parts.percent, `${model.percent}%`);
       parts.fill.style.width = `${model.percent}%`;
       parts.bar.setAttribute("aria-valuenow", String(model.percent));
+      parts.bar.hidden = model.bar === false;
+      parts.percent.hidden = model.bar === false;
       parts.reload.hidden = !model.failed;
       if (root.style.display === "none") {
         root.style.display = "flex";

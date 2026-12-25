@@ -398,9 +398,9 @@ describe("OnlineSession", () => {
     expect(t.hello().descriptor).toBeUndefined();
     t.json({ ...welcome(""), playerId: 0xfe });
     const sim = t.attach();
-    t.turns(0, 60);
-    expect(sim.lastHashTick).toBe(0); // the turns wait for resumeState
     t.json({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: 60 });
+    expect(sim.lastHashTick).toBe(0);
+    t.turns(0, 60);
     expect(sim.lastHashTick).toBe(50);
     expect(t.hashes()).toEqual([]);
     expect(t.control()).toEqual([]);

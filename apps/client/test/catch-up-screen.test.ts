@@ -134,3 +134,33 @@ describe("CatchUpScreen", () => {
     ).toBe("https://x.test/g/?api=http%3A%2F%2Fa&leader=rook");
   });
 });
+
+describe("CatchUpScreen after giving up (ADR-0036 §3)", () => {
+  it("shows in live play, with nothing catching up, and stays", () => {
+    const t = setup();
+    t.screen.giveUp();
+    const model = {
+      title: "The match could not be restored",
+      detail: "Reload to try again.",
+      percent: 0,
+      failed: true,
+      bar: false,
+    };
+    expect(t.shown()).toEqual(model);
+    t.screen.fail("late");
+    t.start();
+    t.advance(STALL_MS);
+    t.end();
+    expect(t.shown()).toEqual(model);
+  });
+
+  it("takes over a catch-up that is showing", () => {
+    const t = setup();
+    t.start();
+    t.advance(SHOW_DELAY_MS);
+    t.screen.giveUp();
+    t.advance(1000);
+    expect(t.polling()).toBe(false);
+    expect(t.shown()).toMatchObject({ title: "The match could not be restored" });
+  });
+});

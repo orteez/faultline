@@ -194,11 +194,13 @@ export interface RelayClientOptions {
   onQuickPing?: (msg: QuickPingControlMessage) => void;
   /**
    * `resumeState`: after a resume or spectate welcome, or unprompted to resync. The match is rebuilt from tick 0
-   * (ADR-0034): any `data` is another client's state and is never decoded or loaded. Buffered turns follow through
+   * (ADR-0034): any `data` is another client's state and is never decoded or loaded. The turns follow through
    * `onTurn`.
    */
   onResume?: (meta: ResumeStateControlMessage) => void;
   onMatchEnd?: (msg: MatchEndControlMessage) => void;
+  /** The match could not be restored: nothing more is tried until a reload (ADR-0036 §3). */
+  onGaveUp?: () => void;
   /** Run the bot in `msg.slot` (ADR-0032). */
   onBotHost?: (msg: BotHostControlMessage) => void;
   /** Stop running the bot in `slot`; null (the socket dropped) stops them all. */
@@ -365,6 +367,7 @@ export type RelayClientHandlers = Pick<
   | "onQuickPing"
   | "onResume"
   | "onMatchEnd"
+  | "onGaveUp"
   | "onBotHost"
   | "onBotHostEnd"
   | "onStateChange"
@@ -393,14 +396,22 @@ export class RelayClient {
 
   private hasWelcomed = false;
   private isReconnecting = false;
-  private awaitingResumeSnapshot = false;
+  private awaitingResume = false;
+  /** A `resumeState` with `data` was refused: its turns are not ours to run. */
+  private ignoringTurns = false;
+  /** The tick the next turn must have: turns reach `onTurn` in order, without a gap. */
+  private nextTick = 0;
+  /** Never goes down, so that no path can loop (ADR-0036 §3). */
+  private failures = 0;
+  /** A failure's rebuild has not been answered yet. */
+  private recovering = false;
+  private _gaveUp = false;
   private closedByUser = false;
   private rejected = false;
   private reconnectTimer: unknown = null;
   private refreshFailures = 0;
   private pingNonce = 0;
   private readonly pendingPings = new Map<number, number>();
-  private bufferedTurns: TurnPacket[] = [];
   private resumeToken: string;
   private ended = false;
   /** Kept to repeat after a reconnect: the tick-0 hash until turns flow, the result until the match ends. */
@@ -422,7 +433,7 @@ export class RelayClient {
     this._playerId = opts.playerId ?? null;
     this.resumeToken = opts.resumeToken ?? "";
     // `resumeState` always follows a resume or spectate welcome; turns wait for it.
-    this.awaitingResumeSnapshot = Boolean(opts.resume) || opts.role === "spectator";
+    this.awaitingResume = Boolean(opts.resume) || opts.role === "spectator";
     // A resume that drops before its welcome is retried like any other reconnect.
     this.hasWelcomed = Boolean(opts.resume);
   }
@@ -469,17 +480,18 @@ export class RelayClient {
 
   /** True from a resume or spectate until the relay has answered it. */
   get resuming(): boolean {
-    return this.awaitingResumeSnapshot;
+    return this.awaitingResume;
   }
 
-  get bufferedTurnCount(): number {
-    return this.bufferedTurns.length;
+  get gaveUp(): boolean {
+    return this._gaveUp;
   }
 
   connect(): void {
     if (
-      this.socket &&
-      (this.socket.readyState === READY_STATE_CONNECTING || this.socket.readyState === READY_STATE_OPEN)
+      this._gaveUp ||
+      this.socket?.readyState === READY_STATE_CONNECTING ||
+      this.socket?.readyState === READY_STATE_OPEN
     ) {
       return;
     }
@@ -545,22 +557,68 @@ export class RelayClient {
   close(clearStorage = false): void {
     this.closedByUser = true;
     this.cancelReconnectTimer();
-    this.pendingPings.clear();
-    this.bufferedTurns = [];
     this.isReconnecting = false;
-    this.awaitingResumeSnapshot = false;
+    this.awaitingResume = false;
     if (clearStorage) {
       clearActiveMatch(this.storage);
     }
+    this.dropSocket("client close");
+    if (this._state !== "rejected") {
+      this.setState("closed");
+    }
+  }
+
+  /**
+   * The sim can no longer be trusted or can no longer run: an unexpected tick, or a fatal worker error. The first time,
+   * reconnect at once and rebuild; the second time, give up (ADR-0036 §3).
+   */
+  reportFailure(): void {
+    if (this._gaveUp || this.closedByUser) return;
+    this.failures++;
+    // Once the match is over, or we are not to reconnect, nothing can restore the sim.
+    if (this.failures > 1 || this.ended || !this.hasWelcomed || !this.autoReconnect) {
+      this.giveUp();
+      return;
+    }
+    this.recovering = true;
+    this.restart();
+  }
+
+  private giveUp(): void {
+    if (this._gaveUp) return;
+    this._gaveUp = true;
+    this.closedByUser = true;
+    this.cancelReconnectTimer();
+    // The stored session stays: a reload can still resume.
+    this.dropSocket("could not restore");
+    this.setState("closed");
+    this.opts.onGaveUp?.();
+  }
+
+  /** Detaches and closes the socket, without waiting for `onclose`. */
+  private dropSocket(reason: string): void {
+    this.pendingPings.clear();
     const ws = this.socket;
     this.socket = null;
     if (ws) {
       this.detachSocket(ws);
-      ws.close(1000, "client close");
+      ws.close(1000, reason);
     }
-    if (this._state !== "rejected") {
-      this.setState("closed");
-    }
+  }
+
+  /** Replaces the connection now, without the wait of a retry. */
+  private restart(): void {
+    this.cancelReconnectTimer();
+    this.dropSocket("restart");
+    this.opts.onBotHostEnd?.(null);
+    this.expectResume();
+    this.attemptReconnect();
+  }
+
+  private expectResume(): void {
+    this.isReconnecting = true;
+    this.awaitingResume = true;
+    this.setState("reconnecting");
   }
 
   private openSocket(): void {
@@ -570,6 +628,7 @@ export class RelayClient {
     const ws = this.createSocket(url);
     ws.binaryType = "arraybuffer";
     this.socket = ws;
+    this.ignoringTurns = false;
 
     ws.onopen = () => {
       if (this.socket !== ws) return;
@@ -633,19 +692,20 @@ export class RelayClient {
     const idx = Math.min(this._reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1);
     const delayMs = RECONNECT_BACKOFF_MS[idx] ?? 4000;
     this._reconnectAttempt += 1;
-    this.isReconnecting = true;
-    this.awaitingResumeSnapshot = true;
-    this.bufferedTurns = [];
-    this.setState("reconnecting");
+    this.expectResume();
     this.reconnectTimer = this.setTimer(() => {
       this.reconnectTimer = null;
-      if (this.closedByUser || this.rejected) return;
-      if (this.opts.role === "spectator" && this.opts.refreshTicket) {
-        void this.refreshAndReconnect(this.opts.refreshTicket);
-      } else {
-        this.openSocket();
-      }
+      this.attemptReconnect();
     }, delayMs);
+  }
+
+  private attemptReconnect(): void {
+    if (this.closedByUser || this.rejected) return;
+    if (this.opts.role === "spectator" && this.opts.refreshTicket) {
+      void this.refreshAndReconnect(this.opts.refreshTicket);
+    } else {
+      this.openSocket();
+    }
   }
 
   private async refreshAndReconnect(refresh: () => Promise<string>): Promise<void> {
@@ -708,7 +768,7 @@ export class RelayClient {
         this._playerId = welcome.playerId;
         this._inputDelayTicks = welcome.inputDelayTicks;
         this.resumeToken = welcome.resumeToken;
-        if (!this.awaitingResumeSnapshot) {
+        if (!this.awaitingResume) {
           this._reconnectAttempt = 0;
         }
         this.isReconnecting = false;
@@ -744,6 +804,8 @@ export class RelayClient {
         if (reject.reason !== "server_draining") clearActiveMatch(this.storage);
         this.setState("rejected");
         this.opts.onReject?.(reject, rejectReasonMessage(reject.reason));
+        // The sim is still broken and nothing will rebuild it: the way out has to be on screen.
+        if (this.recovering) this.giveUp();
         break;
       }
       case "start": {
@@ -775,17 +837,22 @@ export class RelayClient {
           this.opts.onError?.(err instanceof Error ? err : new Error("Invalid resumeState from relay"));
           return;
         }
-        const flushed = this.bufferedTurns.slice().sort((a, b) => a.tick - b.tick);
-        this.bufferedTurns = [];
-        this.awaitingResumeSnapshot = false;
+        this._lastTurnAtMs = this.now();
+        // A relay from before ADR-0034: `onResume` refuses the state, and another `resumeState` follows.
+        this.ignoringTurns = resume.data !== null;
+        if (this.ignoringTurns) {
+          this.opts.onResume?.(resume);
+          return;
+        }
+        this.awaitingResume = false;
+        this.recovering = false;
         this._reconnectAttempt = 0;
         this._started = this._started || resume.currentTurn > 0;
-        this._lastTurnAtMs = this.now();
+        this.nextTick = 0;
         if (resume.currentTurn - 1 > this._highestTurnTick) {
           this._highestTurnTick = resume.currentTurn - 1;
         }
         this.opts.onResume?.(resume);
-        for (const turn of flushed) this.opts.onTurn?.(turn);
         break;
       }
       case "botHost":
@@ -830,14 +897,17 @@ export class RelayClient {
     switch (msg.type) {
       case MsgType.Turn: {
         this._lastTurnAtMs = this.now();
+        if (this.ignoringTurns) break;
+        // The relay sends `resumeState` before any turn and TCP keeps the order, so anything else is a fault.
+        if (this.awaitingResume || msg.tick !== this.nextTick) {
+          this.reportFailure();
+          break;
+        }
+        this.nextTick++;
         if (msg.tick > this._highestTurnTick) {
           this._highestTurnTick = msg.tick;
         }
-        if (this.awaitingResumeSnapshot) {
-          this.bufferedTurns.push(msg);
-        } else {
-          this.opts.onTurn?.(msg);
-        }
+        this.opts.onTurn?.(msg);
         break;
       }
       case MsgType.Ping: {
