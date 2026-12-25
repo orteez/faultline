@@ -381,7 +381,12 @@ export function clearActiveMatch(storage?: StorageLike | null): void {
   }
 }
 
-function buildRelaySocketUrl(relayUrl: string, matchId: string, from: number): string {
+/** New paths this page has opened. It never goes back, so that none is used twice (ADR-0039 §1). */
+let newPaths = 0;
+
+/** `newPath` appends `/<n>` to the relay's path, before any query. */
+function buildRelaySocketUrl(base: string, matchId: string, from: number, newPath: boolean): string {
+  const relayUrl = newPath ? base.replace(/(?=\?)|$/, `/${++newPaths}`) : base;
   const sep = relayUrl.includes("?") ? "&" : "?";
   const url = `${relayUrl}${sep}match=${encodeURIComponent(matchId)}`;
   return from > 0 ? `${url}&from=${from}` : url;
@@ -458,6 +463,10 @@ export class RelayClient {
   private closedByUser = false;
   private rejected = false;
   private reconnectTimer: unknown = null;
+  /** The next attempt's kind of path: the other one than the last attempt's, `/ws` after a `welcome` (ADR-0039 §1). */
+  private nextNewPath = false;
+  /** The browser came online: the next socket takes a new path, whatever the turn. */
+  private onlineAttempt = false;
   private disconnectedAtMs = 0;
   private watchTimer: unknown = null;
   private lastFrameAtMs = 0;
@@ -569,6 +578,7 @@ export class RelayClient {
     }
     this.cancelReconnectTimer();
     this.dropSocket("network back");
+    this.onlineAttempt = true;
     this.attemptReconnect();
   }
 
@@ -584,6 +594,8 @@ export class RelayClient {
     this.closedByUser = false;
     this.rejected = false;
     this.startJoinTimer();
+    this.nextNewPath = false;
+    this.onlineAttempt = false;
     this.openSocket();
   }
 
@@ -701,6 +713,7 @@ export class RelayClient {
     this.dropSocket("restart");
     this.opts.onBotHostEnd?.(null);
     this.expectResume();
+    this.nextNewPath = false;
     this.attemptReconnect();
   }
 
@@ -716,7 +729,10 @@ export class RelayClient {
     this.welcomed = false;
     this.maySend = false;
     this.undecided = null;
-    const url = buildRelaySocketUrl(this.opts.relayUrl, this.opts.matchId, this.askedFrom);
+    const newPath = this.onlineAttempt || this.nextNewPath;
+    this.onlineAttempt = false;
+    this.nextNewPath = !newPath;
+    const url = buildRelaySocketUrl(this.opts.relayUrl, this.opts.matchId, this.askedFrom, newPath);
     this.setState(this.isReconnecting || this._reconnectAttempt > 0 ? "reconnecting" : "connecting");
 
     const ws = this.createSocket(url);
@@ -773,6 +789,7 @@ export class RelayClient {
   }
 
   private lost(ws: SocketLike): void {
+    if (this.maySend) this.nextNewPath = false;
     this.detachSocket(ws);
     this.socket = null;
     this.stopWatching();
@@ -907,13 +924,13 @@ export class RelayClient {
       return;
     }
     if (this.opts.role === "spectator" && this.opts.refreshTicket) {
-      void this.refreshAndReconnect(this.opts.refreshTicket);
+      void this.refreshAndReconnect(this.opts.refreshTicket, this.onlineAttempt);
     } else {
       this.openSocket();
     }
   }
 
-  private async refreshAndReconnect(refresh: () => Promise<string>): Promise<void> {
+  private async refreshAndReconnect(refresh: () => Promise<string>, online: boolean): Promise<void> {
     let token: string | null = null;
     try {
       token = await refresh();
@@ -926,6 +943,8 @@ export class RelayClient {
       this.refreshFailures = 0;
       this.opts = { ...this.opts, token };
     } else if (++this.refreshFailures < MAX_TICKET_REFRESH_FAILURES) {
+      // No socket was opened. Only the refresh that `online` asked for may give its new path up.
+      if (online) this.onlineAttempt = false;
       this.handleUnexpectedClose();
       return;
     }

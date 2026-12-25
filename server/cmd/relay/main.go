@@ -141,6 +141,8 @@ func configure(log *slog.Logger) (*relayServer, error) {
 func (rs *relayServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /ws", rs.ws)
+	// A client retries on a path it has not used, which Firefox does not hold back (ADR-0039). `n` is not read.
+	mux.Handle("GET /ws/{n}", rs.ws)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"ok":true,"protocolVersion":%d,"matches":%d}`, protocol.ProtocolVersion, rs.ws.MatchCount())
