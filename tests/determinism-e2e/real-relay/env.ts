@@ -7,9 +7,16 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const CLIENT_URL = "http://127.0.0.1:4191";
-export const RELAY_ADDR = "127.0.0.1:18790";
-export const API_ADDR = "127.0.0.1:18791";
+/** Which copy of the servers this run uses: `parallel.ts` runs several, each on ports of its own. */
+const STACK = Number(process.env.E2E_STACK ?? 0);
+const local = (port: number) => `127.0.0.1:${port + STACK * 10}`;
+
+export const CLIENT_URL = `http://${local(4191)}`;
+export const RELAY_ADDR = local(18790);
+export const API_ADDR = local(18791);
+/** For a test that stops and restarts servers of its own (`OwnStack`). */
+export const OWN_RELAY_ADDR = local(18792);
+export const OWN_API_ADDR = local(18793);
 export const RELAY_HTTP_URL = `http://${RELAY_ADDR}`;
 export const RELAY_WS_URL = `ws://${RELAY_ADDR}/ws`;
 export const API_URL = `http://${API_ADDR}`;
