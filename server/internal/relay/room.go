@@ -777,9 +777,11 @@ func (r *Room) Tick() []Event {
 		return nil
 	}
 	var evs []Event
+	tookOver := false
 	for i, s := range r.slots {
 		if s.claimed && !s.ai && now.Sub(s.lastSeen) > r.cfg.SilenceTimeout {
 			evs = append(evs, r.takeoverLocked(PlayerID(i), "silence"))
+			tookOver = true
 		}
 	}
 	// A takeover shrinks the result quorum, so count again before the deadline.
@@ -804,15 +806,17 @@ func (r *Room) Tick() []Event {
 		evs = append(evs, InputDelayEvent{Ticks: r.delay})
 	}
 
-	// Judge checkpoints whose reporting window expired (sorted for determinism).
-	var stale []uint32
+	// Judge checkpoints whose reporting window expired, and after a takeover those
+	// that waited only for the slot the AI now has: a player who returns just after
+	// it is measured against them (sorted for determinism).
+	var due []uint32
 	for tick, cp := range r.checkpoints {
-		if !cp.judged && r.nextTurn >= tick+r.cfg.HashWindow {
-			stale = append(stale, tick)
+		if !cp.judged && (r.nextTurn >= tick+r.cfg.HashWindow || tookOver && r.fullyReportedLocked(cp)) {
+			due = append(due, tick)
 		}
 	}
-	slices.Sort(stale)
-	for _, tick := range stale {
+	slices.Sort(due)
+	for _, tick := range due {
 		evs = append(evs, r.judgeLocked(tick)...)
 		if r.phase == PhaseEnded {
 			return evs

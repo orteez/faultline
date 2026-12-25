@@ -262,6 +262,75 @@ func TestHandBackWaitsForJudgement(t *testing.T) {
 	}
 }
 
+// silence steps until the AI takes slot id, while the others play and report
+// every checkpoint of the default interval.
+func silence(t *testing.T, r *Room, clk *FakeClock, id PlayerID, others ...PlayerID) {
+	t.Helper()
+	for !r.slots[id].ai {
+		for _, o := range others {
+			r.Touch(o)
+			if r.nextTurn%r.cfg.HashInterval == 0 {
+				if _, err := r.ReportHash(o, protocol.Hash{Tick: r.nextTurn, StateHash: r.nextTurn}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if evs := step(r, clk); endOf(evs) != nil {
+			t.Fatalf("match ended: %v", evs)
+		}
+	}
+}
+
+// A takeover removes a voter, so the checkpoints that waited only for that slot
+// are judged at once. A player back just after it does not wait for the next one.
+func TestTakeoverJudgesTheCheckpointsItUnblocks(t *testing.T) {
+	clk := NewFakeClock(t0)
+	r := NewRoom("m", Config{Players: 3}, clk)
+	mustJoin(t, r)
+	mustJoin(t, r)
+	token := mustJoin(t, r).ResumeToken
+	openGate(t, r)
+	run(r, clk, 13) // the takeover falls well inside an interval
+	r.Disconnect(2)
+	silence(t, r, clk, 2, 0, 1)
+	last := (r.nextTurn - 1) / r.cfg.HashInterval * r.cfg.HashInterval
+	if cp := r.checkpoints[last]; cp == nil || !cp.judged || cp.hash != last {
+		t.Fatalf("checkpoint %d after the takeover = %+v", last, cp)
+	}
+	if _, err := r.Rejoin(resume(token), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.CaughtUp(2, last, last); err != nil {
+		t.Fatal(err)
+	}
+	if r.slots[2].ai {
+		t.Fatal("control must come back without another checkpoint")
+	}
+}
+
+// A takeover does not judge what another human still has to report.
+func TestTakeoverWaitsForTheOtherVoters(t *testing.T) {
+	r, clk := newStartedRoom(t, 3, Config{})
+	run(r, clk, 13)
+	r.Disconnect(2)
+	for !r.slots[2].ai {
+		r.Touch(0)
+		r.Touch(1) // alive, but behind: it reports no checkpoint
+		if r.nextTurn == 200 {
+			if _, err := r.ReportHash(0, protocol.Hash{Tick: 200, StateHash: 9}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		step(r, clk)
+	}
+	if cp := r.checkpoints[200]; cp == nil || cp.judged {
+		t.Fatalf("checkpoint = %+v", cp)
+	}
+	if evs := report(t, r, 200, 9, 9); endOf(evs) != nil || !r.checkpoints[200].judged {
+		t.Fatalf("checkpoint = %+v (%v)", r.checkpoints[200], evs)
+	}
+}
+
 func TestSetupGate(t *testing.T) {
 	r := NewRoom("m", Config{}, NewFakeClock(t0))
 	mustJoin(t, r)

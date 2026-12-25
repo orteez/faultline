@@ -42,6 +42,7 @@ FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, throwaway keys
   falls by at most 1 tick per 5 s. It is sent as a JSON `inputDelay` hint and is advisory only.
 - **Checkpoints and desync (ADR-0029):** `HASH{tick: T}` is the state after `T` ticks, accepted while
   `T <= nextTurn`. A checkpoint is judged when every human-controlled slot has reported, or after 200 ticks.
+  A takeover for silence counts the open checkpoints again without that slot.
   With a strict majority, outliers get `resumeState` and the AI holds their slot until they catch up; a second
   divergence keeps it with the AI. Without a majority (every 1v1) the match ends as `desync`.
 - **Tick-0 gate:** turns start only when every human slot sent the same `HASH{tick: 0}`. A mismatch rejects
