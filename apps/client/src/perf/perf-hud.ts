@@ -2,10 +2,10 @@
  * Toggleable Perf HUD overlay (FL-034, ADR-0024).
  *
  * Shown automatically when `?perf` is in the URL or toggled at any time with `F3`.
- * Displays a 60 fps frame-time sparkline, live p50/p95/p99 counters, a reduced-motion
+ * Displays a sparkline of the intervals between frames, live percentiles with CPU time beside them, a reduced-motion
  * toggle (FL-036), and one-click JSON export buttons for perf and opt-in telemetry (FL-038).
  */
-import type { FrameStats } from "./frame-stats.ts";
+import type { FrameStats, PerfSummary } from "./frame-stats.ts";
 
 export interface PerfHudOptions {
   stats: FrameStats;
@@ -18,7 +18,24 @@ export interface PerfHudOptions {
 const SPARK_W = 196;
 const SPARK_H = 38;
 const BUDGET_MS = 16.7;
+/** ADR-0015's "over budget". Intervals at 60 Hz sit a little to both sides of 16.7. */
+const OVER_BUDGET_MS = 18;
 const MAX_GRAPH_MS = 33.4;
+
+/** The panel's text. */
+export function perfText(s: PerfSummary): string {
+  return (
+    `FPS p50   ${s.fpsP50}\n` +
+    `frame     mean ${s.frameMeanMs.toFixed(1)}  p90 ${s.frameP90Ms.toFixed(1)}\n` +
+    `          p95 ${s.frameP95Ms.toFixed(1)} ms\n` +
+    `cpu       p50 ${s.cpuP50Ms.toFixed(1)}  p95 ${s.cpuP95Ms.toFixed(1)} ms\n` +
+    `sim tick  p50 ${s.simTickP50Ms.toFixed(2)}  p95 ${s.simTickP95Ms.toFixed(2)} ms\n` +
+    `remesh    p95 ${s.remeshP95Ms.toFixed(2)} ms\n` +
+    `draws     ${s.drawCalls} (units ${s.unitDrawCalls})  tris ${s.triangles}\n` +
+    `entities  ${s.entities}  long>50ms ${s.longTasks}\n` +
+    `mode      ${s.backend} · ${s.transport}`
+  );
+}
 
 export class PerfHud {
   private readonly stats: FrameStats;
@@ -123,15 +140,7 @@ export class PerfHud {
   render(nowMs: number): void {
     if (!this.visible || nowMs - this.lastDrawMs < 100) return;
     this.lastDrawMs = nowMs;
-    const s = this.stats.summary();
-    this.pre.textContent =
-      `FPS p50   ${s.fpsP50}\n` +
-      `frame     p50 ${s.frameP50Ms.toFixed(1)}  p95 ${s.frameP95Ms.toFixed(1)} ms\n` +
-      `sim tick  p50 ${s.simTickP50Ms.toFixed(2)}  p95 ${s.simTickP95Ms.toFixed(2)} ms\n` +
-      `remesh    p95 ${s.remeshP95Ms.toFixed(2)} ms\n` +
-      `draws     ${s.drawCalls} (units ${s.unitDrawCalls})  tris ${s.triangles}\n` +
-      `entities  ${s.entities}  long>50ms ${s.longTasks}\n` +
-      `mode      ${s.backend} · ${s.transport}`;
+    this.pre.textContent = perfText(this.stats.summary());
     this.drawSparkline();
   }
 
@@ -149,14 +158,14 @@ export class PerfHud {
     ctx.lineTo(SPARK_W, budgetY);
     ctx.stroke();
 
-    const samples = this.stats.recentFrameMs(SPARK_W);
+    const samples = this.stats.recentIntervalMs(SPARK_W);
     const n = samples.length;
     if (n === 0) return;
     const xOffset = SPARK_W - n;
     for (let i = 0; i < n; i++) {
       const ms = samples[i] as number;
       const h = Math.min(SPARK_H, Math.max(1, (ms / MAX_GRAPH_MS) * SPARK_H));
-      ctx.fillStyle = ms <= BUDGET_MS ? "#3ddc84" : ms <= 25 ? "#ffd166" : "#ff4d4d";
+      ctx.fillStyle = ms <= OVER_BUDGET_MS ? "#3ddc84" : ms <= 25 ? "#ffd166" : "#ff4d4d";
       ctx.fillRect(xOffset + i, SPARK_H - h, 1, h);
     }
   }

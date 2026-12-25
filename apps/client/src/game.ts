@@ -39,6 +39,7 @@ import {
   saveActiveMatch,
 } from "./net/index.ts";
 import { createPlayerLabel, lobbySlotNames, queueSlotNames } from "./net/player-name.ts";
+import { FrameClock } from "./perf/frame-clock.ts";
 import { FrameStats } from "./perf/frame-stats.ts";
 import { PerfHud } from "./perf/perf-hud.ts";
 import { CombatFx } from "./render/combat-fx.ts";
@@ -1090,7 +1091,10 @@ export async function startGame(
   let fpsFrames = 0;
   let fpsTime = 0;
   let fps = 0;
-  let frameMs = 0;
+  let smoothCpuMs = 0;
+  const frames = new FrameClock();
+  // No frame is drawn while the tab is hidden: the gap is not a frame's time.
+  document.addEventListener("visibilitychange", () => frames.reset());
   /** The catch-up the view has been brought up to date after. */
   let settledCatchUp = 0;
   let firstFrame = true;
@@ -1105,16 +1109,16 @@ export async function startGame(
     combatFx.clear();
     juice.clear();
   };
-  renderer.setAnimationLoop(() => {
+  renderer.setAnimationLoop((timestamp) => {
     const now = performance.now();
-    const intervalMs = now - last;
-    const dt = Math.min(0.1, intervalMs / 1000);
+    const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     // A match the relay ends (abandoned, time limit, ...) has no sim event, nor does an outcome reached while catching
     // up.
     if (session && (session.matchEnd || sim.matchState?.outcome)) saveToHistory();
     // The world is not drawn while the sim runs history: the catch-up screen, or the last frame, stays up.
     if (sim.catchUp.active) {
+      frames.reset();
       if (firstFrame && !warmed) {
         // A page that has drawn nothing yet builds its shaders now rather than after the catch-up.
         warmed = true;
@@ -1222,10 +1226,11 @@ export async function startGame(
       setTimeout(() => models.start(), 0);
     }
     const cpuMs = performance.now() - t0;
-    frameMs = frameMs * 0.9 + cpuMs * 0.1;
+    smoothCpuMs = smoothCpuMs * 0.9 + cpuMs * 0.1;
+    perf.shadows = lighting.level;
     perf.record({
-      frameMs: cpuMs,
-      intervalMs,
+      cpuMs,
+      intervalMs: frames.frame(timestamp),
       simStepMs: sim.lastStepMs,
       remeshMs: terrain.stats.ms,
       drawCalls: renderer.info.render.drawCalls,
@@ -1238,22 +1243,14 @@ export async function startGame(
     // ADR-0018: 1 perf summary sample per 30 s.
     if (now - lastPerfSampleAt >= 30_000) {
       lastPerfSampleAt = now;
-      const s = perf.summary();
-      telemetry.recordPerf({
-        fpsP50: s.fpsP50,
-        frameP95Ms: s.frameP95Ms,
-        simTickP95Ms: s.simTickP95Ms,
-        remeshP95Ms: s.remeshP95Ms,
-        entities: s.entities,
-        longTasks: s.longTasks,
-      });
+      telemetry.recordPerf(perf.perfEvent());
     }
 
     if (showDebugHud) {
       const supply = Math.floor((cur[4 + localPlayer] ?? 0) / 65536);
       hud.textContent =
         `${backend} · ${sim.transport} · ${mapId}\n` +
-        `FPS ${fps}  frame ${frameMs.toFixed(1)} ms\n` +
+        `FPS ${fps}  cpu ${smoothCpuMs.toFixed(1)} ms\n` +
         `tick ${cur[0]}  step ${sim.lastStepMs.toFixed(2)} ms\n` +
         `supply ${supply}  entities ${cur[1]}\n` +
         `draws ${renderer.info.render.drawCalls} (units ${units.drawCalls})  remesh ${terrain.stats.ms.toFixed(2)} ms\n` +
