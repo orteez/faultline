@@ -10,7 +10,7 @@
  *   so the fade costs no remeshing.
  */
 
-import { hexToRgb, TOON_RAMPS, toLinear } from "@faultline/art-tokens";
+import { BIOMES, hexToRgb, TOON_RAMPS, toLinear } from "@faultline/art-tokens";
 import {
   abs,
   attribute,
@@ -32,7 +32,7 @@ import {
   BufferGeometry,
   DataTexture,
   Mesh,
-  MeshToonNodeMaterial,
+  type MeshToonNodeMaterial,
   NearestFilter,
   type Object3D,
   RedFormat,
@@ -49,6 +49,7 @@ import {
 import { DirtyChunks } from "./dirty-chunks.ts";
 import { FOG_SHADE, type FogView } from "./fog-view.ts";
 import { FreshDirtField } from "./fresh-dirt.ts";
+import { biomeLight, type ToonLight, toonMaterial } from "./toon-material.ts";
 
 /** Peak mix toward fresh earth for a just-edited cell. */
 const FRESH_TINT_STRENGTH = 0.7;
@@ -62,6 +63,7 @@ export interface TerrainRendererOptions {
   maxChunksPerFrame?: number;
   /** Stop remeshing for this frame once this much main-thread time is spent (ms). */
   frameBudgetMs?: number;
+  light?: ToonLight;
 }
 
 export interface RemeshStats {
@@ -158,7 +160,7 @@ export class TerrainRenderer {
     const topWarmBoost = mix(vec3(1.0, 1.0, 1.0), vec3(1.03, 1.015, 0.985), topMask);
 
     const shadedBase = baseColor.mul(strataFactor).mul(cliffTint).mul(topWarmBoost);
-    this.material = new MeshToonNodeMaterial();
+    this.material = toonMaterial(opts.light ?? biomeLight(BIOMES[this.palette.biome]), "terrain");
     this.material.colorNode = mix(shadedBase, topRimColor, topMask.mul(0.045).mul(float(1.0).sub(freshAmount))).mul(
       light,
     );
@@ -226,6 +228,8 @@ export class TerrainRenderer {
       const mesh = new Mesh(geo, this.material);
       mesh.userData.chunk = ch;
       mesh.name = `terrain:${ch}`;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
       this.meshes[ch] = mesh;
       this.parent.add(mesh);
     }

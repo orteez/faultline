@@ -11,6 +11,7 @@ import {
   REBINDABLE_ACTIONS,
   rebindAction,
 } from "../input/keybinds.ts";
+import { SHADOW_SETTINGS, type ShadowSetting } from "../render/shadow-quality.ts";
 
 export const SETTINGS_STORAGE_KEY = "faultline.settings.v1";
 
@@ -21,6 +22,7 @@ export interface ClientSettings {
   muted: boolean;
   reducedMotion: boolean;
   tutorialEnabled: boolean;
+  shadows: ShadowSetting;
 }
 
 export const DEFAULT_CLIENT_SETTINGS: Readonly<ClientSettings> = {
@@ -30,6 +32,7 @@ export const DEFAULT_CLIENT_SETTINGS: Readonly<ClientSettings> = {
   muted: false,
   reducedMotion: false,
   tutorialEnabled: true,
+  shadows: "auto",
 };
 
 const VALID_PALETTES: ReadonlySet<string> = new Set(TEAM_PALETTE_IDS);
@@ -39,6 +42,13 @@ const PALETTE_LABELS: Readonly<Record<TeamPaletteId, string>> = {
   deuteranopia: "Deuteranopia",
   protanopia: "Protanopia",
   tritanopia: "Tritanopia",
+};
+
+const SHADOW_LABELS: Readonly<Record<ShadowSetting, string>> = {
+  auto: "Auto",
+  off: "Off",
+  low: "Low",
+  high: "High",
 };
 
 const BARE_MODIFIER_CODES: ReadonlySet<string> = new Set([
@@ -80,6 +90,9 @@ function normalizeSettings(input: Partial<ClientSettings>): ClientSettings {
       typeof input.reducedMotion === "boolean" ? input.reducedMotion : DEFAULT_CLIENT_SETTINGS.reducedMotion,
     tutorialEnabled:
       typeof input.tutorialEnabled === "boolean" ? input.tutorialEnabled : DEFAULT_CLIENT_SETTINGS.tutorialEnabled,
+    shadows: SHADOW_SETTINGS.includes(input.shadows as ShadowSetting)
+      ? (input.shadows as ShadowSetting)
+      : DEFAULT_CLIENT_SETTINGS.shadows,
   };
 }
 
@@ -136,6 +149,7 @@ export class SettingsPanel {
   private readonly muteCheckbox: HTMLInputElement;
   private readonly reducedMotionCheckbox: HTMLInputElement;
   private readonly tutorialCheckbox: HTMLInputElement;
+  private readonly shadowSelect: HTMLSelectElement;
   private readonly keybindButtons = new Map<Action, HTMLButtonElement>();
 
   private settings: ClientSettings;
@@ -296,6 +310,30 @@ export class SettingsPanel {
     this.muteCheckbox = muteRow.checkbox;
     audioSection.append(masterRow.row, sfxRow.row, muteRow.row);
 
+    // Graphics section
+    const graphicsSection = this.makeSection("Graphics");
+    const shadowRow = document.createElement("label");
+    Object.assign(shadowRow.style, { display: "flex", alignItems: "center", justifyContent: "space-between" });
+    const shadowLabel = document.createElement("span");
+    shadowLabel.textContent = "Shadows";
+    const shadowSelect = document.createElement("select");
+    shadowSelect.dataset.setting = "shadows";
+    Object.assign(shadowSelect.style, {
+      padding: "5px 9px",
+      borderRadius: "7px",
+      border: `1px solid ${UI.panelBorder}`,
+      background: UI.panel,
+      color: UI.text,
+    });
+    for (const id of SHADOW_SETTINGS) shadowSelect.add(new Option(SHADOW_LABELS[id], id));
+    shadowSelect.addEventListener("change", () => {
+      this.updateSettings({ shadows: shadowSelect.value as ShadowSetting });
+      this.opts.onUiClick?.();
+    });
+    this.shadowSelect = shadowSelect;
+    shadowRow.append(shadowLabel, shadowSelect);
+    graphicsSection.appendChild(shadowRow);
+
     // Accessibility & Hints section
     const accessSection = this.makeSection("Accessibility & Hints");
     const motionRow = this.makeCheckboxRow("Reduced motion (disable camera shake)", (checked) => {
@@ -370,7 +408,7 @@ export class SettingsPanel {
     }
     keysSection.appendChild(keysList);
 
-    card.append(header, paletteSection, audioSection, accessSection, keysSection);
+    card.append(header, paletteSection, audioSection, graphicsSection, accessSection, keysSection);
     backdrop.appendChild(card);
     document.body.appendChild(backdrop);
 
@@ -455,6 +493,7 @@ export class SettingsPanel {
     this.muteCheckbox.checked = this.settings.muted;
     this.reducedMotionCheckbox.checked = this.settings.reducedMotion;
     this.tutorialCheckbox.checked = this.settings.tutorialEnabled;
+    this.shadowSelect.value = this.settings.shadows;
   }
 
   private syncKeybinds(): void {

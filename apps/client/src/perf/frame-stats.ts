@@ -107,6 +107,15 @@ export class FrameStats {
     return out;
   }
 
+  /** Latest frame-to-frame times (oldest → newest): what a player sees, GPU time included. */
+  recentIntervalMs(limit: number): number[] {
+    const n = Math.min(this.count, limit);
+    const out = new Array<number>(n);
+    const start = (this.writeIdx - n + this.capacity) % this.capacity;
+    for (let k = 0; k < n; k++) out[k] = this.intervalBuf[(start + k) % this.capacity] as number;
+    return out;
+  }
+
   summary(): PerfSummary {
     const n = this.count;
     const frames = new Array<number>(n);
