@@ -7,6 +7,7 @@ import { UI } from "@faultline/art-tokens";
 import { LEADERS } from "@faultline/content";
 import type { QuickPingKind } from "@faultline/protocol";
 import type { Lobby } from "../net/api-client.ts";
+import type { CommandNoticeKind } from "../net/command-gate.ts";
 import type { RelayConnectionState } from "../net/relay-client.ts";
 import { formatTickTime } from "../replay/client-replay.ts";
 import type { StoredReplayMeta } from "../replay/replay-store.ts";
@@ -22,6 +23,10 @@ export interface NetworkStatusInput {
   rttMs?: number | null;
   inputDelayTicks?: number;
   stalled?: boolean;
+  /** Connected, but the sim has not yet reached the match after a reconnect. */
+  syncing?: boolean;
+  /** What to say about the AI holding, or having held, our slot. */
+  command?: CommandNoticeKind | null;
   aiTakeoverPlayers?: readonly number[];
   desyncTick?: number | null;
   spectating?: boolean;
@@ -37,7 +42,7 @@ export interface NetworkStatusView {
   dotLabel: string;
   rttText: string;
   delayText: string;
-  bannerKind: "none" | "stall" | "reconnecting" | "desync" | "rejected" | "offline" | "ended";
+  bannerKind: "none" | "stall" | "reconnecting" | "desync" | "rejected" | "offline" | "ended" | "ai" | "back";
   bannerText: string;
   showDownloadReport: boolean;
   takeoverBadges: string[];
@@ -246,7 +251,7 @@ export function formatNetworkStatus(status: NetworkStatusInput): NetworkStatusVi
     };
   }
 
-  if (status.connectionState === "reconnecting") {
+  if (status.connectionState === "reconnecting" || (status.connectionState === "connected" && status.syncing)) {
     return {
       visible: true,
       dotColor: "warn",
@@ -254,7 +259,7 @@ export function formatNetworkStatus(status: NetworkStatusInput): NetworkStatusVi
       rttText,
       delayText,
       bannerKind: "reconnecting",
-      bannerText: "Reconnecting…",
+      bannerText: status.spectating ? "Reconnecting…" : "Reconnecting… Your orders are not being sent",
       showDownloadReport: false,
       takeoverBadges,
     };
@@ -269,6 +274,23 @@ export function formatNetworkStatus(status: NetworkStatusInput): NetworkStatusVi
       delayText,
       bannerKind: "offline",
       bannerText: "Disconnected",
+      showDownloadReport: false,
+      takeoverBadges,
+    };
+  }
+
+  if (status.command === "returning" || status.command === "held") {
+    return {
+      visible: true,
+      dotColor: "warn",
+      dotLabel: "AI in command",
+      rttText,
+      delayText,
+      bannerKind: "ai",
+      bannerText:
+        status.command === "returning"
+          ? "The AI is commanding your army. Returning control…"
+          : "The AI is commanding your army",
       showDownloadReport: false,
       takeoverBadges,
     };
@@ -311,8 +333,8 @@ export function formatNetworkStatus(status: NetworkStatusInput): NetworkStatusVi
       dotLabel: status.spectating ? "Spectating" : "Connected",
       rttText,
       delayText,
-      bannerKind: "none",
-      bannerText: "",
+      bannerKind: status.command === "back" ? "back" : "none",
+      bannerText: status.command === "back" ? "You're back in control" : "",
       showDownloadReport: false,
       takeoverBadges,
     };
@@ -762,6 +784,7 @@ export class MultiplayerPanel {
       fontWeight: "600",
     });
     const bannerTextEl = document.createElement("span");
+    bannerTextEl.setAttribute("role", "status");
     const downloadReportBtn = this.makeButton("Download Report", () => {
       this.opts.onUiClick?.();
       this.opts.onDownloadDesyncReport?.();
@@ -920,7 +943,8 @@ export class MultiplayerPanel {
       this.bannerEl.style.display = "none";
     } else {
       this.bannerEl.style.display = "flex";
-      this.bannerTextEl.textContent = view.bannerText;
+      // Writing the same text again would announce it again.
+      if (this.bannerTextEl.textContent !== view.bannerText) this.bannerTextEl.textContent = view.bannerText;
       const isDanger = view.bannerKind === "desync" || view.bannerKind === "rejected" || view.bannerKind === "offline";
       this.bannerEl.style.borderColor = isDanger ? UI.danger : UI.accent;
       this.bannerEl.style.color = isDanger ? UI.danger : UI.accent;

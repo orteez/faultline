@@ -16,12 +16,13 @@ import {
   ACTIVE_MATCH_STORAGE_KEY,
   ApiClient,
   ApiError,
+  ATTEMPT_LIMITS_MS,
   buildDesyncReport,
   bytesToBase64,
   GUEST_TOKEN_STORAGE_KEY,
   loadActiveMatch,
-  RECONNECT_BACKOFF_MS,
   RelayClient,
+  type RelayClientOptions,
   rejectReasonMessage,
   type SocketLike,
   STALL_THRESHOLD_MS,
@@ -342,11 +343,11 @@ describe("RelayClient", () => {
     expect(autoPong).toEqual({ type: MsgType.Pong, nonce: 77 });
 
     // Inbound Turn (both Uint8Array and ArrayBuffer)
-    ws.emitBinary(encodeMessage({ type: MsgType.Turn, tick: 12, commands: [MOVE_CMD] }));
-    ws.emitBinary(encodeMessage({ type: MsgType.Turn, tick: 13, commands: [] }), true);
-    expect(turns.map((t) => t.tick)).toEqual([12, 13]);
+    ws.emitBinary(encodeMessage({ type: MsgType.Turn, tick: 0, commands: [MOVE_CMD] }));
+    ws.emitBinary(encodeMessage({ type: MsgType.Turn, tick: 1, commands: [] }), true);
+    expect(turns.map((t) => t.tick)).toEqual([0, 1]);
     expect(turns[0].commands).toEqual([MOVE_CMD]);
-    expect(client.highestTurnTick).toBe(13);
+    expect(client.highestTurnTick).toBe(1);
   });
 
   it("handles inputDelay updates and checkStall threshold accurately", () => {
@@ -384,7 +385,7 @@ describe("RelayClient", () => {
     expect(client.checkStall(clock + STALL_THRESHOLD_MS + 1)).toBe(true);
 
     clock += 400;
-    ws.emitBinary(encodeMessage({ type: MsgType.Turn, tick: 1, commands: [] }));
+    ws.emitBinary(encodeMessage({ type: MsgType.Turn, tick: 0, commands: [] }));
     expect(client.checkStall(clock + 100)).toBe(false);
   });
 
@@ -422,7 +423,7 @@ describe("RelayClient", () => {
     client.close();
   });
 
-  it("reconnects with backoff, resumes, buffers turns until resumeState, flushes and sends caughtUp", () => {
+  it("reconnects with backoff, resumes, takes the history from tick 0 and sends caughtUp", () => {
     const sockets: FakeSocket[] = [];
     const timers = createFakeTimers();
     const directTurns: TurnPacket[] = [];
@@ -437,6 +438,7 @@ describe("RelayClient", () => {
       sessionStorage: createMemoryStorage(),
       setTimer: timers.setTimer,
       clearTimer: timers.clearTimer,
+      random: () => 0.5,
       createSocket: (url) => {
         const s = new FakeSocket(url);
         sockets.push(s);
@@ -450,17 +452,17 @@ describe("RelayClient", () => {
     sockets[0].emitOpen();
     sockets[0].emitJson(WELCOME_MSG);
     sockets[0].emitJson({ type: "start", startTick: 0, players: [0, 1] });
-    sockets[0].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 1, commands: [] }));
+    sockets[0].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 0, commands: [] }));
     expect(directTurns).toHaveLength(1);
 
-    // Drop connection -> first reconnect attempt uses RECONNECT_BACKOFF_MS[0]
+    // The first retry comes soon.
     sockets[0].emitClose();
     expect(client.state).toBe("reconnecting");
     const delay1 = timers.runNext();
-    expect(delay1).toBe(RECONNECT_BACKOFF_MS[0]);
+    expect(delay1).toBe(700);
     expect(sockets).toHaveLength(2);
 
-    // Drop again before resumeState -> backoff advances to RECONNECT_BACKOFF_MS[1]
+    // Dropped again before resumeState: the next wait is longer.
     sockets[1].emitOpen();
     const resumeHello1 = JSON.parse(sockets[1].sent[0] as string) as HelloMessage;
     expect(resumeHello1.resume).toBe(true);
@@ -468,29 +470,26 @@ describe("RelayClient", () => {
     sockets[1].emitJson(WELCOME_MSG);
     sockets[1].emitClose();
     const delay2 = timers.runNext();
-    expect(delay2).toBe(RECONNECT_BACKOFF_MS[1]);
+    expect(delay2).toBe(1000);
     expect(sockets).toHaveLength(3);
 
     sockets[2].emitOpen();
     sockets[2].emitJson(WELCOME_MSG);
 
-    // Turns arriving before resumeState must be buffered (out-of-order ticks sorted on flush)
-    sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 12, commands: [] }));
-    sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 11, commands: [MOVE_CMD] }));
-    expect(directTurns).toHaveLength(1);
-    expect(client.bufferedTurnCount).toBe(2);
-
+    // We hold turn 0, so we asked from 1; a relay that answers from 0 means a rebuild.
+    expect(sockets[2].url).toBe("ws://localhost:8080/ws?match=m-reconnect&from=1");
     sockets[2].emitJson({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: 12 });
-
+    expect(resumed).toHaveLength(0);
+    sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 0, commands: [] }));
     expect(resumed).toHaveLength(1);
-    expect(directTurns.map((t) => t.tick)).toEqual([1, 11, 12]);
     expect(resumed[0].currentTurn).toBe(12);
-    expect(client.bufferedTurnCount).toBe(0);
     expect(client.reconnectAttempts).toBe(0);
 
-    // Subsequent turns stream directly to onTurn
-    sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 13, commands: [] }));
-    expect(directTurns.map((t) => t.tick)).toEqual([1, 11, 12, 13]);
+    // The history, then live turns: each the next tick from 0.
+    for (let tick = 1; tick <= 13; tick++) {
+      sockets[2].emitBinary(encodeMessage({ type: MsgType.Turn, tick, commands: [] }));
+    }
+    expect(directTurns.slice(1).map((t) => t.tick)).toEqual([...Array(14).keys()]);
 
     // sendCaughtUp emits JSON control frame
     expect(client.sendCaughtUp(13, 0x55667788)).toBe(true);
@@ -505,7 +504,6 @@ describe("RelayClient", () => {
     expect(timers.scheduled.size).toBe(1);
     client.close();
     expect(timers.scheduled.size).toBe(0);
-    expect(timers.cancelled).toHaveLength(1);
     expect(client.state).toBe("closed");
   });
 
@@ -542,6 +540,502 @@ describe("RelayClient", () => {
 
     ws.emitJson({ type: "quickPing", playerId: 0, kind: "attack", x: 10, y: 20, tick: 55 });
     expect(pings).toEqual([{ type: "quickPing", playerId: 0, kind: "attack", x: 10, y: 20, tick: 55 }]);
+  });
+});
+
+/** A seated client whose sockets, turns and `resumeState`s the test sees. */
+function seated(opts: Partial<RelayClientOptions> = {}) {
+  const sockets: FakeSocket[] = [];
+  const timers = createFakeTimers();
+  const storage = createMemoryStorage();
+  const turns: number[] = [];
+  const resumed: ResumeStateControlMessage[] = [];
+  const kept: [number, number][] = [];
+  let gaveUp = 0;
+  const client = new RelayClient({
+    relayUrl: "ws://relay/ws",
+    matchId: "m1",
+    token: "tok",
+    simVersion: 5,
+    contentVersion: 1,
+    sessionStorage: storage,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    createSocket: (url) => {
+      const s = new FakeSocket(url);
+      sockets.push(s);
+      return s;
+    },
+    onTurn: (t) => turns.push(t.tick),
+    onResume: (meta) => resumed.push(meta),
+    onKeep: (meta, from) => kept.push([from, meta.currentTurn]),
+    onGaveUp: () => gaveUp++,
+    ...opts,
+  });
+  const socket = () => sockets[sockets.length - 1] as FakeSocket;
+  const turn = (...ticks: number[]) => {
+    for (const tick of ticks) socket().emitBinary(encodeMessage({ type: MsgType.Turn, tick, commands: [] }));
+  };
+  const welcome = () => {
+    socket().emitOpen();
+    socket().emitJson(WELCOME_MSG);
+  };
+  const resumeState = (currentTurn: number, data: string | null = null) =>
+    socket().emitJson({ type: "resumeState", tick: 0, hash: 0, data, currentTurn });
+  const hello = () => JSON.parse(socket().sent[0] as string) as HelloMessage;
+  const from = () => new URL(socket().url).searchParams.get("from");
+  /** Drops the socket and lets the retry open the next one. */
+  const reconnect = () => {
+    socket().emitClose();
+    timers.runNext();
+    welcome();
+  };
+  client.connect();
+  welcome();
+  return {
+    client,
+    sockets,
+    socket,
+    timers,
+    storage,
+    turns,
+    resumed,
+    kept,
+    from,
+    reconnect,
+    turn,
+    welcome,
+    resumeState,
+    hello,
+    gaveUp: () => gaveUp,
+  };
+}
+
+describe("RelayClient failures (ADR-0036 §3)", () => {
+  it("rebuilds at once after an unexpected tick, and gives up after the second", () => {
+    const t = seated();
+    t.turn(0, 1, 3);
+    expect(t.turns).toEqual([0, 1]);
+    expect(t.sockets).toHaveLength(2);
+    expect(t.sockets[0].closeCalls).toHaveLength(1);
+    expect(t.client.state).toBe("reconnecting");
+    // No retry is waiting: what runs is the limit on the attempt.
+    expect([...t.timers.scheduled.values()].map((e) => e.ms)).toEqual([ATTEMPT_LIMITS_MS[0]]);
+
+    t.welcome();
+    expect(t.hello()).toMatchObject({ resume: true });
+    t.resumeState(3);
+    expect(t.resumed).toHaveLength(1);
+    t.turn(0, 1, 2);
+    // Neither a caughtUp nor a later resync resets the count.
+    t.client.sendCaughtUp(3, 1);
+    t.resumeState(3);
+    t.turn(0, 1, 2, 2);
+    expect(t.client.gaveUp).toBe(true);
+    expect(t.gaveUp()).toBe(1);
+    expect(t.client.state).toBe("closed");
+    expect(t.socket().closeCalls).toHaveLength(1);
+    expect(t.sockets).toHaveLength(2);
+    expect(t.timers.scheduled.size).toBe(0);
+    // The saved session stays, so a reload can still resume.
+    expect(loadActiveMatch(t.storage)).not.toBeNull();
+    t.client.connect();
+    t.client.reportFailure();
+    expect(t.sockets).toHaveLength(2);
+    expect(t.gaveUp()).toBe(1);
+  });
+
+  it("counts a worker's fatal error, also while already reconnecting", () => {
+    const t = seated();
+    t.socket().emitClose();
+    expect(t.timers.scheduled.size).toBe(1);
+    t.client.reportFailure();
+    expect([...t.timers.scheduled.values()].map((e) => e.ms)).toEqual([ATTEMPT_LIMITS_MS[0]]);
+    expect(t.sockets).toHaveLength(2);
+    t.client.reportFailure();
+    expect(t.client.gaveUp).toBe(true);
+    expect(t.sockets).toHaveLength(2);
+  });
+
+  it("treats a turn before resumeState as a fault", () => {
+    const t = seated();
+    t.socket().emitClose();
+    t.timers.runNext();
+    t.welcome();
+    t.turn(0);
+    expect(t.turns).toEqual([]);
+    expect(t.sockets).toHaveLength(3);
+  });
+
+  it("ignores the turns behind a resumeState with data until the next one", () => {
+    const t = seated();
+    t.turn(0, 1);
+    t.socket().emitClose();
+    t.timers.runNext();
+    t.welcome();
+    t.resumeState(10, "AAAA");
+    t.turn(5, 6);
+    expect(t.turns).toEqual([0, 1]);
+    expect(t.client.resuming).toBe(true);
+    expect(t.sockets).toHaveLength(2);
+    t.resumeState(10);
+    t.turn(0, 1);
+    expect(t.turns).toEqual([0, 1, 0, 1]);
+    expect(t.client.resuming).toBe(false);
+    expect(t.client.gaveUp).toBe(false);
+  });
+
+  it("gives up on screen when the relay refuses the rebuild a failure asked for", () => {
+    const t = seated();
+    t.turn(1);
+    t.socket().emitOpen();
+    t.socket().emitJson({ type: "reject", reason: "match_ended" });
+    expect(t.client.gaveUp).toBe(true);
+    expect(t.gaveUp()).toBe(1);
+  });
+
+  it("gives up at once when the match is over and nothing can restore the sim", () => {
+    const t = seated();
+    t.socket().emitJson({ type: "matchEnd", reason: "time_limit", winnerTeam: -1, tick: 9 });
+    t.client.reportFailure();
+    expect(t.client.gaveUp).toBe(true);
+    expect(t.sockets).toHaveLength(1);
+  });
+});
+
+describe("RelayClient keeps the sim (ADR-0036 §1)", () => {
+  it("asks for the first turn it has not received, and never stores it", () => {
+    const t = seated();
+    expect(t.from()).toBeNull();
+    t.turn(0, 1, 2);
+    const stored = JSON.stringify([...t.storage.data]);
+    t.reconnect();
+    expect(t.from()).toBe("3");
+    expect(JSON.stringify([...t.storage.data])).toBe(stored);
+    expect(t.client.resuming).toBe(true);
+  });
+
+  it("counts turns received during a rebuild, not the currentTurn announced", () => {
+    const t = seated();
+    t.turn(0);
+    t.reconnect();
+    t.resumeState(100);
+    t.turn(0, 1, 2, 3);
+    t.reconnect();
+    expect(t.from()).toBe("4");
+  });
+
+  it("rebuilds at once when it asked for nothing", () => {
+    const t = seated();
+    t.reconnect();
+    expect(t.from()).toBeNull();
+    t.resumeState(5);
+    expect(t.resumed).toHaveLength(1);
+    expect(t.kept).toEqual([]);
+  });
+
+  it("keeps the sim when the first turn is the one it asked for, also a live one", () => {
+    const t = seated();
+    t.turn(0, 1, 2);
+    t.reconnect();
+    t.resumeState(3);
+    expect(t.resumed).toEqual([]);
+    expect(t.client.resuming).toBe(true);
+    t.turn(3, 4);
+    expect(t.kept).toEqual([[3, 3]]);
+    expect(t.resumed).toEqual([]);
+    expect(t.turns).toEqual([0, 1, 2, 3, 4]);
+    expect(t.client.resuming).toBe(false);
+    expect(t.client.reconnectAttempts).toBe(0);
+    expect(t.client.highestTurnTick).toBe(4);
+  });
+
+  it("rebuilds when the relay answers from turn 0", () => {
+    const t = seated();
+    t.turn(0, 1, 2);
+    t.reconnect();
+    t.resumeState(8);
+    t.turn(0, 1);
+    expect(t.resumed).toHaveLength(1);
+    expect(t.kept).toEqual([]);
+    expect(t.turns).toEqual([0, 1, 2, 0, 1]);
+    expect(t.client.gaveUp).toBe(false);
+    expect(t.sockets).toHaveLength(2);
+  });
+
+  it("keeps the sim when matchEnd arrives first, as nothing was missed", () => {
+    const t = seated();
+    t.turn(0, 1, 2);
+    t.reconnect();
+    t.resumeState(3);
+    t.socket().emitJson({ type: "matchEnd", reason: "time_limit", winnerTeam: -1, tick: 3 });
+    expect(t.kept).toEqual([[3, 3]]);
+    expect(t.resumed).toEqual([]);
+  });
+
+  it("treats any other first turn as a failure, and rebuilds without from", () => {
+    const t = seated();
+    t.turn(0, 1, 2);
+    t.reconnect();
+    t.resumeState(8);
+    t.turn(5);
+    expect(t.sockets).toHaveLength(3);
+    expect(t.from()).toBeNull();
+    t.welcome();
+    t.resumeState(8);
+    expect(t.resumed).toHaveLength(1);
+    expect(t.kept).toEqual([]);
+  });
+
+  it("reconnects without from when the worker fails between asking and deciding", () => {
+    const t = seated();
+    t.turn(0, 1, 2);
+    t.reconnect();
+    t.resumeState(8);
+    const asked = t.socket();
+    t.client.reportFailure();
+    expect(t.sockets).toHaveLength(3);
+    expect(asked.onmessage).toBeNull();
+    expect(t.from()).toBeNull();
+    t.welcome();
+    t.resumeState(8);
+    t.turn(0);
+    expect(t.resumed).toHaveLength(1);
+    expect(t.kept).toEqual([]);
+    // Later drops keep asking for everything.
+    t.reconnect();
+    expect(t.from()).toBeNull();
+  });
+
+  it("rebuilds for a resync, also while waiting for the first turn", () => {
+    const t = seated();
+    t.turn(0, 1, 2);
+    t.reconnect();
+    t.resumeState(8);
+    t.resumeState(9);
+    expect(t.resumed.map((m) => m.currentTurn)).toEqual([9]);
+    t.turn(0, 1);
+    expect(t.kept).toEqual([]);
+    expect(t.turns).toEqual([0, 1, 2, 0, 1]);
+    expect(t.client.gaveUp).toBe(false);
+  });
+
+  it("rebuilds from turn 0 behind a resumeState with data, without waiting for another", () => {
+    const t = seated();
+    t.turn(0, 1, 2);
+    t.reconnect();
+    t.resumeState(8, "AAAA");
+    t.turn(0, 1);
+    expect(t.resumed.map((m) => m.data)).toEqual(["AAAA", null]);
+    expect(t.turns).toEqual([0, 1, 2, 0, 1]);
+    expect(t.client.resuming).toBe(false);
+    expect(t.kept).toEqual([]);
+  });
+
+  it("does not take turns after a resumeState with data as an answer", () => {
+    const t = seated();
+    t.turn(0, 1, 2);
+    t.reconnect();
+    t.resumeState(8, "AAAA");
+    t.turn(3, 4);
+    expect(t.turns).toEqual([0, 1, 2]);
+    expect(t.kept).toEqual([]);
+    t.resumeState(8);
+    t.turn(0);
+    expect(t.turns).toEqual([0, 1, 2, 0]);
+    expect(t.kept).toEqual([]);
+    expect(t.resumed).toHaveLength(2);
+    expect(t.client.gaveUp).toBe(false);
+  });
+});
+
+/** Timers that fire in order as the clock passes them. */
+function createClock() {
+  let now = 1000;
+  let nextId = 1;
+  const due = new Map<number, { fn: () => void; at: number }>();
+  return {
+    now: () => now,
+    setTimer: (fn: () => void, ms: number): number => {
+      const id = nextId++;
+      due.set(id, { fn, at: now + ms });
+      return id;
+    },
+    clearTimer: (handle: unknown): void => {
+      due.delete(handle as number);
+    },
+    advance(ms: number): void {
+      const end = now + ms;
+      for (;;) {
+        const [next] = [...due].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0]);
+        if (!next) break;
+        due.delete(next[0]);
+        now = next[1].at;
+        next[1].fn();
+      }
+      now = end;
+    },
+    /** The page sleeps: every timer is overdue when it wakes. */
+    freeze(ms: number): void {
+      now += ms;
+      const overdue = [...due].filter(([, t]) => t.at <= now);
+      for (const [id, t] of overdue) {
+        due.delete(id);
+        t.fn();
+      }
+    },
+  };
+}
+
+describe("RelayClient dead links and retries (ADR-0036 §4)", () => {
+  function linked(opts: Partial<RelayClientOptions> = {}) {
+    const clock = createClock();
+    let botsStopped = 0;
+    const t = seated({
+      now: clock.now,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+      random: () => 0.5,
+      onBotHostEnd: () => botsStopped++,
+      ...opts,
+    });
+    const pings = () =>
+      t.socket().sent.filter((f) => typeof f !== "string" && (f as Uint8Array)[0] === MsgType.Ping).length;
+    /** Advances until the next socket is opened and says how long that took. */
+    const untilNextSocket = () => {
+      const count = t.sockets.length;
+      let ms = 0;
+      for (; t.sockets.length === count && ms < 60_000; ms += 50) clock.advance(50);
+      return ms;
+    };
+    return { ...t, clock, pings, untilNextSocket, botsStopped: () => botsStopped };
+  }
+
+  it.each([
+    ["a running match", true],
+    ["a room that has not started", false],
+  ])("abandons a socket silent for 5 s in %s, without waiting for onclose", (_name, started) => {
+    const t = linked();
+    if (started) {
+      t.socket().emitJson({ type: "start", startTick: 0, players: [0, 1] });
+      t.turn(0);
+    }
+    t.clock.advance(4000);
+    // Any frame counts.
+    t.socket().emitBinary(encodeMessage({ type: MsgType.Ping, nonce: 1 }));
+    t.clock.advance(4999);
+    expect(t.client.state).toBe("connected");
+    t.clock.advance(1);
+    expect(t.client.state).toBe("reconnecting");
+    expect(t.sockets[0]?.closeCalls).toHaveLength(1);
+    expect(t.sockets[0]?.onclose).toBeNull();
+    expect(t.botsStopped()).toBe(1);
+    // A player sends no ping of its own to ask for a frame.
+    expect(t.sockets[0]?.sent.filter((f) => typeof f !== "string")).toHaveLength(1);
+    t.untilNextSocket();
+    expect(t.sockets).toHaveLength(2);
+  });
+
+  it("asks for a frame after 2 s of silence as a spectator, and abandons after 5 s", () => {
+    const t = linked({ role: "spectator" });
+    t.clock.advance(1000);
+    expect(t.pings()).toBe(0);
+    t.clock.advance(1000);
+    expect(t.pings()).toBe(1);
+    t.clock.advance(3000);
+    expect(t.client.state).toBe("reconnecting");
+  });
+
+  it("starts the count again, with a PING, when a check runs late", () => {
+    const t = linked();
+    t.clock.advance(3000);
+    t.clock.freeze(60_000);
+    expect(t.client.state).toBe("connected");
+    expect(t.pings()).toBe(1);
+    t.clock.advance(4000);
+    expect(t.client.state).toBe("connected");
+    t.clock.advance(1000);
+    expect(t.client.state).toBe("reconnecting");
+  });
+
+  it("stops watching once the match ends", () => {
+    const t = linked();
+    t.socket().emitJson({ type: "matchEnd", reason: "time_limit", winnerTeam: -1, tick: 9 });
+    t.clock.advance(60_000);
+    expect(t.socket().closeCalls).toEqual([]);
+  });
+
+  it("drops a hung reconnect after 5, 10, then 15 s", () => {
+    const t = linked();
+    t.socket().emitClose();
+    t.untilNextSocket();
+    for (const limit of [5000, 10_000, 15_000, 15_000]) {
+      const hung = t.socket();
+      t.clock.advance(limit - 1);
+      expect(hung.closeCalls).toEqual([]);
+      t.clock.advance(1);
+      expect(hung.closeCalls).toHaveLength(1);
+      expect(hung.onclose).toBeNull();
+      t.untilNextSocket();
+    }
+    // A welcome ends the row.
+    t.welcome();
+    t.socket().emitClose();
+    t.untilNextSocket();
+    t.clock.advance(5000);
+    expect(t.socket().closeCalls).toHaveLength(1);
+  });
+
+  it("does not count its own wait before hello against the attempt", async () => {
+    let loaded: (v: unknown) => void = () => {};
+    const helloAfter = new Promise((resolve) => {
+      loaded = resolve;
+    });
+    const t = linked({ resume: true, helloAfter });
+    // `seated` has already answered; drop before the page finished loading.
+    t.socket().emitClose();
+    t.untilNextSocket();
+    const waiting = t.socket();
+    waiting.emitOpen();
+    t.clock.advance(30_000);
+    expect(waiting.closeCalls).toEqual([]);
+    loaded(null);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    t.clock.advance(5000);
+    expect(waiting.closeCalls).toHaveLength(1);
+  });
+
+  it.each([
+    [0, [200, 750, 1500, 1500], 4000],
+    [0.999999, [1200, 1250, 2500, 2500], 5000],
+  ])("retries at once-ish, then 1 s, then 2 s, and 4-5 s after 30 s (random %f)", (r, first, late) => {
+    const t = linked({ random: () => r });
+    t.socket().emitClose();
+    const waits: number[] = [];
+    const started = t.clock.now();
+    while (t.clock.now() - started < 45_000) {
+      waits.push(t.untilNextSocket());
+      t.socket().emitClose();
+    }
+    const near = (ms: number) => Math.ceil(ms / 50) * 50;
+    expect(waits.slice(0, 4)).toEqual(first.map(near));
+    expect(waits.at(-1)).toBe(near(late));
+  });
+
+  it("tries at once when the browser is online again", () => {
+    const t = linked();
+    t.client.networkBackOnline();
+    expect(t.sockets).toHaveLength(1);
+    t.socket().emitClose();
+    t.client.networkBackOnline();
+    expect(t.sockets).toHaveLength(2);
+    // Also in place of an attempt that hangs.
+    t.client.networkBackOnline();
+    expect(t.sockets).toHaveLength(3);
+    expect(t.sockets[1]?.closeCalls).toHaveLength(1);
+    t.client.close();
+    t.client.networkBackOnline();
+    expect(t.sockets).toHaveLength(3);
   });
 });
 
@@ -765,6 +1259,21 @@ describe("spectator reconnect tickets", () => {
     expect(sockets).toHaveLength(2);
     sockets[1]?.emitOpen();
     expect(helloToken(sockets[1] as FakeSocket)).toBe("stale");
+  });
+
+  it("asks from its own next turn", async () => {
+    const { sockets, timers } = spectator(async () => "fresh");
+    timers.runNext();
+    await settle();
+    const ws = sockets[1] as FakeSocket;
+    ws.emitOpen();
+    ws.emitJson(WELCOME_MSG);
+    ws.emitJson({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: 1 });
+    ws.emitBinary(encodeMessage({ type: MsgType.Turn, tick: 0, commands: [] }));
+    ws.emitClose();
+    timers.runNext();
+    await settle();
+    expect(sockets[2]?.url).toBe("ws://relay/ws?match=m1&from=1");
   });
 
   it("does not reconnect when closed during the refresh", async () => {

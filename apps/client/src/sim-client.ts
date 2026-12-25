@@ -126,8 +126,8 @@ export class SimClient {
   bridgeSamples = 0;
   /** While `active`, the sim is running history and the world is not to be drawn. */
   readonly catchUp = new CatchUpTracker();
-  /** The worker reported an error. */
-  onError: (message: string) => void = () => {};
+  /** The worker reported an error. `fatal`: the sim will not go on unless it is rebuilt (ADR-0036 §3). */
+  onError: (message: string, fatal: boolean) => void = () => {};
   /** Latest structured match state (resources, sockets, control points, powers, outcome). */
   matchState: MatchStatePayload | null = null;
 
@@ -159,6 +159,8 @@ export class SimClient {
   /** Turns below this tick are a resume's history: all of them are on the way, so they can wait for each other. */
   private historyUntil = 0;
   private batch: RecordedTurn[] = [];
+  /** `rebuild`s posted and not yet `restored`. */
+  private rebuilds = 0;
 
   private readonly sab: SharedArrayBuffer | undefined;
   private prevBuf: ArrayBuffer | null = null;
@@ -175,7 +177,7 @@ export class SimClient {
     if (this.sab) initShared(this.sab);
     this.inputDelayTicks = opts.inputDelayTicks ?? DEFAULT_INPUT_DELAY_TICKS;
     this.worker.onmessage = (ev: MessageEvent<FromWorker>) => this.handle(ev.data);
-    this.worker.onerror = (ev) => this.onError(ev.message || "The simulation stopped.");
+    this.worker.onerror = (ev) => this.onError(ev.message || "The simulation stopped.", true);
     this.post({
       type: "init",
       config,
@@ -286,8 +288,15 @@ export class SimClient {
    */
   rebuild(catchUpTick?: number): void {
     this.catchUp.begin(catchUpTick ?? 0);
+    this.rebuilds++;
+    this.forgetHashes();
     this.post({ type: "restoreState", snapshot: null, catchUpTick });
     this.historyUntil = catchUpTick ?? 0;
+  }
+
+  /** Tick 0 is the same in every sim of the match, and is not reported again. */
+  private forgetHashes(): void {
+    for (const tick of this.hashes.keys()) if (tick > 0) this.hashes.delete(tick);
   }
 
   /** Asks for desync diagnostics (answered via `onDesyncDump`). */
@@ -479,6 +488,11 @@ export class SimClient {
         return;
       }
       case "restored": {
+        if (this.rebuilds > 0) {
+          this.rebuilds--;
+          // The replaced sim's last hashes may have arrived since `rebuild`.
+          this.forgetHashes();
+        }
         this.catchUp.restored(msg.tick);
         this.onRestored({ tick: msg.tick, hash: msg.hash });
         for (const resolve of this.restoreResolvers.splice(0)) {
@@ -492,10 +506,13 @@ export class SimClient {
       case "rejected":
         console.warn("[sim] input rejected by relay:", msg.reason, `(${msg.commands} commands)`);
         return;
-      case "error":
+      case "error": {
         console.error("[sim worker]", msg.message);
-        this.onError(msg.message);
+        const fatal = this.rebuilds > 0;
+        this.rebuilds = 0;
+        this.onError(msg.message, fatal);
         return;
+      }
     }
   }
 }

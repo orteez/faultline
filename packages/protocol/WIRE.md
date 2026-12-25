@@ -164,8 +164,8 @@ A resync follows a lost checkpoint vote, or a `HASH` or `caughtUp` for an AI-hel
 hash (at most once until the slot is handed back).
 
 The message still allows `data`, a base64 snapshot (at most 2 MiB decoded), because relays from before ADR-0034 send
-it. A client answers it with `snapshotRejected` (the received `tick` and `hash`) and waits for the next `resumeState`;
-such a relay then falls back to older snapshots and finally to `null`. A relay from after ADR-0034 ignores
+it. A client answers it with `snapshotRejected` (the received `tick` and `hash`) and waits for the next `resumeState`, or
+for turn 0, which it rebuilds from; such a relay then falls back to older snapshots and finally to `null`. A relay from after ADR-0034 ignores
 `snapshotRejected`.
 
 **Bot host (ADR-0032).** One connected human runs every `controller: "bot"` slot: at first the lowest human slot. It

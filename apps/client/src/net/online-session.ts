@@ -57,6 +57,7 @@ const REPORT_TURN_WINDOW_TICKS = 1200;
 /** The api refuses larger reports (2 MiB), so big states are left out. */
 const MAX_REPORT_CHARS = 2_000_000;
 const MAX_HAND_BACK_RETRIES = 5;
+const REHASH_WINDOW_TICKS = 200;
 
 export function matchEndMessage(end: MatchEndControlMessage): string {
   switch (end.reason) {
@@ -79,6 +80,8 @@ export class OnlineSession {
   /** Checkpoint of an unresolved desync, for the HUD banner. */
   desyncTick: number | null = null;
   matchEnd: MatchEndControlMessage | null = null;
+  /** `currentTurn` of the last `resumeState`: the sim is behind the match until it gets there. */
+  resumeTarget = 0;
   /** Set when the relay refuses us, including `setup_mismatch` after `welcome`. */
   rejectText: string | null = null;
   lastReport: DesyncReport | null = null;
@@ -106,6 +109,7 @@ export class OnlineSession {
       onTurn: (turn) => this.onTurn(turn),
       onInputDelay: (msg) => this.run((sim) => sim.setInputDelay(msg.ticks)),
       onResume: (meta) => this.onResume(meta),
+      onKeep: (meta, from) => this.onKeep(meta, from),
       onDesync: (msg) => {
         // The relay tells everyone, but a player in the strict majority stays in sync and gets no resync to
         // clear a banner (ADR-0029 §8). They still report.
@@ -192,6 +196,7 @@ export class OnlineSession {
    * relay from before that decision sends a snapshot: refusing it makes it fall back, finally to tick 0.
    */
   private onResume(meta: ResumeStateControlMessage): void {
+    if (meta.data === null) this.resumeTarget = meta.currentTurn;
     this.run((sim) => {
       if (meta.data !== null) {
         this.relay?.sendSnapshotRejected(meta.tick, meta.hash);
@@ -201,6 +206,21 @@ export class OnlineSession {
       this.handBack = null;
       // Spectators take the target too, so that they also catch up without replaying old events.
       sim.rebuild(meta.currentTurn);
+    });
+  }
+
+  /**
+   * The sim goes on with the turns from `from`. Hashes computed or in flight around the drop may be lost, so the
+   * recent ones are sent again (ADR-0036 §2).
+   */
+  private onKeep(meta: ResumeStateControlMessage, from: number): void {
+    this.resumeTarget = meta.currentTurn;
+    this.run((sim) => {
+      this.handBack = null;
+      if (this.context?.isSpectator) return;
+      for (const [tick, hash] of sim.hashes) {
+        if (tick > 0 && tick >= from - REHASH_WINDOW_TICKS && tick <= from) this.relay?.sendHash(tick, hash);
+      }
     });
   }
 

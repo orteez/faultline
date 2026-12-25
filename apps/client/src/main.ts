@@ -278,6 +278,7 @@ async function resolveOnline(matchParamOrJoined: {
       if (state === "closed") refused(new Error("Could not reach the match server."));
     },
   });
+  window.addEventListener("online", () => relay.networkBackOnline());
   relay.connect();
   const welcome = await welcomePromise.catch((err: unknown) => {
     worker.terminate();
@@ -422,7 +423,12 @@ if (online) {
   });
   catchUpScreen = screen;
   sim.catchUp.onChange = () => screen.update();
-  sim.onError = (message) => screen.fail(message);
+  sim.onError = (message, fatal) => {
+    if (fatal) online.relay.reportFailure();
+    else screen.fail(message);
+  };
+  online.relay.setHandlers({ onGaveUp: () => screen.giveUp() });
+  if (online.relay.gaveUp) screen.giveUp();
 }
 
 if (online && onlineApi) {

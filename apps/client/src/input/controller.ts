@@ -47,6 +47,8 @@ export interface InputDeps {
   localPlayer: number;
   scene: Scene;
   keybinds?: Readonly<Record<string, Action>>;
+  /** False while orders are dropped: then none is sent, marked or acknowledged. */
+  canCommand?: () => boolean;
   onSelect?: (count: number) => void;
   onOrder?: (order: SmartOrder) => void;
   onTerraform?: (mode: "raise" | "lower" | "ramp") => void;
@@ -232,7 +234,7 @@ export class InputController {
   /** Smart order at a canvas pixel. Returns the order kind issued. */
   orderAt(px: number, py: number, attackMove: boolean): SmartOrder {
     const units = this.selectedMobile();
-    if (units.length === 0) return SmartOrder.None;
+    if (units.length === 0 || !this.canCommand()) return SmartOrder.None;
     this.project();
     const row = pickAt(this.cur, this.screen, px, py, this.pickScale());
     const ground = this.groundUnder(px, py);
@@ -252,6 +254,10 @@ export class InputController {
     this.overlay.marker(target.x, this.groundAt(target.x, target.z), target.z, order);
     this.d.onOrder?.(order);
     return order;
+  }
+
+  private canCommand(): boolean {
+    return this.d.canCommand?.() ?? true;
   }
 
   private selectedMobile(): number[] {
@@ -320,6 +326,7 @@ export class InputController {
   }
 
   private terraform(px: number, py: number): void {
+    if (!this.canCommand()) return;
     const hit = this.groundUnder(px, py);
     if (!hit) return;
     const t = this.cur;
@@ -369,7 +376,7 @@ export class InputController {
         return;
       }
       case Action.Stop: {
-        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        if (e.ctrlKey || e.metaKey || e.altKey || !this.canCommand()) return;
         const cmds = buildStopCommands(this.d.localPlayer, this.selectedMobile());
         if (cmds.length) this.d.sim.send(cmds);
         this.ordersSent += cmds.length;

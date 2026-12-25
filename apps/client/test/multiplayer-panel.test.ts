@@ -110,7 +110,7 @@ describe("formatNetworkStatus", () => {
       dotColor: "warn",
       dotLabel: "Reconnecting",
       bannerKind: "reconnecting",
-      bannerText: "Reconnecting…",
+      bannerText: "Reconnecting… Your orders are not being sent",
     });
 
     expect(formatNetworkStatus({ inMultiplayer: true, connectionState: "closed" })).toMatchObject({
