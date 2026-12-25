@@ -92,6 +92,7 @@ Every client runs the same simulation from the same commands. Any divergence is 
 | `CONTENT_VERSION`                                                                          | Never by hand: it is a hash of the content data                                                                                          | `pnpm fl content diff origin/main`; run `pnpm fl golden update` if goldens record the old value |
 
 `pnpm fl versions check --base origin/main` enforces all three. It ignores comment-only and formatting-only edits.
+A Go codec fix that changes no wire byte can use the `Wire-Format: unchanged` commit trailer instead of a bump (ADR-0013 §2).
 
 ## Contract-first package boundaries
 
