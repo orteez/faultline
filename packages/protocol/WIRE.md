@@ -90,7 +90,7 @@ Server → client on failure (socket is then closed with code 4000 + reason inde
 | 4005 | `match_not_found`   | No such room                                                       |
 | 4006 | `setup_mismatch`    | Ticket descriptor differs from the room's, or tick-0 hashes differ |
 | 4007 | `bad_resume_token`  | Resume token missing, unknown or superseded                        |
-| 4008 | `slot_claimed`      | The ticket's slot was already claimed; resume instead              |
+| 4008 | `slot_claimed`      | The ticket's slot is claimed and confirmed (§2.2); resume instead  |
 | 4009 | `match_ended`       | The room has ended                                                 |
 | 4010 | `server_draining`   | The relay is shutting down and takes no new rooms                  |
 
@@ -130,14 +130,20 @@ The only input to `new Sim(...)` for online play, spectating and replays.
 Tickets are opaque to this format and travel in `hello.token`. Signing (Ed25519) and encoding belong to the `auth`
 package. A ticket lives 60 s and carries:
 
-| Claim        | Value                                                     |
-| ------------ | --------------------------------------------------------- |
-| `kind`       | `"play"` or `"spectate"`                                  |
-| `accountId`  | Account admitted                                          |
-| `matchId`    | Equals `descriptor.matchId`                               |
-| `slot`       | The slot a `play` ticket claims, once; unused to spectate |
-| `descriptor` | MatchDescriptor v1                                        |
-| `exp`        | Expiry, Unix seconds                                      |
+| Claim        | Value                                               |
+| ------------ | --------------------------------------------------- |
+| `kind`       | `"play"` or `"spectate"`                            |
+| `accountId`  | Account admitted                                    |
+| `matchId`    | Equals `descriptor.matchId`                         |
+| `slot`       | The slot a `play` ticket claims; unused to spectate |
+| `descriptor` | MatchDescriptor v1                                  |
+| `exp`        | Expiry, Unix seconds                                |
+
+A claim is provisional until the slot is **confirmed** (ADR-0037): by the first WebSocket message after `hello` on the
+slot's current connection (control frames do not count), or by a successful resume. Until then the ticket claims the
+slot again: a new `welcome` and resume token, and the old connection is closed. The token before it stays valid until
+the first message on the current connection. A client therefore sends nothing but `hello` on a connection until it has
+received `welcome` and stored its token.
 
 ### 2.3 Control messages
 

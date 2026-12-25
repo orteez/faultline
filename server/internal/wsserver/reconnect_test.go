@@ -217,11 +217,13 @@ func TestTicketAdmission(t *testing.T) {
 	// The ticket names the slot, whatever the client says and whoever came first.
 	first := h.play(d, 1)
 	first.PlayerID = 0
-	_, w := h.connect("m-adm", first)
+	ws, w := h.connect("m-adm", first)
 	if w["playerId"].(float64) != 1 || len(w["resumeToken"].(string)) != 32 ||
 		w["descriptor"].(map[string]any)["seed"].(float64) != 7 {
 		t.Fatalf("welcome = %v", w)
 	}
+	// Once the client has spoken, its ticket is spent.
+	heard(t, h.ctx, ws)
 	h.rejected("m-adm", first, protocol.RejectSlotClaimed)
 	other := d
 	other.Seed = 8

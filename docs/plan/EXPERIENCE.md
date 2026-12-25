@@ -89,6 +89,7 @@ Principles: one new concept per 30–45 s; teach by doing, max 12 words per hint
 | Peer silent 3–10 s | Banner with countdown "Alex lost connection — AI takes over in 7 s" | |
 | Peer silent ≥ 10 s | "AI is commanding Alex's army" badge on that player; match resumes | AI takeover (hold & defend profile, review R33) |
 | Peer returns | "Alex is back" toast; control returns at next turn | Rebuild from the turn log ([ADR-0034](../adr/0034-rebuild-online-resumes-from-tick-0.md)) |
+| Your first connection drops | "Could not reach the match server yet. Trying again…" with "Back to the game"; retried for up to 60 s, then "Could not reach the match server." | The same ticket claims the seat again ([ADR-0037](../adr/0037-retry-a-first-connection-until-the-client-speaks.md)) |
 | You disconnect | Full-screen "Reconnecting…" with progress; auto-retry with backoff; resume by rebuilding the match from its turn log (target ≤ 10 s) | [ADR-0034](../adr/0034-rebuild-online-resumes-from-tick-0.md) |
 | Tab hidden | Sim keeps running in worker; on return, catch-up fast-forward with "Catching up" shimmer | [ADR-0006](../adr/0006-sim-worker-and-render-bridge.md) |
 | Desync | "Match out of sync — saving report" then both resolve from host-agnostic re-sim if possible; otherwise match voided (no rank loss) | [ADR-0014](../adr/0014-replays-snapshots-reconnect.md) |

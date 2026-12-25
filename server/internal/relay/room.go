@@ -192,6 +192,9 @@ type slot struct {
 	token     [32]byte // SHA-256 of the current resume token
 	prevToken [32]byte // valid until the client speaks on its new connection
 	hasPrev   bool
+	// confirmed: a client has proved that it holds a resume token, so the
+	// ticket can no longer claim the slot (ADR-0037 §1). Nothing clears it.
+	confirmed bool
 
 	hash0      *uint32
 	minCatchUp uint32         // earliest checkpoint that can hand control back
@@ -406,9 +409,11 @@ func (r *Room) get(id PlayerID) (*slot, error) {
 	return r.slots[id], nil
 }
 
-// Join claims a slot for a first connection; each slot can be claimed once.
-// index is the ticket's slot, or AnySlot. The match starts later, when every
-// human slot has reported a matching HASH{tick: 0}.
+// Join claims a slot for a first connection. index is the ticket's slot, or
+// AnySlot. A ticket's slot can be claimed again until it is confirmed
+// (ADR-0037 §1); the caller drops the connection that held it. The match starts
+// later, when every human slot has reported a matching HASH{tick: 0}, which
+// confirms them all.
 func (r *Room) Join(h protocol.Hello, index int) (protocol.Welcome, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -425,7 +430,7 @@ func (r *Room) Join(h protocol.Hello, index int) (protocol.Welcome, error) {
 		}
 	} else if index < 0 || index >= len(r.slots) || r.slots[index].bot {
 		return protocol.Welcome{}, protocol.RejectBadToken
-	} else if r.slots[index].claimed {
+	} else if r.slots[index].confirmed {
 		return protocol.Welcome{}, protocol.RejectSlotClaimed
 	}
 	if r.versions == nil {
@@ -441,6 +446,10 @@ func (r *Room) Join(h protocol.Hello, index int) (protocol.Welcome, error) {
 	}
 	now := r.clock.Now()
 	s := r.slots[index]
+	if s.claimed {
+		// The welcome of the claim before may have arrived after all.
+		s.prevToken, s.hasPrev = s.token, true
+	}
 	s.claimed, s.connected, s.lastSeen, s.token = true, true, now, sum
 	s.bucket = newTokenBucket(r.cfg.CommandsPerSecond, r.cfg.CommandBurst, now)
 	r.emptySince = time.Time{}
@@ -541,6 +550,9 @@ func (r *Room) Rejoin(h protocol.Hello, from uint32) (CatchUp, error) {
 	}
 	s := r.slots[id]
 	s.prevToken, s.hasPrev, s.token = sum, true, next
+	// The presented token can only come from a welcome. It stays valid as the
+	// previous one until Confirm.
+	s.confirmed = true
 	s.connected, s.lastSeen, s.claim = true, r.clock.Now(), nil
 	s.rebuilding = true
 	r.emptySince = time.Time{}
@@ -554,13 +566,15 @@ func (r *Room) Rejoin(h protocol.Hello, from uint32) (CatchUp, error) {
 	return CatchUp{Welcome: r.welcomeLocked(uint8(id), token, 0), From: s.servedFrom, CurrentTurn: r.nextTurn}, nil
 }
 
-// Confirm retires the previous resume token once the client has spoken on its
-// new connection.
+// Confirm records that the client has spoken on its current connection: the
+// previous resume token is retired, and a ticket no longer claims the slot.
+// The caller must not let a new claim or resume come between its check that the
+// connection is current and this call.
 func (r *Room) Confirm(id PlayerID) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if s, err := r.get(id); err == nil {
-		s.hasPrev = false
+		s.hasPrev, s.confirmed = false, true
 	}
 }
 

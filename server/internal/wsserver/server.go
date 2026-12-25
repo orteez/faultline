@@ -33,11 +33,12 @@ const (
 	defaultEndLinger           = 60 * time.Second
 	// The hello timeout starts when the upgrade reply is sent, so it covers
 	// delivering both that reply and the hello. A lossy path needs seconds of
-	// TCP retransmissions for that, and a client does not retry a first
-	// connection, so one dropped player stops the whole match from starting.
+	// TCP retransmissions for that, and a match starts only when every player
+	// is in. A client retries a first join it has given up on (ADR-0037), but
+	// cutting a slow hello off here only costs it time.
 	defaultHelloTimeout = 15 * time.Second
-	// tombstoneTTL outlives any ticket, so a claimed slot cannot be claimed
-	// again after its room is released.
+	// tombstoneTTL outlives any ticket, so a released room's slots cannot be
+	// claimed again.
 	tombstoneTTL = 2 * auth.TicketTTL
 )
 
@@ -615,7 +616,7 @@ func (s *Server) attach(cancel context.CancelFunc, ws *websocket.Conn, matchID s
 		return m, c, nil
 	}
 	if old := m.conns[c.id]; old != nil {
-		old.close(websocket.StatusGoingAway, "replaced by resume")
+		old.close(websocket.StatusGoingAway, "replaced by a new connection")
 	}
 	m.conns[c.id] = c
 	return m, c, nil
@@ -770,6 +771,19 @@ func (m *match) current(c *conn) bool {
 	return m.conns[c.id] == c
 }
 
+// confirm marks c's slot as heard from (ADR-0037 §1), unless c has been
+// replaced. It holds dispatchMu, as attach does, so that no new claim can land
+// between the check and the confirmation.
+func (m *match) confirm(c *conn) bool {
+	m.dispatchMu.Lock()
+	defer m.dispatchMu.Unlock()
+	if !m.current(c) {
+		return false
+	}
+	m.room.Confirm(c.id)
+	return true
+}
+
 func (m *match) reader(ctx context.Context, c *conn) {
 	for {
 		typ, data, err := c.ws.Read(ctx)
@@ -788,11 +802,13 @@ func (m *match) reader(ctx context.Context, c *conn) {
 			continue
 		}
 		if !m.current(c) {
-			continue // superseded by a resume
+			continue // superseded by a resume or a new claim
 		}
 		if !c.confirmed {
+			if !m.confirm(c) {
+				continue
+			}
 			c.confirmed = true
-			m.room.Confirm(c.id)
 		}
 		m.room.Touch(c.id)
 		if typ != websocket.MessageBinary {
