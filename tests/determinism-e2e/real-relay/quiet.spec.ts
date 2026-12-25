@@ -77,10 +77,18 @@ test("a silent player gets a line, then the AI badge", async ({ browser }, info)
   await guest.modal.locator("#multiplayer-name").fill("Alex");
   await launchLobby([host, guest], "1v1", ["sylva", "rook"]);
   await Promise.all([host, guest].map((c) => c.waitForMatchTick(200)));
-  expect(await badges(host)).toEqual([]);
+  // A page that stands still while it loads is silent too: start from an empty list.
+  const listEmptied = () =>
+    host.page.waitForFunction(
+      () => !(window as unknown as { __quiet: Quiet }).__quiet.badges.at(-1)?.length,
+      undefined,
+      { timeout: 90_000 },
+    );
+  await listEmptied();
+  const start = (await badges(host)).length;
 
   await guest.page.evaluate((ms) => (window as unknown as { __quiet: Quiet }).__quiet.hold(ms), SHORT_HOLD_MS);
-  await waitForBadge(host, LINE);
+  await waitForBadge(host, LINE, start);
   const released = await guest.page.waitForFunction(
     () => (window as unknown as { __quiet: Quiet }).__quiet.heldMs,
     undefined,
@@ -90,17 +98,13 @@ test("a silent player gets a line, then the AI badge", async ({ browser }, info)
   info.annotations.push({ type: "quiet", description: `held for ${heldMs} ms` });
   const late = `the guest was held for ${heldMs} ms; past the relay's 10 s limit, this machine was too slow for the test`;
   const takeovers = () => host.controls.filter((c) => c.ai);
-  await host.page.waitForFunction(
-    () => !(window as unknown as { __quiet: Quiet }).__quiet.badges.at(-1)?.some((b) => b.includes("lost connection")),
-    undefined,
-    { timeout: 90_000 },
-  );
+  await listEmptied();
   expect(takeovers(), late).toEqual([]);
   // Both pages agree on checkpoints played after the release, and the guest's orders still count.
   await expectInControl(host, guest, 7, "after the release");
   expect(takeovers(), late).toEqual([]);
   expect((await badges(host)).flat(), late).not.toContain(AI_BADGE);
-  expect((await badges(host)).at(-1)).toEqual([]);
+  expect((await badges(host)).at(-1), "the line is gone").toEqual([]);
   // The host may go silent too on a busy machine, and then the guest rightly shows a line for it.
   expect(
     (await badges(guest)).flat().filter((b) => b.startsWith("Alex")),
