@@ -100,7 +100,7 @@ func TestAICaughtUpCannotJudgeAlone(t *testing.T) {
 		t.Fatal("no takeover")
 	}
 	r.Disconnect(0)
-	if err := r.CaughtUp(1, 20, 0xBAD); err != nil {
+	if _, err := r.CaughtUp(1, 20, 0xBAD); err != nil {
 		t.Fatal(err)
 	}
 	if cp := r.checkpoints[20]; cp != nil && cp.judged {

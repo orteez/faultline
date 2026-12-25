@@ -177,6 +177,9 @@ type slot struct {
 	ai        bool
 	diverged  bool // was resynced once
 	locked    bool // stays with the AI
+	// mustRebuild: the sim the client holds is not to be trusted, so it is sent
+	// every turn again. Only a hand-back clears it.
+	mustRebuild bool
 	// rebuilding: the client was sent turns to run again and has not yet shown
 	// that it is level with the match (see levelLocked).
 	rebuilding bool

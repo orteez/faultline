@@ -737,9 +737,7 @@ func (m *match) handleText(c *conn, data []byte) {
 		}
 		switch v := msg.(type) {
 		case protocol.CaughtUp:
-			if err := m.room.CaughtUp(c.id, v.Tick, v.Hash); err != nil {
-				m.log.Debug("caughtUp rejected", "player", c.id, "tick", v.Tick, "err", err)
-			}
+			m.apply(c, "caughtUp", func() ([]relay.Event, error) { return m.room.CaughtUp(c.id, v.Tick, v.Hash) })
 		case protocol.MatchResult:
 			m.apply(c, "matchResult", func() ([]relay.Event, error) { return m.room.ReportResult(c.id, v) })
 		}

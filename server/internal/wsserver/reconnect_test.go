@@ -303,6 +303,36 @@ func TestResumeRebuildAndHandBack(t *testing.T) {
 	await(t, ca, controlTurn(1, protocol.ControlHuman))
 }
 
+// ADR-0036 §2: a wrong caughtUp from an AI-held slot is answered on the live
+// socket with a resync from tick 0.
+func TestWrongCaughtUpResyncs(t *testing.T) {
+	h := newHarness(t, nil)
+	a, b, _, wb := h.seat(descriptor("m-wrong"))
+	gate(t, h.ctx, a, b)
+	ca := player(h.ctx, a, same)
+	bctx, bcancel := context.WithCancel(h.ctx)
+	player(bctx, b, same)
+	await(t, ca, func(tr protocol.Turn) bool { return tr.Tick >= 20 })
+	bcancel()
+	_ = b.CloseNow()
+	await(t, ca, controlTurn(1, protocol.ControlAI))
+
+	resume := hello("m-wrong")
+	resume.Resume, resume.ResumeToken = true, wb["resumeToken"].(string)
+	b2, _ := h.connect("m-wrong", resume)
+	rs := readJSON(t, h.ctx, b2)
+	cb := player(h.ctx, b2, nil)
+	level := await(t, cb, func(tr protocol.Turn) bool {
+		return float64(tr.Tick) > rs["currentTurn"].(float64) && (tr.Tick+1)%10 == 0
+	})
+	sendJSONMsg(t, h.ctx, b2, protocol.CaughtUp{Type: "caughtUp", Tick: level.Tick + 1, Hash: 5})
+	again := await(t, cb, jsonType("resumeState"))
+	if again["currentTurn"].(float64) <= float64(level.Tick) {
+		t.Fatalf("resumeState = %v", again)
+	}
+	await(t, cb, func(tr protocol.Turn) bool { return tr.Tick == 0 })
+}
+
 func TestMatchResultEndsAndSpools(t *testing.T) {
 	// No checkpoint is judged after tick 0, so the claim cannot arrive too late.
 	h := newHarness(t, func(o *Options) { o.EndLinger, o.Room.HashInterval = 200*time.Millisecond, 1000 })
