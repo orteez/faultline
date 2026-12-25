@@ -33,6 +33,52 @@ test("the relay admits nobody without a signed ticket", async ({ page }) => {
   expect(reply).toMatchObject({ type: "reject", reason: "bad_token" });
 });
 
+test("players see each other's chosen name, in the lobby and in the match", async ({ browser }, testInfo) => {
+  const host = await Client.open(browser, "host");
+  const guest = await Client.open(browser, "guest");
+  await host.modal.getByLabel("Your name").fill("Ada Lovelace");
+  await guest.modal.getByLabel("Your name").fill("Grace <b>Hopper</b>");
+  const guests: unknown[] = [];
+  host.page.on("request", (req) => {
+    if (req.method() === "POST" && req.url().endsWith("/v1/guests")) guests.push(req.postDataJSON());
+  });
+  // The last thing seen before the host launches is the full lobby.
+  let lobbyShot: Promise<unknown> | null = null;
+  await host.page.route("**/v1/matches/*/ready", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response });
+    lobbyShot ??= (async () => {
+      await expect(host.modal.getByTitle("Grace <b>Hopper</b>")).toBeVisible();
+      await expect(host.modal.getByTitle("Ada Lovelace")).toBeVisible();
+      await expect(host.modal.getByLabel("Your name")).toBeDisabled();
+      await host.modal.screenshot({ path: testInfo.outputPath("lobby.png") });
+    })();
+  });
+  await launchLobby([host, guest], "1v1", ["terra", "mara"]);
+  await lobbyShot;
+  expect(guests, "one guest, however long the name took to type").toEqual([{ displayName: "Ada Lovelace" }]);
+  await Promise.all([host, guest].map((c) => c.waitForMatchTick(20)));
+  for (const c of [host, guest]) expect(c.page.url()).not.toMatch(/Ada|Grace/);
+
+  const ping = (c: Client) =>
+    c.page.locator("#network-hud-strip").getByRole("button", { name: "Attack", exact: true }).click();
+  await ping(guest);
+  await expect(host.page.locator("#network-hud-strip")).toContainText("Grace <b>Hopper</b>: Attack");
+
+  // The names are kept with the match, so a reload still has them.
+  await guest.page.reload();
+  await guest.waitForHook();
+  await ping(host);
+  await expect(guest.page.locator("#network-hud-strip")).toContainText("Ada Lovelace: Attack");
+
+  await guest.close();
+  const badge = host.page.getByText("AI commanding Grace <b>Hopper</b>");
+  await expect(badge).toBeVisible({ timeout: 60_000 });
+  await host.page.screenshot({ path: testInfo.outputPath("match-notice.png") });
+  expect(host.errors).toEqual([]);
+  await host.close();
+});
+
 test("lobby with different leaders and chaos disasters: equal hashes, and a spectator agrees", async ({ browser }) => {
   const desyncs = await metric("relay", "desyncs_total");
   const rejected = await metric("relay", "hashes_rejected_total");

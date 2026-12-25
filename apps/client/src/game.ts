@@ -24,7 +24,6 @@ import { loadKeybinds, saveKeybinds } from "./input/keybinds.ts";
 import { TerraformPreviewer } from "./input/terraform-preview.ts";
 import {
   ApiClient,
-  apiErrorMessage,
   type CommandGate,
   CommandNotice,
   canCommand,
@@ -38,6 +37,7 @@ import {
   type RelayClient,
   saveActiveMatch,
 } from "./net/index.ts";
+import { createPlayerLabel, lobbySlotNames, queueSlotNames } from "./net/player-name.ts";
 import { FrameStats } from "./perf/frame-stats.ts";
 import { PerfHud } from "./perf/perf-hud.ts";
 import { CombatVfx } from "./render/combat-vfx.ts";
@@ -91,6 +91,8 @@ export interface StartGameOptions {
   replay?: ReplayMatch & { id?: string };
   /** The match setup; needed to record it. */
   descriptor?: MatchDescriptor;
+  /** Player names by slot, for an online match that has them. */
+  playerNames?: string[];
   /** FMAP bytes to store with recordings of a map that does not ship with the game. */
   embedMap?: Uint8Array;
   isBench?: boolean;
@@ -125,6 +127,15 @@ async function createRenderer(canvas: HTMLCanvasElement): Promise<{ renderer: We
   }
   const isWebGPU = (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend === true;
   return { renderer, backend: isWebGPU ? "WebGPU" : "WebGL2" };
+}
+
+/** sessionStorage, or null where the browser refuses it. */
+function tabStorage(): Storage | null {
+  try {
+    return globalThis.sessionStorage;
+  } catch {
+    return null;
+  }
 }
 
 export async function startGame(
@@ -453,7 +464,8 @@ export async function startGame(
   // ---------------------------------------------------------------- audio state change tracking
   const prevBuildingState = new Map<number, number>();
   const prevCpOwner: number[] = [];
-  const takeoverNotice = new TakeoverNotice(isSpectator ? -1 : localPlayer);
+  const playerLabel = createPlayerLabel(opts.playerNames, opts.descriptor?.slots);
+  const takeoverNotice = new TakeoverNotice(isSpectator ? -1 : localPlayer, playerLabel);
   sim.onMatchState = (state) => {
     syncPlayerTeams(state);
     const back = relay ? takeoverNotice.update(state) : null;
@@ -499,6 +511,7 @@ export async function startGame(
     overrideMapId?: string,
     overrideMode?: string,
     descriptor?: MatchDescriptor,
+    names?: string[],
   ) => {
     const nextUrl = new URL(location.href);
     nextUrl.searchParams.delete("join");
@@ -520,6 +533,7 @@ export async function startGame(
         contentVersion: info.contentVersion,
         resumeToken: "",
         ...(descriptor ? { descriptor } : {}),
+        ...(names?.length ? { names } : {}),
       });
     }
     nextUrl.searchParams.set("api", opts.apiUrl ?? "http://localhost:8081");
@@ -532,9 +546,9 @@ export async function startGame(
     location.href = nextUrl.toString();
   };
 
-  const connectWithGrant = (matchId: string, grant: Grant): void => {
+  const connectWithGrant = (matchId: string, grant: Grant, names: string[]): void => {
     const { descriptor, relayUrl, ticket } = grant;
-    navigateToOnlineMatch(matchId, relayUrl, ticket, descriptor.map.id, descriptor.mode, descriptor);
+    navigateToOnlineMatch(matchId, relayUrl, ticket, descriptor.map.id, descriptor.mode, descriptor, names);
   };
 
   /** Keep `?join=CODE` in the URL while in a lobby, so that a reload comes back to the same seat. */
@@ -548,19 +562,26 @@ export async function startGame(
 
   const closeLobby = (): void => {
     setJoinParam(null);
-    multiplayerPanel.setLobbyState({ joinCode: null, shareUrl: null, lobby: null });
+    multiplayerPanel.setLobbyState({ joinCode: null, shareUrl: null, lobby: null, entering: false });
   };
 
   const lobby = new LobbyController({
     api: apiClient,
+    seatStore: tabStorage(),
     onLobby: (view) => {
       const share = new URL(`${location.origin}${location.pathname}`);
       share.searchParams.set("join", view.joinCode);
       if (params.has("api")) share.searchParams.set("api", params.get("api") ?? "");
       setJoinParam(view.joinCode);
-      multiplayerPanel.setLobbyState({ joinCode: view.joinCode, shareUrl: share.toString(), lobby: view, message: "" });
+      multiplayerPanel.setLobbyState({
+        entering: false,
+        joinCode: view.joinCode,
+        shareUrl: share.toString(),
+        lobby: view,
+        message: "",
+      });
     },
-    onGrant: (view, grant) => connectWithGrant(view.matchId, grant),
+    onGrant: (view, grant) => connectWithGrant(view.matchId, grant, lobbySlotNames(view.slots)),
     onError: (message, closed) => {
       if (closed) closeLobby();
       multiplayerPanel.setLobbyState({ message, messageIsError: true });
@@ -569,12 +590,17 @@ export async function startGame(
 
   const joinLobby = (code: string): void => {
     queue.cancel();
-    multiplayerPanel.setLobbyState({ queuing: false, message: "Joining lobby…", messageIsError: false });
-    void lobby.join(code.toUpperCase(), {
-      leader: multiplayerPanel.selectedLeader,
-      simVersion: info.simVersion,
-      contentVersion: info.contentVersion,
+    multiplayerPanel.setLobbyState({
+      entering: true,
+      queuing: false,
+      message: "Joining lobby…",
+      messageIsError: false,
     });
+    void lobby.join(
+      code.toUpperCase(),
+      { leader: multiplayerPanel.selectedLeader, simVersion: info.simVersion, contentVersion: info.contentVersion },
+      multiplayerPanel.displayName,
+    );
   };
 
   /** Forget the stored match: the player is leaving it on purpose. */
@@ -590,7 +616,8 @@ export async function startGame(
     onStatus: ({ busy }) => {
       multiplayerPanel.setLobbyState({ queuing: true, queueText: busy ?? "Searching for a match…" });
     },
-    onMatched: (ticket) => connectWithGrant(ticket.matchId, ticket),
+    onMatched: (ticket) =>
+      connectWithGrant(ticket.matchId, ticket, queueSlotNames(ticket, apiClient.currentGuest()?.displayName ?? "")),
     onError: (message) => {
       multiplayerPanel.setLobbyState({ queuing: false, message, messageIsError: true });
     },
@@ -599,6 +626,7 @@ export async function startGame(
   const disasterBanner = new DisasterBanner();
   const multiplayerPanel = new MultiplayerPanel({
     defaultRelayUrl: "ws://localhost:8080/ws",
+    inMatch: Boolean(relay),
     onUiClick: () => gameSfx.play("uiClick"),
     defaultLeader: leaderId,
     onPickLeader: (leader) => void lobby.pick({ leader }),
@@ -613,42 +641,40 @@ export async function startGame(
     defaultFog: fogRule,
     onCreateMatch: (mode) => {
       queue.cancel();
-      multiplayerPanel.setLobbyState({ queuing: false, message: "Creating lobby…", messageIsError: false });
-      void lobby.create({
-        mapId: resolveOnlineMap(mode),
-        mode,
-        maxPlayers: mode === "1v1" ? 2 : 4,
-        disasters: disastersMode,
-        fog: multiplayerPanel.selectedFog,
-        leader: multiplayerPanel.selectedLeader,
-        simVersion: info.simVersion,
-        contentVersion: info.contentVersion,
+      multiplayerPanel.setLobbyState({
+        entering: true,
+        queuing: false,
+        message: "Creating lobby…",
+        messageIsError: false,
       });
+      void lobby.create(
+        {
+          mapId: resolveOnlineMap(mode),
+          mode,
+          maxPlayers: mode === "1v1" ? 2 : 4,
+          disasters: disastersMode,
+          fog: multiplayerPanel.selectedFog,
+          leader: multiplayerPanel.selectedLeader,
+          simVersion: info.simVersion,
+          contentVersion: info.contentVersion,
+        },
+        multiplayerPanel.displayName,
+      );
     },
     onJoinMatch: joinLobby,
     onQuickPlay: (mode) => {
-      void (async () => {
-        try {
-          queue.cancel();
-          lobby.leave();
-          closeLobby();
-          await apiClient.ensureGuest();
-          multiplayerPanel.setLobbyState({ queuing: true, queueText: `Searching for ${mode} match…` });
-          queue.start({
-            mode,
-            mapId: resolveOnlineMap(mode),
-            leader: multiplayerPanel.selectedLeader,
-            simVersion: info.simVersion,
-            contentVersion: info.contentVersion,
-          });
-        } catch (err) {
-          multiplayerPanel.setLobbyState({
-            queuing: false,
-            message: apiErrorMessage(err, "queue"),
-            messageIsError: true,
-          });
-        }
-      })();
+      queue.cancel();
+      lobby.leave();
+      closeLobby();
+      multiplayerPanel.setLobbyState({ queuing: true, queueText: `Searching for ${mode} match…` });
+      queue.start({
+        mode,
+        mapId: resolveOnlineMap(mode),
+        leader: multiplayerPanel.selectedLeader,
+        displayName: multiplayerPanel.displayName,
+        simVersion: info.simVersion,
+        contentVersion: info.contentVersion,
+      });
     },
     onCancelQuickPlay: () => {
       queue.cancel();
@@ -717,7 +743,9 @@ export async function startGame(
   }
 
   session?.listenQuickPings((msg) => {
-    multiplayerPanel.showToast({ playerId: msg.playerId, kind: msg.kind, x: msg.x, y: msg.y });
+    // The relay stamps every ping with its sender, and leaves a 0 out of the JSON (`omitempty`).
+    const sender = playerLabel(msg.playerId ?? 0);
+    multiplayerPanel.showToast({ sender, kind: msg.kind, x: msg.x, y: msg.y });
   });
 
   const settingsPanel = new SettingsPanel({
@@ -1121,6 +1149,7 @@ export async function startGame(
         inputDelayTicks: sim.inputDelayTicks,
         stalled: relay.checkStall(now),
         aiTakeoverPlayers,
+        playerLabel,
         syncing: !isSpectator && (commandGate.resuming || !commandGate.level),
         command: commandNotice.update(now, commandGate),
         desyncTick: session?.desyncTick ?? null,

@@ -49,7 +49,7 @@ export function workerTimer(): QueueTimer {
 }
 
 export interface QueueControllerOptions {
-  api: Pick<ApiClient, "enterQueue" | "pollQueue" | "leaveQueue">;
+  api: Pick<ApiClient, "ensureGuest" | "enterQueue" | "pollQueue" | "leaveQueue">;
   timer?: QueueTimer;
   /** `busy` is set while waiting out a 429/503. */
   onStatus: (status: { busy: string | null }) => void;
@@ -88,6 +88,9 @@ export class QueueController {
 
   private async enter(request: EnterQueueOptions, generation: number): Promise<void> {
     try {
+      // The api takes the name from the guest token.
+      await this.opts.api.ensureGuest(request.displayName ?? "");
+      if (generation !== this.generation) return;
       const ticket = await this.opts.api.enterQueue(request);
       if (generation !== this.generation) {
         if (ticket.queueId) void this.opts.api.leaveQueue(ticket.queueId).catch(() => {});

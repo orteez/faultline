@@ -295,6 +295,7 @@ function createFakeDom() {
   return {
     document: {
       body,
+      createTextNode: (text: string) => Object.assign(makeEl("#text"), { textContent: text }),
       createElement: (tag: string) => makeEl(tag),
     },
     body,
@@ -599,5 +600,93 @@ describe("formatDisasterBanner", () => {
     expect(banner.update(null).visible).toBe(false);
     expect(banner.update(makeDisaster()).phase).toBe("warning");
     banner.dispose();
+  });
+});
+
+describe("MultiplayerPanel name field", () => {
+  const originalDocument = globalThis.document;
+  afterEach(() => {
+    Object.defineProperty(globalThis, "document", { value: originalDocument, configurable: true, writable: true });
+  });
+
+  const open = (opts: ConstructorParameters<typeof MultiplayerPanel>[0] = {}) => {
+    const { document, body } = createFakeDom();
+    Object.defineProperty(globalThis, "document", { value: document, configurable: true, writable: true });
+    const data = new Map<string, string>([["faultline.playerName", "Ada\u202E"]]);
+    const nameStorage = {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    };
+    const panel = new MultiplayerPanel({ nameStorage, ...opts });
+    const modal = must(
+      body.children.find((el) => el.id === "multiplayer-modal"),
+      "multiplayer modal",
+    );
+    const input = must(findEls(modal, (el) => el.id === "multiplayer-name")[0], "name field");
+    const type = (value: string) => {
+      input.value = value;
+      for (const event of ["input", "change"]) for (const fn of input.listeners.get(event) ?? []) fn({ target: input });
+    };
+    return { panel, modal, input, data, type };
+  };
+
+  it("has a label, remembers a cleaned name of at most 24 characters, and offers it", () => {
+    const { panel, modal, input, data, type } = open();
+    const label = must(findEls(modal, (el) => el.tagName === "LABEL" && el.attributes.for === input.id)[0], "label");
+    expect(label.textContent).toBe("Your name");
+    expect(panel.displayName).toBe("Ada");
+    type(`  ${"\u{1F30B}".repeat(30)}`);
+    expect([...panel.displayName].length).toBeLessThanOrEqual(24);
+    expect(data.get("faultline.playerName")).toBe(panel.displayName);
+    type("");
+    expect(panel.displayName).toBe("");
+    expect(data.has("faultline.playerName")).toBe(false);
+    panel.dispose();
+  });
+
+  it("is off while joining, seated, queuing or in a match, and a poll leaves what is typed alone", () => {
+    const { panel, input } = open();
+    for (const state of [{ entering: true }, { joinCode: "ABCD" }, { queuing: true }]) {
+      panel.setLobbyState({ entering: false, joinCode: null, queuing: false, ...state });
+      expect(input.disabled).toBe(true);
+    }
+    panel.setLobbyState({ entering: false, joinCode: null, queuing: false });
+    expect(input.disabled).toBe(false);
+    input.value = "half ty";
+    panel.setLobbyState({ message: "Queue cancelled." });
+    expect(input.value).toBe("half ty");
+    panel.setNetworkStatus({ inMultiplayer: true, connectionState: "connected" });
+    expect(input.disabled).toBe(true);
+    panel.setNetworkStatus({ inMultiplayer: true, connectionState: "closed", matchEndText: "Match over" });
+    expect(input.disabled).toBe(false);
+    panel.dispose();
+  });
+
+  it("is off from the start on a match page", () => {
+    const { panel, input } = open({ inMatch: true });
+    expect(input.disabled).toBe(true);
+    panel.dispose();
+  });
+
+  it("shows another player's markup as text, without overrides", () => {
+    const { panel, modal } = open();
+    panel.setLobbyState({
+      joinCode: "ABCDEF",
+      lobby: {
+        matchId: "m",
+        joinCode: "ABCDEF",
+        mapId: "snow-ridge",
+        mode: "1v1",
+        disasters: "off",
+        maxPlayers: 2,
+        playerCount: 1,
+        status: "open",
+        slots: [{ slot: 0, team: 0, occupied: true, ready: false, host: true, displayName: "<b>x\u202E" }],
+        yourSlot: 0,
+      },
+    });
+    expect(findEls(modal, (el) => el.textContent === "<b>x")).toHaveLength(1);
+    panel.dispose();
   });
 });

@@ -8,6 +8,14 @@ import { LEADERS } from "@faultline/content";
 import type { QuickPingKind } from "@faultline/protocol";
 import type { Lobby } from "../net/api-client.ts";
 import type { CommandNoticeKind } from "../net/command-gate.ts";
+import {
+  fallbackPlayerLabel,
+  loadPlayerName,
+  MAX_DISPLAY_NAME_RUNES,
+  type PlayerLabel,
+  sanitizePlayerName,
+  savePlayerName,
+} from "../net/player-name.ts";
 import type { RelayConnectionState } from "../net/relay-client.ts";
 import { formatTickTime } from "../replay/client-replay.ts";
 import type { StoredReplayMeta } from "../replay/replay-store.ts";
@@ -34,6 +42,7 @@ export interface NetworkStatusInput {
   matchEndText?: string | null;
   /** Why the relay refused us. */
   rejectText?: string | null;
+  playerLabel?: PlayerLabel;
 }
 
 export interface NetworkStatusView {
@@ -51,6 +60,8 @@ export interface NetworkStatusView {
 export interface LobbySlotRow {
   slot: number;
   text: string;
+  /** `text` around the player's name, which is cut short when it does not fit. */
+  named?: { before: string; name: string; after: string };
   /** An empty slot a seated player may move to. */
   canMove: boolean;
   /** The coop host may put a bot here, or take this one out. */
@@ -87,9 +98,10 @@ export function formatLobby(lobby: Lobby): LobbyView {
       return managesBots ? { ...row, canRemoveBot: true } : row;
     }
     const tags = [s.slot === lobby.yourSlot ? "you" : "", s.host ? "host" : ""].filter(Boolean).join(", ");
-    const name = `${s.displayName || "Player"}${tags ? ` (${tags})` : ""}`;
+    const name = sanitizePlayerName(s.displayName) || "Player";
     const state = s.ready ? "ready" : "not ready";
-    return { slot: s.slot, text: `${prefix}${name} · ${leaderName(s.leader)} · ${state}`, canMove: false };
+    const after = `${tags ? ` (${tags})` : ""} · ${leaderName(s.leader)} · ${state}`;
+    return { slot: s.slot, text: `${prefix}${name}${after}`, named: { before: prefix, name, after }, canMove: false };
   });
   let statusText = "Launching…";
   if (open) {
@@ -111,6 +123,8 @@ export interface LobbyState {
   joinCode?: string | null;
   shareUrl?: string | null;
   lobby?: Lobby | null;
+  /** A create or join is under way. */
+  entering?: boolean;
   queuing?: boolean;
   queueText?: string;
   message?: string;
@@ -119,6 +133,8 @@ export interface LobbyState {
 
 export interface QuickPingToastInput {
   playerId?: number;
+  /** How to name the sender; "Player N" without it. */
+  sender?: string;
   kind: QuickPingKind;
   x?: number;
   y?: number;
@@ -135,6 +151,10 @@ export interface MultiplayerPanelOptions {
   defaultLeader?: string;
   /** Initial state of the private-match fog toggle. */
   defaultFog?: boolean;
+  /** This page is playing or watching an online match. */
+  inMatch?: boolean;
+  /** Where the player's name is remembered; localStorage by default. */
+  nameStorage?: Parameters<typeof loadPlayerName>[0];
   /** The leader picker changed. */
   onPickLeader?: (leader: string) => void;
   onPickSlot?: (slot: number) => void;
@@ -159,6 +179,8 @@ const HIGH_RTT_WARN_MS = 180;
 const DEFAULT_RELAY_URL = "ws://localhost:8080/ws";
 const DEFAULT_DIRECT_MATCH_ID = "local-1";
 const DEFAULT_TOAST_MS = 3500;
+/** Keeps a notice with a long name in it on screen. */
+const NOTICE_MAX_WIDTH = "min(360px, calc(100vw - 24px))";
 
 const QUICK_PING_BUTTONS: readonly { kind: QuickPingKind; label: string }[] = [
   { kind: "attack", label: "Attack" },
@@ -213,7 +235,8 @@ export function formatNetworkStatus(status: NetworkStatusInput): NetworkStatusVi
       : "—";
 
   const uniquePlayers = Array.from(new Set(status.aiTakeoverPlayers ?? [])).sort((a, b) => a - b);
-  const takeoverBadges = uniquePlayers.map((id) => `AI commanding Player ${id + 1}`);
+  const label = status.playerLabel ?? fallbackPlayerLabel;
+  const takeoverBadges = uniquePlayers.map((id) => `AI commanding ${label(id)}`);
 
   if (status.matchEndText) {
     return {
@@ -367,7 +390,8 @@ function formatBytes(bytes: number): string {
 
 function formatQuickPingText(ping: QuickPingToastInput | string): string {
   if (typeof ping === "string") return ping;
-  const sender = ping.playerId !== undefined ? `P${ping.playerId + 1}: ` : "";
+  const who = ping.sender ?? (ping.playerId !== undefined ? fallbackPlayerLabel(ping.playerId) : "");
+  const sender = who ? `${who}: ` : "";
   const label = QUICK_PING_LABELS[ping.kind] ?? ping.kind;
   const coords =
     typeof ping.x === "number" && typeof ping.y === "number" ? ` (${Math.round(ping.x)}, ${Math.round(ping.y)})` : "";
@@ -386,6 +410,8 @@ export class MultiplayerPanel {
   private readonly lobbyStatusEl: HTMLElement | null = null;
   private readonly leaderSelect: HTMLSelectElement | null = null;
   private readonly fogBox: HTMLInputElement | null = null;
+  private readonly nameInput: HTMLInputElement | null = null;
+  private inMatch = false;
   /** The lobby rows on screen, and what each was built from. */
   private readonly renderedRows: { key: string; line: HTMLElement }[] = [];
   /** Difficulty picked per open slot: the rows are rebuilt whenever anyone joins or readies. */
@@ -419,6 +445,7 @@ export class MultiplayerPanel {
 
   constructor(opts: MultiplayerPanelOptions = {}) {
     this.opts = opts;
+    this.inMatch = opts.inMatch === true;
     if (typeof document === "undefined") {
       return;
     }
@@ -481,6 +508,35 @@ export class MultiplayerPanel {
     const closeBtn = this.makeButton("Close", () => this.hide());
     closeBtn.setAttribute("aria-label", "Close multiplayer lobby");
     header.append(title, closeBtn);
+
+    // The name other players see.
+    const nameSection = this.makeSection("Player");
+    const nameRow = document.createElement("div");
+    Object.assign(nameRow.style, { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" });
+    const nameLabel = document.createElement("label");
+    nameLabel.textContent = "Your name";
+    nameLabel.setAttribute("for", "multiplayer-name");
+    nameLabel.style.fontSize = "12px";
+    const nameInput = this.makeInput("Leave empty for a guest name");
+    nameInput.id = "multiplayer-name";
+    // Nothing the player did not type here.
+    nameInput.setAttribute("autocomplete", "off");
+    nameInput.setAttribute("spellcheck", "false");
+    nameInput.value = loadPlayerName(opts.nameStorage);
+    nameInput.addEventListener("input", (event) => {
+      if (!(event as InputEvent).isComposing) {
+        const runes = [...nameInput.value];
+        if (runes.length > MAX_DISPLAY_NAME_RUNES) nameInput.value = runes.slice(0, MAX_DISPLAY_NAME_RUNES).join("");
+      }
+      savePlayerName(nameInput.value, opts.nameStorage);
+    });
+    nameInput.addEventListener("change", () => {
+      nameInput.value = sanitizePlayerName(nameInput.value);
+      savePlayerName(nameInput.value, opts.nameStorage);
+    });
+    nameRow.append(nameLabel, nameInput);
+    nameSection.appendChild(nameRow);
+    this.nameInput = nameInput;
 
     // Mode selector (1v1 / 2v2)
     const modeSection = this.makeSection("Mode");
@@ -688,6 +744,7 @@ export class MultiplayerPanel {
 
     card.append(
       header,
+      nameSection,
       modeSection,
       quickSection,
       createSection,
@@ -818,6 +875,8 @@ export class MultiplayerPanel {
       background: "rgb(15 20 32 / 92%)",
       border: `1px solid ${UI.power}`,
       color: UI.power,
+      maxWidth: NOTICE_MAX_WIDTH,
+      overflowWrap: "anywhere",
       fontWeight: "600",
     });
 
@@ -853,6 +912,12 @@ export class MultiplayerPanel {
 
     this.renderModeSelector();
     this.renderRecentReplays();
+    this.syncNameField();
+  }
+
+  /** The name to play under; "" for a guest name the server makes up. */
+  get displayName(): string {
+    return sanitizePlayerName(this.nameInput?.value);
   }
 
   get isOpen(): boolean {
@@ -891,6 +956,7 @@ export class MultiplayerPanel {
   setLobbyState(state: LobbyState): void {
     this._lobbyState = { ...this._lobbyState, ...state };
     const s = this._lobbyState;
+    this.syncNameField();
     if (this.createdBox && this.codeReadout && this.shareUrlReadout) {
       const hasCode = Boolean(s.joinCode);
       this.createdBox.style.display = hasCode ? "flex" : "none";
@@ -927,6 +993,11 @@ export class MultiplayerPanel {
   setNetworkStatus(status: NetworkStatusInput): NetworkStatusView {
     const view = formatNetworkStatus(status);
     this._lastStatus = view;
+    const inMatch = status.inMultiplayer && !status.matchEndText;
+    if (inMatch !== this.inMatch) {
+      this.inMatch = inMatch;
+      this.syncNameField();
+    }
     if (!this.hudStrip || !this.dotEl || !this.rttEl || !this.delayEl || !this.bannerEl || !this.bannerTextEl) {
       return view;
     }
@@ -966,7 +1037,12 @@ export class MultiplayerPanel {
       for (const badgeText of view.takeoverBadges) {
         const badge = document.createElement("div");
         badge.textContent = badgeText;
+        badge.title = badgeText;
         Object.assign(badge.style, {
+          maxWidth: NOTICE_MAX_WIDTH,
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
           padding: "4px 9px",
           borderRadius: "999px",
           background: "rgb(255 176 32 / 16%)",
@@ -1028,7 +1104,16 @@ export class MultiplayerPanel {
       const line = document.createElement("div");
       Object.assign(line.style, { display: "flex", alignItems: "center", gap: "8px", minHeight: SLOT_ROW_HEIGHT });
       const text = document.createElement("span");
-      text.textContent = row.text;
+      if (row.named) {
+        // Text nodes around the name, so that the row still reads as one line to assistive tech and to tests.
+        const name = document.createElement("span");
+        name.textContent = name.title = row.named.name;
+        Object.assign(name.style, { overflow: "hidden", textOverflow: "ellipsis" });
+        Object.assign(text.style, { display: "flex", minWidth: "0", whiteSpace: "pre" });
+        text.append(document.createTextNode(row.named.before), name, document.createTextNode(row.named.after));
+      } else {
+        text.textContent = row.text;
+      }
       line.appendChild(text);
       if (row.canMove) {
         const move = this.makeButton("Move here", () => {
@@ -1068,6 +1153,16 @@ export class MultiplayerPanel {
       else this.slotList.appendChild(line);
       this.renderedRows[i] = { key, line };
     }
+  }
+
+  /** A new name is a new guest, which would not hold the seat we have. */
+  private syncNameField(): void {
+    if (!this.nameInput) return;
+    const s = this._lobbyState;
+    const off = this.inMatch || Boolean(s.joinCode) || Boolean(s.entering) || Boolean(s.queuing);
+    if (this.nameInput.disabled === off) return;
+    this.nameInput.disabled = off;
+    this.nameInput.style.opacity = off ? "0.55" : "1";
   }
 
   private renderModeSelector(): void {

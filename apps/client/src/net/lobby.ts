@@ -8,13 +8,16 @@ import {
   apiErrorMessage,
   type CreateMatchOptions,
   type Grant,
+  type GuestSession,
   grantOf,
   isServerBusy,
   type JoinMatchOptions,
   type Lobby,
 } from "./api-client.ts";
 import { QUEUE_POLL_MS, type QueueTimer, workerTimer } from "./queue.ts";
+import type { StorageLike } from "./relay-client.ts";
 
+export const LOBBY_SEAT_STORAGE_KEY = "faultline.lobbySeat";
 const DEFAULT_BUSY_WAIT_S = 5;
 const MAX_CONSECUTIVE_FAILURES = 20;
 
@@ -22,6 +25,8 @@ export interface LobbyControllerOptions {
   api: Pick<
     ApiClient,
     | "ensureGuest"
+    | "currentGuest"
+    | "useGuest"
     | "createMatch"
     | "joinMatch"
     | "getMatch"
@@ -32,6 +37,8 @@ export interface LobbyControllerOptions {
     | "launchMatch"
   >;
   timer?: QueueTimer;
+  /** Per tab (sessionStorage): the guest holding our seat, for a reload. */
+  seatStore?: StorageLike | null;
   onLobby: (lobby: Lobby) => void;
   /** Launched: connect to the relay. Called once, after which polling stops. */
   onGrant: (lobby: Lobby, grant: Grant) => void;
@@ -59,13 +66,14 @@ export class LobbyController {
     return this.code;
   }
 
-  create(request: CreateMatchOptions): Promise<void> {
-    return this.enter("create", () => this.opts.api.createMatch(request));
+  create(request: CreateMatchOptions, displayName = ""): Promise<void> {
+    return this.enter("create", displayName, () => this.opts.api.createMatch(request));
   }
 
   /** Joining a lobby we are already in returns it, so a reload comes back to the same seat. */
-  join(code: string, request: JoinMatchOptions): Promise<void> {
-    return this.enter("join", () => this.opts.api.joinMatch(code, request));
+  join(code: string, request: JoinMatchOptions, displayName = ""): Promise<void> {
+    const seated = this.seatedGuest(code);
+    return this.enter("join", seated ? seated : displayName, () => this.opts.api.joinMatch(code, request));
   }
 
   pick(pick: { leader?: string; slot?: number }): Promise<void> {
@@ -88,6 +96,7 @@ export class LobbyController {
   leave(): void {
     const code = this.code;
     this.stop();
+    if (code) this.forgetSeat();
     if (code) void this.opts.api.leaveLobby(code).catch(() => {});
   }
 
@@ -99,17 +108,52 @@ export class LobbyController {
     this.cancelTimer = null;
   }
 
-  private async enter(action: "create" | "join", request: () => Promise<Lobby>): Promise<void> {
+  /** The guest this tab sat down with, in this lobby. Another tab may have changed the name, and the stored guest. */
+  private seatedGuest(code: string): GuestSession | null {
+    try {
+      const seat = JSON.parse(this.opts.seatStore?.getItem(LOBBY_SEAT_STORAGE_KEY) ?? "null");
+      const guest: GuestSession | undefined = seat?.code === code ? seat.guest : undefined;
+      return typeof guest?.token === "string" && typeof guest.accountId === "string" ? guest : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private keepSeat(code: string): void {
+    try {
+      const guest = this.opts.api.currentGuest();
+      this.opts.seatStore?.setItem(LOBBY_SEAT_STORAGE_KEY, JSON.stringify({ code, guest }));
+    } catch {
+      // Ignore storage quota or security restrictions.
+    }
+  }
+
+  private forgetSeat(): void {
+    try {
+      this.opts.seatStore?.removeItem(LOBBY_SEAT_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  /** `who` is the name to play under, or the guest already seated. */
+  private async enter(
+    action: "create" | "join",
+    who: string | GuestSession,
+    request: () => Promise<Lobby>,
+  ): Promise<void> {
     this.leave();
     const generation = this.generation;
     try {
-      await this.opts.api.ensureGuest();
+      if (typeof who === "string") await this.opts.api.ensureGuest(who);
+      else this.opts.api.useGuest(who);
       const lobby = await request();
       if (generation !== this.generation) {
         void this.opts.api.leaveLobby(lobby.joinCode).catch(() => {});
         return;
       }
       this.code = lobby.joinCode;
+      this.keepSeat(lobby.joinCode);
       this.accept(lobby, generation);
     } catch (err) {
       if (generation === this.generation) this.opts.onError(apiErrorMessage(err, action), true);

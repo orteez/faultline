@@ -8,6 +8,7 @@ import { type MatchDescriptor, PROCEDURAL_MAP_ID, type WelcomeMessage } from "@f
 import { SIM_VERSION, type SimConfig } from "@faultline/sim";
 import { pickLoreTip } from "./lore-tips.ts";
 import type { OnlineSession } from "./net/online-session.ts";
+import { createPlayerLabel } from "./net/player-name.ts";
 import type { RelayClient } from "./net/relay-client.ts";
 import { parseTimeParam } from "./replay/client-replay.ts";
 import type { ReplayMatch } from "./replay/flr.ts";
@@ -116,6 +117,8 @@ interface ResolvedBoot {
   disasters: "off" | "light" | "chaos";
   fog: boolean;
   isSpectator: boolean;
+  /** Player names by slot, when the lobby or queue gave them. */
+  playerNames?: string[];
   /** Local mode: AI opponents, from the descriptor's bot slots. */
   aiPlayers?: { slot: number; bot: string; intervalTicks: number }[];
   /** Playing a recorded match. `id` is set when it came from the api. */
@@ -318,6 +321,7 @@ async function resolveOnline(matchParamOrJoined: {
       disasters: descriptor.rules.disasters,
       fog: descriptor.rules.fog,
       isSpectator,
+      playerNames: saved?.names,
       descriptor,
       online: { relay, session, welcome, matchId, worker, modules, matchEndMessage },
     };
@@ -453,6 +457,14 @@ const worldReady = new Promise<WorldInfo>((resolve) => {
   sim.onReady = resolve;
 });
 
+/** The one opponent's name when the lobby or queue gave it. */
+function awaitedPlayer({ playerNames, localPlayer, descriptor }: ResolvedBoot): string {
+  const others = descriptor.slots.filter((s) => s.slot !== localPlayer);
+  return others.length === 1 && playerNames?.[others[0].slot]
+    ? createPlayerLabel(playerNames, descriptor.slots)(others[0].slot)
+    : "opponent";
+}
+
 async function run(): Promise<void> {
   const [{ startGame }, info] = await Promise.all([import("./game.ts"), worldReady]);
   const checkReplay = async (): Promise<void> => {
@@ -471,7 +483,7 @@ async function run(): Promise<void> {
   if (online && !sim.hasSnapshot) {
     boot.textContent = resolved.isSpectator
       ? "FAULTLINE · waiting for match state…"
-      : "FAULTLINE · waiting for opponent to join…";
+      : `FAULTLINE · waiting for ${awaitedPlayer(resolved)} to join…`;
   }
   while (!sim.hasSnapshot) {
     await checkReplay();
@@ -495,6 +507,7 @@ async function run(): Promise<void> {
     fog: resolved.fog,
     replay: resolved.replay,
     descriptor: resolved.descriptor,
+    playerNames: resolved.playerNames,
     embedMap: resolved.embedMap,
     isBench: isBenchUnits300,
     relay: online?.relay,
