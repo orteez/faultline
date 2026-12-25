@@ -42,7 +42,7 @@ are defined in [ADR-0001](0001-record-architecture-decisions.md). New ADRs start
 | [0033](0033-deterministic-fog-of-war.md) | Deterministic team visibility for fog of war | Accepted | 2026-12-21 |
 | [0034](0034-rebuild-online-resumes-from-tick-0.md) | Rebuild online resumes from tick 0 instead of trusting a peer's snapshot | Accepted | 2026-12-23 |
 | [0036](0036-keep-the-running-sim-across-a-socket-drop.md) | Keep the running sim across a socket drop and send only the missed turns | Accepted | 2026-12-24 |
-| [0037](0037-retry-a-first-connection-until-the-client-speaks.md) | Retry a first connection, and let a ticket claim its slot again until the client speaks | Proposed | 2026-12-25 |
+| [0037](0037-retry-a-first-connection-until-the-client-speaks.md) | Retry a first connection, and let a ticket claim its slot again until the client speaks | Accepted | 2026-12-25 |
 
 ## Reading order
 

@@ -7,7 +7,7 @@
   [ADR-0014](0014-replays-snapshots-reconnect.md) §3 and §5, [ADR-0017](0017-anti-cheat-ranked-integrity.md) §2,
   [ADR-0026](0026-authoritative-match-descriptor.md), findings F3–F5 in the
   [architecture review](../design/arch-review-v0.4.md). [ADR-0037](0037-retry-a-first-connection-until-the-client-speaks.md)
-  proposes an amendment to §2
+  amends §2
 
 ## Context
 
@@ -39,8 +39,8 @@ token that lasts as long as the match, and a service credential for relay-to-api
    private key; relays hold the public key. Claims: `kind` (`play` or `spectate`), `accountId`, `matchId`, `slot`,
    `descriptor` (ADR-0026) and `exp`. `OpenSlot` is removed. Guest tokens stay HMAC-signed with a secret only the api
    knows.
-2. **Join.** The relay seats the player in the ticket's slot. Each slot can be claimed by ticket once. Later connections
-   to that slot must resume.
+2. **Join.** The relay seats the player in the ticket's slot. A ticket can claim its slot again until the
+   client that holds the slot has spoken (ADR-0037). After that, connections to that slot must resume.
 3. **Resume token.** `welcome` returns 128 random bits. The relay stores only its SHA-256, per slot. `hello.resume` must
    present the token, and the relay takes the slot from it and ignores `hello.playerId`. A new token is issued on each
    successful resume. The previous one stays valid until the client's first message on the new connection, so a dropped
@@ -85,7 +85,8 @@ token that lasts as long as the match, and a service credential for relay-to-api
 
 ## Verification
 
-- Relay integration tests: a slot-1 player cannot resume slot 0; a used ticket cannot join twice; a resume succeeds 10
+- Relay integration tests: a slot-1 player cannot resume slot 0; a ticket cannot join
+  again once the client has spoken; a resume succeeds 10
   minutes after joining; an old resume token fails once the new one has been used.
 - API tests: replay `PUT` without a service token returns 401, and a second write returns 409.
 - E2E: press F5 at tick 2,000 against the real relay. Control returns in < 5 s with matching hashes.
