@@ -325,6 +325,30 @@ that length, control took 14–16 s in Chromium, 18–25 s in WebKit and 26–35
 
 Of the options above, 1 and 2 are now built.
 
+## Firefox measured at the budget's length (2026-12-24)
+
+**Result: the 25-minute budget is met in Firefox on this machine**, with about 0.2–0.7 s to spare. This replaces the
+Firefox estimate above.
+
+`measure:rejoin --browsers firefox --groups 30000:4:full,30000:4:full --max-outside-cpu 0.6` on commit `5b74124` (the
+code merged in PR #36): two live matches of four samples each, on an otherwise idle machine. Other processes used 0.05–0.22
+CPUs on average during each sample. Times are milliseconds after socket open.
+
+| Samples | Turns | Units | Turns delivered, median (range) | Control, median (range) | Control scaled to 30,000 turns, median (range) |
+| --- | --- | --- | --- | --- | --- |
+| 8 | 30,341–32,355 | 74–80 | 2,357 (2,234–2,421) | 4,601 (4,315–4,788) | 4,417 (4,218–4,488) |
+
+One sample of an earlier run took 5,673 ms at 32,883 turns. Other work had kept most of the CPU busy until about a
+minute before, and used 1–2 CPUs during it. So a busy machine can go over the limit, and this result says nothing about
+slower ones.
+
+Not measured at this length after the client changes: Chromium (one sample, 3.0 s) and WebKit (estimate 3.4 s). The
+12-minute low-tier case is still open.
+
+**Turn batching on the wire is not built.** It was to follow only if Firefox missed the limit. A prototype on a lighter
+synthetic match saved about 0.6 s of 4.2 s in Firefox (batches of 256 turns); the sim worker alone needed 3.2 s, which no
+wire change removes. It stays an option if real players turn out slower.
+
 ## Revisit when
 
 - p95 rejoin time exceeds 5 s (this needs a rejoin-time metric, which does not exist yet), low-tier devices become a

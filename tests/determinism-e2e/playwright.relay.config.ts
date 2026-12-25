@@ -45,7 +45,8 @@ export default defineConfig({
     },
     {
       // A production build: the dev server may reload the page while it pre-bundles dependencies.
-      command: `pnpm exec vite build --outDir "$E2E_RUN_DIR/client" --emptyOutDir && pnpm exec vite preview --outDir "$E2E_RUN_DIR/client" --port ${new URL(CLIENT_URL).port} --strictPort --host 127.0.0.1`,
+      // No lock: `parallel.ts` runs several of these at once, each with an output folder of its own.
+      command: `pnpm exec vite build --bypass-lock --outDir "$E2E_RUN_DIR/client" --emptyOutDir && pnpm exec vite preview --bypass-lock --outDir "$E2E_RUN_DIR/client" --port ${new URL(CLIENT_URL).port} --strictPort --host 127.0.0.1`,
       cwd: clientDir,
       env: { FAULTLINE_COI: "0" },
       url: `${CLIENT_URL}/`,
