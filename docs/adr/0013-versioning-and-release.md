@@ -45,6 +45,10 @@ Together they form the **version triple**. Rules:
 - A CI "determinism guard" replays 20 golden replays. If any hash changes and `SIM_VERSION` was not bumped, the build fails.
   If `SIM_VERSION` was bumped, the golden hashes are regenerated in the same PR.
 - The triple is orthogonal to SemVer: a PATCH may bump CONTENT_VERSION, and a MINOR may bump none.
+- *Amended 2026-12-24 by [ADR-0036](0036-keep-the-running-sim-across-a-socket-drop.md).* One exception for `PROTOCOL_VERSION`: an optional relay URL
+  parameter needs no bump if either side may leave it out or ignore it, and every mix of old and new peers still works.
+  It is still a protocol change: `WIRE.md` documents it, and tests cover both mixes. JSON fields, message types and binary
+  layout always need a bump.
 
 ### 3. Commits, changesets, tags
 

@@ -3,7 +3,8 @@
 This file is the single source of truth for the network wire format. The TypeScript
 implementation lives in `packages/protocol/src/` and the Go mirror in
 `server/internal/protocol`. Any change to the bytes below **must** bump
-`PROTOCOL_VERSION` in both places.
+`PROTOCOL_VERSION` in both places. The only exception is an optional relay URL
+parameter that either side may leave out or ignore (ADR-0013 §2, ADR-0036).
 
 All integers are **little-endian**. `u8/u16/u32` are unsigned, `i8/i16/i32` are
 two's-complement signed. There are no floats on the wire. Fixed-point values are

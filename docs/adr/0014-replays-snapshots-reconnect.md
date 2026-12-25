@@ -55,6 +55,9 @@ gzip on top; served as application/octet-stream
 
 *Amended 2026-12-23 by [ADR-0034](0034-rebuild-online-resumes-from-tick-0.md).* Steps 2 and 3: the relay sends every turn from 0, and the worker builds tick 0 from the match descriptor and runs them.
 
+*Amended 2026-12-24 by [ADR-0036](0036-keep-the-running-sim-across-a-socket-drop.md).* After a socket drop without a reload,
+the client keeps its sim, and the relay sends only the turns it missed.
+
 - Fast-forward speed target: **≥ 30× real time** on mid-tier (a 1v1 sim tick ~1.5 ms avg), so 60 s behind
   catches up in < 2 s. A progress bar shows "Rejoining… 72%".
 - The same path handles **page refresh**: the session token and `matchId` are in `sessionStorage`, so F5 resumes the match.
