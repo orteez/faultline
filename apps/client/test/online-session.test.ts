@@ -206,6 +206,7 @@ describe("OnlineSession", () => {
     t.json(welcome(TOKEN_B));
     expect(loadActiveMatch(t.storage)?.resumeToken).toBe(TOKEN_B);
     t.json({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: 120 });
+    expect(t.session.resumeTarget).toBe(120);
     t.turns(0, 120);
     const sim = t.attach();
     expect(t.control()).toEqual([{ type: "caughtUp", tick: 100, hash: reference(100).stateHash() }]);

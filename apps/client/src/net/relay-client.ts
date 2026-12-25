@@ -467,6 +467,11 @@ export class RelayClient {
     return this._reconnectAttempt;
   }
 
+  /** True from a resume or spectate until the relay has answered it. */
+  get resuming(): boolean {
+    return this.awaitingResumeSnapshot;
+  }
+
   get bufferedTurnCount(): number {
     return this.bufferedTurns.length;
   }

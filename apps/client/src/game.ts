@@ -35,6 +35,9 @@ import { TerraformPreviewer } from "./input/terraform-preview.ts";
 import {
   ApiClient,
   apiErrorMessage,
+  type CommandGate,
+  CommandNotice,
+  canCommand,
   clearActiveMatch,
   type Grant,
   LobbyController,
@@ -166,13 +169,25 @@ export async function startGame(
   };
   syncPlayerTeams(sim.matchState);
 
+  const aiHoldsOurSlot = () => sim.matchState?.players.find((p) => p.slot === localPlayer)?.aiControlled === true;
+  const gate = (): CommandGate => ({
+    spectator: isSpectator,
+    connection: relay?.state ?? "idle",
+    resuming: relay?.resuming ?? false,
+    level: !sim.catchUp.active && (sim.cur[0] ?? 0) >= (session?.resumeTarget ?? 0),
+    aiHeld: aiHoldsOurSlot(),
+    ended: Boolean(session?.matchEnd || sim.matchState?.outcome),
+  });
+  /** Orders given while this is false are dropped, not queued (ADR-0036 §5). A local game takes them all. */
+  const commandable = () => !relay || canCommand(gate());
+  const commandNotice = new CommandNotice();
+
   // Spectators are strictly read-only; active lockstep players route commands through the relay.
   if (isSpectator) {
     sim.send = () => {};
   } else if (relay) {
     sim.send = (cmds) => {
-      // Nothing to act on while the world is hidden, and the sim's tick is history.
-      if (sim.catchUp.active) return;
+      if (!commandable()) return;
       const targetTick = (sim.cur[0] ?? 0) + sim.inputDelayTicks;
       relay.submit(targetTick, cmds);
     };
@@ -298,6 +313,7 @@ export async function startGame(
     localPlayer,
     scene,
     keybinds,
+    canCommand: commandable,
     onSelect: () => tutorial.complete("select"),
     onOrder: () => {
       gameSfx.play("orderAck");
@@ -320,7 +336,7 @@ export async function startGame(
     },
     onOrder: (wx, wz, attackMove) => {
       const selected = Array.from(input.selection.ids);
-      if (selected.length === 0) return;
+      if (selected.length === 0 || !commandable()) return;
       sim.send([
         {
           kind: CommandKind.Move,
@@ -452,6 +468,7 @@ export async function startGame(
   const prevCpOwner: number[] = [];
   sim.onMatchState = (state) => {
     syncPlayerTeams(state);
+    if (aiHoldsOurSlot()) commandNotice.held();
     // While catching up, only remember the state: these builds and captures happened long ago.
     const play = (cue: "buildStart" | "buildComplete" | "cpCapture") => {
       if (!sim.catchUp.active) gameSfx.play(cue);
@@ -757,6 +774,7 @@ export async function startGame(
     onSetGameSpeed: !relay && !isReplay && !isSpectator ? (speed) => sim.setSpeed(speed) : undefined,
     onTogglePause: !relay && !isReplay && !isSpectator ? (paused) => sim.setRunning(!paused) : undefined,
     onCommand: (cmd) => {
+      if (!commandable()) return;
       sim.send([cmd]);
       gameSfx.play("uiClick");
       if (cmd.kind === CommandKind.Build) tutorial.complete("build");
@@ -764,8 +782,10 @@ export async function startGame(
     },
     onArmPower: (slot, targeting) => {
       if (isSpectator) return;
+      const instant = targeting === "global" || targeting === "self";
+      if (instant && !commandable()) return;
       gameSfx.play("uiClick");
-      if (targeting === "global" || targeting === "self") {
+      if (instant) {
         sim.send([
           {
             kind: CommandKind.CastPower,
@@ -932,7 +952,7 @@ export async function startGame(
         return;
       }
       if (e.button === 0) {
-        const cell = pick(e.clientX, e.clientY);
+        const cell = commandable() ? pick(e.clientX, e.clientY) : null;
         if (cell) {
           e.stopPropagation();
           sim.send([
@@ -1098,6 +1118,7 @@ export async function startGame(
     matchHud.update(sim.matchState, now);
     disasterBanner.update(sim.matchState?.activeDisaster ?? null);
     if (relay) {
+      const commandGate = gate();
       const aiTakeoverPlayers = (sim.matchState?.players ?? []).filter((p) => p.aiControlled).map((p) => p.slot);
       multiplayerPanel.setNetworkStatus({
         inMultiplayer: true,
@@ -1106,6 +1127,8 @@ export async function startGame(
         inputDelayTicks: sim.inputDelayTicks,
         stalled: relay.checkStall(now),
         aiTakeoverPlayers,
+        syncing: !isSpectator && (commandGate.resuming || !commandGate.level),
+        command: commandNotice.update(now, commandGate),
         desyncTick: session?.desyncTick ?? null,
         matchEndText: session?.matchEnd ? matchEndMessage(session.matchEnd) : null,
         rejectText: session?.rejectText,

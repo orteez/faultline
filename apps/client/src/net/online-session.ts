@@ -79,6 +79,8 @@ export class OnlineSession {
   /** Checkpoint of an unresolved desync, for the HUD banner. */
   desyncTick: number | null = null;
   matchEnd: MatchEndControlMessage | null = null;
+  /** `currentTurn` of the last `resumeState`: the sim is behind the match until it gets there. */
+  resumeTarget = 0;
   /** Set when the relay refuses us, including `setup_mismatch` after `welcome`. */
   rejectText: string | null = null;
   lastReport: DesyncReport | null = null;
@@ -192,6 +194,7 @@ export class OnlineSession {
    * relay from before that decision sends a snapshot: refusing it makes it fall back, finally to tick 0.
    */
   private onResume(meta: ResumeStateControlMessage): void {
+    if (meta.data === null) this.resumeTarget = meta.currentTurn;
     this.run((sim) => {
       if (meta.data !== null) {
         this.relay?.sendSnapshotRejected(meta.tick, meta.hash);
