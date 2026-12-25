@@ -211,7 +211,7 @@ Today only a closed socket starts a reconnect. A dead network may not close it f
 | Several quick drops | Each resume gets a new `F` and token. The old token stays valid until the client speaks (ADR-0028), so a lost `welcome` is harmless |
 | Two tabs on one slot | Unchanged: the newer connection replaces the older, whose token then fails. Each tab's `F` describes its own sim |
 | Socket stalls, then recovers within 5 s | Not a resume: the turns arrive on the same socket. The relay's write timeout (5 s plus the frame's size, `delivery.go:155, 218–227`) may close it first, once its send buffer is full. That is a normal drop |
-| First connection drops before `welcome` | **Not covered.** There is no sim to keep. The fix is about identity: the relay would have to give a claimed, unconfirmed slot to whoever presents the ticket again. It needs its own decision under ADR-0028 |
+| First connection drops before `welcome` | **Not covered.** There is no sim to keep. The fix is about identity: the relay would have to give a claimed, unconfirmed slot to whoever presents the ticket again. It needs its own decision under ADR-0028, proposed in [ADR-0037](0037-retry-a-first-connection-until-the-client-speaks.md) |
 
 ### 7. What the player sees
 

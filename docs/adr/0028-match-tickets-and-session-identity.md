@@ -6,7 +6,8 @@
 - **Related:** Amends [ADR-0011](0011-go-backend-services.md) (tickets); [ADR-0010](0010-netcode-transport-relay.md),
   [ADR-0014](0014-replays-snapshots-reconnect.md) §3 and §5, [ADR-0017](0017-anti-cheat-ranked-integrity.md) §2,
   [ADR-0026](0026-authoritative-match-descriptor.md), findings F3–F5 in the
-  [architecture review](../design/arch-review-v0.4.md)
+  [architecture review](../design/arch-review-v0.4.md). [ADR-0037](0037-retry-a-first-connection-until-the-client-speaks.md)
+  proposes an amendment to §2
 
 ## Context
 
