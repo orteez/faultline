@@ -30,8 +30,11 @@ function instrument(): void {
   (window as unknown as { __net: Net }).__net = net;
   window.WebSocket = class extends WebSocket {
     constructor(url: string | URL, protocols?: string | string[]) {
-      // A path the relay does not serve: the handshake fails, as on a dead network.
-      super(Date.now() < net.blockedUntil ? new URL("/blocked", url) : url, protocols);
+      // Without `match` the relay refuses the socket, so the handshake fails. The path stays the same, as on a dead
+      // network: Firefox holds a path back after failures on it (ADR-0039).
+      const target = new URL(url);
+      if (Date.now() < net.blockedUntil) target.searchParams.delete("match");
+      super(target, protocols);
       net.sockets.push(this);
     }
     override send(data: Parameters<WebSocket["send"]>[0]): void {

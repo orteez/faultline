@@ -3,8 +3,8 @@
  * Opt-in acceptance measurement of ADR-0036: how fast a page that stays open has control again after its socket
  * dropped. Never part of CI. See README.md in this directory.
  *
- * A browser holds slot 0 of a live bot match. For each sample its socket is closed and new ones are refused for a few
- * seconds. Times run from the open of the socket that then succeeds until the sim has run an order sent after it.
+ * A browser holds slot 0 of a live bot match, through a proxy (`proxy.ts`). For each sample the proxy cuts its socket
+ * and refuses new ones for a few seconds. Times run from the open of the socket that then succeeds until the sim has run an order sent after it.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { loadavg } from "node:os";
@@ -27,13 +27,15 @@ import {
   sleep,
   startStack,
 } from "./common.ts";
+import { defaultDrops, openLimitMs } from "./limits.ts";
+import { DropProxy } from "./proxy.ts";
 
 const { values: args } = parseArgs({
   options: {
     browsers: { type: "string" },
     /** The match length, in turns, at which sampling starts. */
     turns: { type: "string" },
-    /** Seconds for which new sockets are refused, comma separated. */
+    /** Seconds for which new sockets are refused, comma separated, the same for every browser. */
     drops: { type: "string" },
     /** Samples per browser and drop length, judged against the limit. */
     samples: { type: "string" },
@@ -50,14 +52,17 @@ const { values: args } = parseArgs({
 const smoke = args.smoke;
 const BROWSERS = (args.browsers ?? (smoke ? "chromium" : "chromium,firefox,webkit")).split(",");
 const TURNS = Number(args.turns ?? (smoke ? 400 : 30_000));
-const DROPS = (args.drops ?? (smoke ? "3,12" : "3,10,12")).split(",").map(Number);
+const given = args.drops ?? (smoke ? "3,12" : null);
+const dropsFor = (browser: string) => (given === null ? defaultDrops(browser) : given.split(",").map(Number));
 const SAMPLES = Number(args.samples ?? (smoke ? 1 : 8));
 const PROXY_SAMPLES = Number(args["proxy-samples"] ?? (smoke ? 0 : 3));
 const MAX_OUTSIDE = Number(args["max-outside-cpu"]);
 
-/** ADR-0036: no sample may exceed this. */
+/** ADR-0036: no sample may take longer from open to control. */
 const LIMIT_MS = 1000;
 const PROXY: Profile = "1core";
+/** Where the page's relay socket goes. */
+const DROP_PORT = 18892;
 const TICK_MS = 50;
 /** The relay ends a match at 72000 turns; no sample starts past this. */
 const LAST_TURN = 68_000;
@@ -71,8 +76,13 @@ const SAMPLE_ESTIMATE_S: Record<string, number> = { full: 8, "1core": 12 };
 const phaseSeconds = (profile: Profile, samples: number) =>
   samples === 0
     ? 0
-    : BROWSERS.length *
-      (LOAD_ESTIMATE_S[profile] + samples * DROPS.reduce((sum, d) => sum + d + SAMPLE_ESTIMATE_S[profile], 0));
+    : BROWSERS.reduce(
+        (total, browser) =>
+          total +
+          LOAD_ESTIMATE_S[profile] +
+          samples * dropsFor(browser).reduce((sum, d) => sum + d + SAMPLE_ESTIMATE_S[profile], 0),
+        0,
+      );
 
 interface Cell {
   cx: number;
@@ -96,8 +106,6 @@ interface Link {
 }
 
 interface Probe {
-  sockets: WebSocket[];
-  blockedUntil: number;
   /** The socket whose `resumeState` came last. */
   link: Link | null;
   /** The tick of the next turn the sim worker should be handed. */
@@ -114,7 +122,8 @@ interface Probe {
   sent: number;
   hashes: Map<number, number>;
   errors: string[];
-  arm: (blockMs: number, n: number) => void;
+  /** Starts a sample, before the drop. */
+  arm: (n: number) => void;
 }
 
 /** Runs in the page before the client. Self-contained: it is serialized. */
@@ -140,8 +149,6 @@ function instrument({
   let lastTry = 0;
   let sample = 0;
   const probe: Probe = {
-    sockets: [],
-    blockedUntil: 0,
     link: null,
     handed: 0,
     workerGap: false,
@@ -155,7 +162,7 @@ function instrument({
     sent: 0,
     hashes: new Map(),
     errors: [],
-    arm(blockMs, n) {
+    arm(n) {
       sample = n;
       probe.link = null;
       probe.rebuilds = 0;
@@ -163,8 +170,6 @@ function instrument({
       probe.order = null;
       probe.levelAt = probe.ranAt = probe.ranTick = probe.ranOk = null;
       probe.sent = 0;
-      probe.blockedUntil = performance.now() + blockMs;
-      probe.sockets.at(-1)?.close();
     },
   };
   (window as unknown as { __drop: Probe }).__drop = probe;
@@ -210,9 +215,7 @@ function instrument({
         next: null,
         handedAtOpen: 0,
       };
-      // A path the relay does not serve: the handshake fails, as on a dead network.
-      super(performance.now() < probe.blockedUntil ? new URL("/blocked", target) : target, protocols);
-      probe.sockets.push(this);
+      super(target, protocols);
       this.addEventListener("open", () => {
         link.openAt = performance.now();
         link.handedAtOpen = probe.handed;
@@ -284,7 +287,7 @@ interface Sample {
   browser: string;
   profile: Profile;
   dropSeconds: number;
-  /** Turns of the match when the socket was closed. */
+  /** Turns of the match when the socket was cut. */
   turns: number;
   /** `currentTurn` of the resume, the `from` the page asked for, and the history turns that arrived. */
   currentTurn: number | null;
@@ -293,7 +296,7 @@ interface Sample {
   historyTurns: number | null;
   rebuilds: number | null;
   tookOver: boolean | null;
-  /** ms from the end of the block to the open of the socket that succeeded. */
+  /** ms from the proxy listening again to the open of the socket that succeeded. */
   openAfterBlockMs: number | null;
   /** ms from that open until the sim was level, and until it had run an order: control. */
   levelMs: number | null;
@@ -358,6 +361,7 @@ const storedRecord = async (page: Page) =>
 async function takeSample(
   match: BotMatch,
   session: Session,
+  proxy: DropProxy,
   key: { browser: string; profile: Profile; dropSeconds: number },
   n: number,
 ): Promise<Sample> {
@@ -389,10 +393,10 @@ async function takeSample(
   };
   const meter = cpuMeter();
   const errorsBefore = session.errors.length;
-  const blockMs = key.dropSeconds * 1000;
-  await page.evaluate(([ms, i]) => (window as unknown as { __drop: Probe }).__drop.arm(ms, i), [blockMs, n] as const);
+  await page.evaluate((i) => (window as unknown as { __drop: Probe }).__drop.arm(i), n);
+  const listeningAt = await proxy.drop(key.dropSeconds * 1000);
 
-  const timeout = blockMs + CONTROL_TIMEOUT_MS[key.profile];
+  const timeout = CONTROL_TIMEOUT_MS[key.profile];
   try {
     await page.waitForFunction(() => (window as unknown as { __drop: Probe }).__drop.ranAt !== null, undefined, {
       timeout,
@@ -408,11 +412,13 @@ async function takeSample(
       { timeout: CONTROL_TIMEOUT_MS[key.profile], polling: 100 },
     );
   } catch (err) {
-    result.failures.push(`no control within ${timeout / 1000} s: ${(err as Error).message.split("\n")[0]}`);
+    result.failures.push(
+      `no control within ${timeout / 1000} s of the drop's end: ${(err as Error).message.split("\n")[0]}`,
+    );
   }
   const seen = await page.evaluate(() => {
     const d = (window as unknown as { __drop: Probe }).__drop;
-    const { link, rebuilds, tookOver, levelAt, ranAt, ranOk, sent, workerGap, errors, blockedUntil } = d;
+    const { link, rebuilds, tookOver, levelAt, ranAt, ranOk, sent, workerGap, errors } = d;
     return {
       link,
       rebuilds,
@@ -423,7 +429,7 @@ async function takeSample(
       sent,
       workerGap,
       errors,
-      blockedUntil,
+      timeOrigin: performance.timeOrigin,
       hashes: [...d.hashes],
     };
   });
@@ -440,7 +446,7 @@ async function takeSample(
     result.from = link.from;
     result.missedTurns = link.currentTurn - link.handedAtOpen;
     result.historyTurns = link.history;
-    result.openAfterBlockMs = Math.round(link.openAt - seen.blockedUntil);
+    result.openAfterBlockMs = Math.round(seen.timeOrigin + link.openAt - listeningAt);
     if (seen.levelAt !== null) result.levelMs = Math.round(seen.levelAt - link.openAt);
     if (seen.ranAt !== null) result.controlMs = Math.round(seen.ranAt - link.openAt);
     if (link.from === 0 || link.from !== link.handedAtOpen) {
@@ -472,23 +478,34 @@ const median = (xs: number[]) => {
   return Math.round((s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2);
 };
 
-const overLimit = (s: Sample) => s.profile === "full" && s.controlMs !== null && s.controlMs > LIMIT_MS;
+/** What the sample took longer for than allowed. Proxy B has no limits. */
+function overLimits(s: Sample): string[] {
+  if (s.profile !== "full") return [];
+  const over: string[] = [];
+  if (s.controlMs !== null && s.controlMs > LIMIT_MS) over.push(`open → control ${s.controlMs} ms > ${LIMIT_MS}`);
+  const openLimit = openLimitMs(s.browser, s.dropSeconds);
+  if (openLimit !== undefined && s.openAfterBlockMs !== null && s.openAfterBlockMs > openLimit) {
+    over.push(`block end → open ${s.openAfterBlockMs} ms > ${openLimit}`);
+  }
+  return over;
+}
 
 function summarize(samples: Sample[], wanted: Record<string, number>): boolean {
   console.log(
-    "\n| Browser | CPU | Block | n | Open → control, ms (median / worst) | Open → level (median) | Block end → open (median / worst) | AI took over | Turns | Result |",
+    "\n| Browser | CPU | Block | n | Open → control, ms (median / worst) | Open → level (median) | Block end → open (median / worst) | Its limit | AI took over | Turns | Result |",
   );
-  console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+  console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
   let passed = true;
   for (const [profile, count] of Object.entries(wanted)) {
     for (const browser of BROWSERS) {
-      for (const dropSeconds of DROPS) {
+      for (const dropSeconds of dropsFor(browser)) {
         const s = samples.filter(
           (x) => x.browser === browser && x.profile === profile && x.dropSeconds === dropSeconds,
         );
         const good = s.filter((x) => x.failures.length === 0);
         const failed = s.length - good.length;
-        const over = s.filter(overLimit).length;
+        const over = s.filter((x) => overLimits(x).length > 0).length;
+        const openLimit = profile === "full" ? openLimitMs(browser, dropSeconds) : undefined;
         const ok = s.length === count && failed === 0 && over === 0;
         passed &&= ok;
         const ms = (values: (number | null)[]) => {
@@ -499,14 +516,14 @@ function summarize(samples: Sample[], wanted: Record<string, number>): boolean {
         const level = ms(good.map((x) => x.levelMs)).split(" ")[0];
         const verdict = [
           failed > 0 ? `${failed} FAILED` : "",
-          over > 0 ? `${over} OVER ${LIMIT_MS} ms` : "",
+          over > 0 ? `${over} OVER A LIMIT` : "",
           s.length < count ? `${count - s.length} NOT TAKEN` : "",
         ]
           .filter(Boolean)
           .join(", ");
         console.log(
           `| ${browser} | ${profile === "full" ? "full" : "proxy B (no limit)"} | ${dropSeconds} s | ${s.length} | ${ms(good.map((x) => x.controlMs))} ` +
-            `| ${level} | ${ms(good.map((x) => x.openAfterBlockMs))} | ${s.filter((x) => x.tookOver).length}/${s.length} ` +
+            `| ${level} | ${ms(good.map((x) => x.openAfterBlockMs))} | ${openLimit ?? "none"} | ${s.filter((x) => x.tookOver).length}/${s.length} ` +
             `| ${s.length === 0 ? "-" : median(s.map((x) => x.turns))} | ${verdict || "ok"} |`,
         );
       }
@@ -521,8 +538,9 @@ async function main(): Promise<boolean> {
   if (PROXY_SAMPLES > 0) wanted[PROXY] = PROXY_SAMPLES;
   const lead = (TURNS * TICK_MS) / 1000;
   const expected = lead + 30 + Object.entries(wanted).reduce((sum, [p, n]) => sum + phaseSeconds(p as Profile, n), 0);
+  const blocks = BROWSERS.map((b) => `${b} ${dropsFor(b).join(", ")} s`).join("; ");
   console.log(
-    `drop measurement: ${BROWSERS.join(", ")}; ${TURNS} turns; block ${DROPS.join(", ")} s; ${SAMPLES} samples each, ` +
+    `drop measurement: ${BROWSERS.join(", ")}; ${TURNS} turns; block ${blocks}; ${SAMPLES} samples each, ` +
       `${PROXY_SAMPLES} under proxy B\nexpected duration: about ${Math.ceil(expected / 60)} min ` +
       "(longer on a busy machine with --max-outside-cpu)",
   );
@@ -532,7 +550,7 @@ async function main(): Promise<boolean> {
     SAMPLES >= 8 &&
     PROXY_SAMPLES >= 1 &&
     ["chromium", "firefox", "webkit"].every((b) => BROWSERS.includes(b)) &&
-    [3, 10, 12].every((d) => DROPS.includes(d));
+    BROWSERS.every((b) => defaultDrops(b).every((d) => dropsFor(b).includes(d)));
   if (!acceptance) console.log("not an acceptance run: fewer turns, samples, browsers or drop lengths than ADR-0036");
 
   mkdirSync(outDir, { recursive: true });
@@ -542,7 +560,9 @@ async function main(): Promise<boolean> {
   const report: Record<string, unknown> = {};
   const save = () => writeFileSync(file, `${JSON.stringify({ ...report, samples }, null, 1)}\n`);
   const matches: BotMatch[] = [];
+  let proxy: DropProxy | null = null;
   try {
+    proxy = await DropProxy.start(Number(new URL(AT.relayUrl).port), DROP_PORT);
     const guests = await createGuests(AT.apiUrl);
     const calibration: Record<string, number> = {};
     for (const browser of BROWSERS) {
@@ -557,6 +577,9 @@ async function main(): Promise<boolean> {
       commit: commit(),
       map: MAP_ID,
       limitMs: LIMIT_MS,
+      openLimitsMs: Object.fromEntries(
+        BROWSERS.map((b) => [b, Object.fromEntries(dropsFor(b).map((d) => [d, openLimitMs(b, d) ?? null]))]),
+      ),
       maxOutsideCpu: args["max-outside-cpu"],
       loadBefore: loadavg(),
       calibrationMs: calibration,
@@ -577,7 +600,11 @@ async function main(): Promise<boolean> {
       matches.push(match);
       while (match.tick < TURNS && !match.error) await sleep(500);
       if (match.error) throw match.error;
-      let record = match.releaseSlot0();
+      const released = match.releaseSlot0();
+      // The page goes through the proxy; the bots keep their direct connections.
+      const relayUrl = new URL(released.relayUrl);
+      relayUrl.port = String(proxy.port);
+      let record: ResumeRecord = { ...released, relayUrl: relayUrl.href };
       // One browser at a time: two pages would take CPU and GPU from each other, and only one can hold the slot.
       for (const browser of BROWSERS) {
         let session: Session | null = null;
@@ -585,12 +612,12 @@ async function main(): Promise<boolean> {
         try {
           // Drop lengths take turns, so that whatever drifts over the run falls on all of them.
           for (let i = 0; i < count; i++) {
-            for (const dropSeconds of DROPS) {
+            for (const dropSeconds of dropsFor(browser)) {
               session ??= await openPage(browser, profile, record);
-              const sample = await takeSample(match, session, { browser, profile, dropSeconds }, n++);
+              const sample = await takeSample(match, session, proxy, { browser, profile, dropSeconds }, n++);
               samples.push(sample);
               console.log(JSON.stringify(sample));
-              if (overLimit(sample)) console.log(`FAIL: ${sample.controlMs} ms is over ${LIMIT_MS} ms`);
+              for (const over of overLimits(sample)) console.log(`FAIL: ${over}`);
               for (const failure of sample.failures) console.log(`FAIL: ${failure}`);
               save();
               record = await storedRecord(session.page);
@@ -619,6 +646,7 @@ async function main(): Promise<boolean> {
     return passed;
   } finally {
     for (const match of matches) match.close();
+    await proxy?.close();
     await stack.stop();
   }
 }
