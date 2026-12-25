@@ -41,6 +41,7 @@ are defined in [ADR-0001](0001-record-architecture-decisions.md). New ADRs start
 | [0032](0032-ai-execution-tiers.md) | Two AI tiers: in-sim takeover and host-side bots | Accepted | 2026-12-21 |
 | [0033](0033-deterministic-fog-of-war.md) | Deterministic team visibility for fog of war | Accepted | 2026-12-21 |
 | [0034](0034-rebuild-online-resumes-from-tick-0.md) | Rebuild online resumes from tick 0 instead of trusting a peer's snapshot | Accepted | 2026-12-23 |
+| [0036](0036-keep-the-running-sim-across-a-socket-drop.md) | Keep the running sim across a socket drop and send only the missed turns | Proposed | 2026-12-24 |
 
 ## Reading order
 
