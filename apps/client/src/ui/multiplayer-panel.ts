@@ -124,6 +124,12 @@ export interface QuickPingToastInput {
   y?: number;
 }
 
+/**
+ * Room for the buttons a slot row may gain or lose. Otherwise a poll that fills a slot moves Ready and Launch, and a
+ * click under way misses them.
+ */
+const SLOT_ROW_HEIGHT = "28px";
+
 export interface MultiplayerPanelOptions {
   defaultRelayUrl?: string;
   defaultLeader?: string;
@@ -1015,7 +1021,7 @@ export class MultiplayerPanel {
     this.slotList.replaceChildren();
     for (const row of view.rows) {
       const line = document.createElement("div");
-      Object.assign(line.style, { display: "flex", alignItems: "center", gap: "8px" });
+      Object.assign(line.style, { display: "flex", alignItems: "center", gap: "8px", minHeight: SLOT_ROW_HEIGHT });
       const text = document.createElement("span");
       text.textContent = row.text;
       line.appendChild(text);
@@ -1029,6 +1035,8 @@ export class MultiplayerPanel {
       if (row.canAddBot) {
         const difficulty = document.createElement("select");
         difficulty.setAttribute("aria-label", `Bot difficulty for slot ${row.slot + 1}`);
+        // Taller than the row by default in some WebKit builds.
+        Object.assign(difficulty.style, { boxSizing: "border-box", height: "26px" });
         for (const bot of LOBBY_BOTS) {
           const option = document.createElement("option");
           option.value = bot;

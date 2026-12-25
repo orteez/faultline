@@ -119,14 +119,21 @@ test("a dropped socket keeps the sim, and only a wrong or dead sim is rebuilt", 
   const rebuilds = () => guest.page.evaluate(() => (window as unknown as { __net: Net }).__net.rebuilds);
   const aiHolds = async () => (await host.state())?.players[1].aiControlled;
 
-  /** Closes the socket and keeps new ones from opening for `ms`; returns the one that got through. */
-  const drop = async (ms: number) => {
+  /**
+   * Closes the socket and keeps new ones from opening for `ms`; returns the one that got through. `corrupt` spoils
+   * the hashes from the close on: in the same step, as a wrong hash on the old socket would end the match.
+   */
+  const drop = async (ms: number, { corrupt = false } = {}) => {
     const opened = guest.links.length;
-    await guest.page.evaluate((blocked) => {
-      const net = (window as unknown as { __net: Net }).__net;
-      net.blockedUntil = Date.now() + blocked;
-      net.sockets.at(-1)?.close();
-    }, ms);
+    await guest.page.evaluate(
+      ([blocked, spoil]) => {
+        const net = (window as unknown as { __net: Net }).__net;
+        net.blockedUntil = Date.now() + blocked;
+        net.sockets.at(-1)?.close();
+        if (spoil) net.corrupt = net.rebuilds;
+      },
+      [ms, corrupt] as const,
+    );
     const resumed = () => guest.links.slice(opened).find((l) => l.currentTurn !== null);
     await expect.poll(resumed, { message: "resumed in the page", timeout: ms + 30_000 }).toBeTruthy();
     return resumed() as Link;
@@ -170,11 +177,7 @@ test("a dropped socket keeps the sim, and only a wrong or dead sim is rebuilt", 
   await expectSameHashes("after every drop");
 
   // The AI holds the slot and the returning page's hashes are wrong: one resync, and no second one.
-  await guest.page.evaluate(() => {
-    const net = (window as unknown as { __net: Net }).__net;
-    net.corrupt = net.rebuilds;
-  });
-  const spoiled = drop(12_000);
+  const spoiled = drop(12_000, { corrupt: true });
   await expect.poll(aiHolds, { message: "AI takeover", timeout: 30_000 }).toBe(true);
   await spoiled;
   await expect.poll(rebuilds, { message: "resync after a wrong hash" }).toBe(1);
