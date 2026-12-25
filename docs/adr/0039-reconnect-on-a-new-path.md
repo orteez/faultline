@@ -2,6 +2,8 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-25
+- **Amended:** 2026-12-25, because PR B failed its acceptance run: §1 and §2, and what follows from them. Amended and
+  added parts are marked
 - **Deciders:** WS-NET
 - **Related:** Amends [ADR-0036](0036-keep-the-running-sim-across-a-socket-drop.md) §4 and corrects its "Measured
   (2026-12-25)"; [ADR-0037](0037-retry-a-first-connection-until-the-client-speaks.md) (first join),
@@ -69,23 +71,63 @@ So the delay starts to cost between 12 and 20 s of attempts that fail quickly. T
 waits longer to take it back. If the network drops packets instead of refusing them, attempts hang, and the delay does not
 grow.
 
+### What PR B did (added 2026-12-25)
+
+PR B (#63) built the first version of §1: every loss started on `/ws`, and retries then alternated. **It failed its
+acceptance run and made repeated drops worse.** The full run on `1f492f6`, idle machine, real client and relay, 8 samples
+per row, end of outage to open in Firefox:
+
+| Drop | Median / worst, ms | Limit | Over it | AI took over |
+| --- | --- | --- | --- | --- |
+| 3 s | 6868 / 8443 | 3500 | 5 | **5 of 8** |
+| 10 s | 3237 / 6196 | 6000 | 1 | 8 of 8 |
+| 12 s | 2642 / 7976 | 6000 | 2 | 8 of 8 |
+| 30 s | 3412 / 9106 | 8000 | 1 | 8 of 8 |
+
+A direct comparison, 400 turns, drops of 30 and 3 s in turn, 5 samples each, in ms and in order:
+
+| | After 30 s | After 3 s |
+| --- | --- | --- |
+| Before PR B (`2f1a824`) | 12549, 12828, 10030, 5100, 12390 | 897, 319, 224, 585, 937 |
+| With PR B (`1f492f6`) | 2890, 1655, 1603, 52, 7266 | 694, 1893, 1492, **7733, 6306** |
+
+**The cause.** Only a success on `/ws` deletes Firefox's entry for `/ws`. When the player returns on a new path, that
+entry stays, with the delay it has grown to, for 60 s and more. PR B started the next loss on `/ws`, so a short drop after
+a long one was held back for seconds. The two slowest 3 s samples each followed a return on a new path. The experiments
+above missed this because every sample had its own address, and so never met an entry left by the sample before.
+
 ## Decision
 
-**The client will alternate between `/ws` and a path it has not used before, in all browsers, and the relay will serve
-both. The drop measurement will cut the connection in a proxy instead of redirecting sockets in the page.**
+**The client will retry on paths it has not used before, once such a path has worked. Until then, and after 30 s without
+success, it will alternate between `/ws` and a new path. This holds in all browsers, and the relay
+will serve both. The drop measurement will cut the connection in a proxy instead of redirecting sockets in the page.**
 
 ### 1. Which path each attempt uses
 
 A new path is `/ws/<n>`. `n` counts the new paths this page has used, from 1, and never goes back, so none is used twice.
 It goes before any query: `wss://host/ws?region=eu` becomes `wss://host/ws/1?region=eu&match=…`.
 
-| Attempt | Path |
-| --- | --- |
-| First attempt of `connect()`: a first join, or the resume after a reload | `/ws` |
-| First attempt after losing a socket that had its `welcome`, or after a sim failure | `/ws` |
-| Every later retry by timer | The other kind than the attempt before it |
-| `networkBackOnline`, always, also in place of the first attempt | A new path |
+*Amended 2026-12-25, for the reason given under "What PR B did".* The client remembers one thing: **whether its last
+`welcome` came on `/ws` or on a new path.**
 
+| Attempt | Last `welcome` on `/ws`, or none yet | Last `welcome` on a new path |
+| --- | --- | --- |
+| First attempt of `connect()`: a first join, or the resume after a reload | `/ws` | – |
+| First attempt after losing a socket that had its `welcome`, or after a sim failure | `/ws` | A new path |
+| Later retries by timer, until the client has been without a connection for 30 s | The other kind than the attempt before | A new path |
+| Later retries by timer, from then on | The other kind than the attempt before | The other kind than the attempt before |
+| `networkBackOnline`, always, also in place of the first attempt | A new path | A new path |
+
+- **Why the last `welcome` is enough.** After a `welcome` on `/ws`, Firefox has just deleted the entry for `/ws`, so
+  starting there is safe. After one on a new path, the `/ws` entry may still be there, but the relay is known to serve
+  new paths, so `/ws` is not needed.
+- **State.** One flag in the client object, `/ws` at the start. Every `welcome` sets it, and `connect()` resets it. An
+  `open` without a `welcome` does not change it. It is not stored: a reload starts again on `/ws`.
+- **The 30 s** are those after which the retry times slow down (`SLOW_RETRY_AFTER_MS`), read from the same clock when the
+  attempt starts. The attempt before was on a new path, so the first one after 30 s is on `/ws`.
+- **Why `/ws` comes back at all:** so that nobody is locked out if the relay or a proxy stops serving new paths during a
+  match (§2). By then the AI has had the army for 20 s, so a held attempt costs waiting and not control.
+- **The first long outage in a page does not change.** Nothing has proved a new path yet, so it alternates as before.
 - **Spectators** follow the same table. A failed ticket refresh opens no socket and does not count.
 - **Nothing else changes:** retry times, `ATTEMPT_LIMITS_MS`, the 60 s of a first join, `hello`, `match` and `from`. The
   retry times still spread and slow the attempts, which is what RFC 6455 §7.2.3 asks for.
@@ -95,11 +137,18 @@ It goes before any query: `wss://host/ws?region=eu` becomes `wss://host/ws/1?reg
 
 ### 2. A relay or proxy that serves only `/ws`
 
-It refuses new paths with 404. The client treats that as any failed attempt, and the next one by timer uses `/ws`. **Two
-new paths never follow each other by timer, so nobody is locked out.** The cost is one wait between attempts: up to 2.5 s,
-or 4–5 s once it has been failing for 30 s. An `online` event costs the same, where today it would connect at once in
+It refuses new paths with 404. The client treats that as any failed attempt. It never gets a `welcome` on a new path, so it
+always alternates, and the next attempt by timer uses `/ws`. **So nobody is locked out.** The cost is one wait between
+attempts: up to 2.5 s, or 4–5 s once it has been failing for 30 s. An `online` event costs the same, where today it would connect at once in
 Chromium. Several `online` events in a row each try a new path, and `/ws` follows when they pause for one wait. A proxy
 that leaves the new path unanswered costs the attempt's limit (5, 10, then 15 s).
+
+**If new paths stop working during a match,** after the client's last `welcome` was on one (added 2026-12-25): the player
+is back on `/ws` about 30 s after the loss, 27.0 s after a 3 s drop when tried. The AI holds the army
+meanwhile. This happens once: that `welcome` was on `/ws`, so the next loss starts there and alternates. A relay that is
+itself replaced does not matter here, because it no longer has the match (ADR-0036 §6). What is left is a proxy whose
+rules are rolled back, or several proxies with different rules, during a match. That should be rare. A proxy that leaves
+new paths unanswered costs a few seconds more, since attempts then hang for 5, 10 and 15 s.
 
 ### 3. The relay
 
@@ -120,6 +169,13 @@ ordered:
 >   may refuse it: that costs a retry, never the connection
 >   ([ADR-0039](0039-reconnect-on-a-new-path.md)). *Proof:* `WIRE.md` documents it, the handler and frames are the same on
 >   both paths, and tests cover a new client with a relay that serves only the old path, and an old client with a new relay.
+
+*Amended 2026-12-25:* case (d) is in ADR-0013 with this wording. "Only in turn with the old path" and "a retry" are no
+longer exact. PR C replaces its first two sentences with:
+
+> - **(d) A second path for an endpoint that exists,** if a client never depends on it alone: it uses the old path until
+>   the new one has worked, and comes back to the old path when the new one stops working. An older relay may refuse the
+>   new path: that costs waiting, never the connection.
 
 **Deploy the relay first.** The other order works, with the cost of §2.
 
@@ -142,37 +198,78 @@ Limits for the worst "Block end → open", 8 samples per drop, `--max-outside-cp
 | 10 and 12 s | All three | 6 s |
 | 30 s | Firefox | 8 s, once the remedy is in |
 
+*2026-12-25: these limits stay, although PR B missed them.* The old client met the 3 s limit in the comparison above, and
+the amended rule met all four in the short runs under Verification, so nothing shows that one was wrong.
+
 - **Why 8 s:** the worst of 16 was 4.1 s, but a held `/ws` attempt can add more. In a model of the client and
   Firefox, 3% of runs with 8 samples have one over 8 s with the remedy, and 99% without it.
 - **Why only Firefox at 30 s:** in all three browsers it would add about 15 minutes, and the match would pass turn 68,000,
   after which the tool takes no samples.
 - The 1.0 s from open to control of ADR-0036 still applies to the 3, 10 and 12 s drops it was set for. After 30 s the page
-  has about 600 missed turns to run, so PR A only records that time, and PR B sets a limit for it from those figures.
+  has about 600 missed turns to run, so PR A only records that time, and PR B sets a limit for it from those figures. (PR B
+  set none. The run gave 490 / 635 ms, and PR C sets 1.0 s for it too.)
 
 ## Alternatives considered
 
 1. **Leave the client as it is** and only fix the measurement. *Rejected because* the wait is real from about 20 s on, and
    the remedy is one route and one small rule.
 2. **A new path for every retry.** Better for long outages: 3.3 / 4.0 after 60 s, 8 samples. *Rejected because* a relay or
-   proxy that serves only `/ws` would lock the player out.
+   proxy that serves only `/ws` would lock the player out. *The amended §1 does this once a new path has worked, with `/ws`
+   as a way back after 30 s.*
 3. **Use `/ws` less often once it has been failing for 30 s**, such as every fourth attempt. In the model, 60 s then costs
-   2.3 / 5.0 instead of 5.2 / 14.9. *Not taken now because* it is only modelled, and slows the return on an old relay.
+   2.3 / 5.0 instead of 5.2 / 14.9. *Not taken because* it slows the return on an old relay. With the amended §1 it gains
+   nothing up to 60 s, and helps only in outages of about 2 minutes (model: 1.9 / 4.7 instead of 4.6 / 14.0).
 4. **Probe with `fetch`, then open the socket.** As fast as a new path. *Rejected because* it needs an HTTP address, a CORS
    or CORP header for pages under `COEP: require-corp`, a fallback when the probe fails, and one more round trip.
 5. **Fewer attempts.** *Rejected because* the gaps between attempts are what the player waits for.
 6. **Another host, port or transport, or an escaped form of `/ws`.** *Rejected because* the first three need new
    infrastructure or a second protocol, and the last relies on every proxy treating both forms alike.
 
+Considered on 2026-12-25 for the amended §1. "Runs that pass" is the share of modelled Firefox runs (8 rounds of
+3, 10, 12 and 30 s) in which every sample is inside its limit. The model is described under Verification.
+
+| Rule | Runs that pass | 3 s drop, median / 99th percentile |
+| --- | --- | --- |
+| PR B | 0% | 3.8 / 9.0 s |
+| 7. Only the first attempt after a return on a new path is new, then alternate | 2% | 1.1 / 8.8 s |
+| 8. Always start on a new path, then alternate | 3% | 1.0 / 8.7 s |
+| 9. New paths, with every 4th attempt on `/ws` from the start | 5% | 0.8 / 2.5 s |
+| 9. The same with every 8th | 90% | 0.8 / 2.2 s |
+| **The amended §1** | **99%** | **0.8 / 2.2 s** |
+
+7. **A new path for the first attempt only.** *Rejected because* the network is mostly still down at the first attempt,
+   and the second one is then held back on `/ws`.
+8. **Start every loss on a new path.** No state at all. *Rejected* for the same reason.
+9. **A fallback to `/ws` from the start of an outage.** *Rejected because* it falls into drops of 10 to 30 s, where a held
+   attempt costs up to 5 s. With every 4th attempt, 12 s drops suffer most. It would bring a player back 3 s after
+   a 3 s drop when new paths stop working, instead of 28 s, but that case should be rare and drops are not.
+10. **Delete the `/ws` entry after a return on a new path,** with a second socket on `/ws`. *Rejected because* only a
+    successful open deletes it. The relay would have to accept a socket that is not a player's, for every return. That
+    socket is itself held back, by up to the same delay, and the next drop may come first. Not tried.
+11. **Back to `/ws` only,** as before PR B. *Rejected because* 30 s drops then cost 12.4 / 12.8 s again. It is still the
+    right step if PR C is delayed: short drops are more likely to matter, since only they can be over before the AI takes
+    the army.
+12. **Remember it for the whole page once a new path has worked,** also after a later `welcome` on `/ws`. It should
+    help in long outages. *Rejected because* a player whose proxy stopped serving new paths would wait 30 s at every
+    loss, not once.
+
 ## Consequences
 
 **Positive**
 
 - After 20 to 30 s, Firefox mostly returns as fast as after a short drop, and almost at once when it reports `online`.
+- A short drop after a long one is a short drop again (amended §1). PR B had broken this.
 - The tool measures what a player would meet.
 
 **Negative / costs**
 
-- After 60 s Firefox still needs 7.7 / 13.0 s, about half of today, because every second attempt can be held back.
+- After 60 s with no new path proven, Firefox still needs 7.7 / 13.0 s, about half of what `/ws` alone needs, because
+  every second attempt can be held back. Once one is proven, the model gives 2.5 / 4.5 s, as with new paths only. After
+  2 minutes the two are alike.
+- If new paths stop working during a match, one return takes about 30 s (§2).
+- **Accepted: a reload soon after a return on a new path,** or a new match within about a minute of it. The client object
+  is new and starts on `/ws`, but Firefox's entry for `/ws` is not. The first attempt can hang for its limit of 5 s,
+  and the second uses a new path. This follows from the source and was not measured.
 - With a relay or proxy that serves only `/ws`, returns are slower in every browser (§2).
 - **Accepted: a stall after six unanswered attempts.** Firefox allows six connections per host
   (`network.http.max-persistent-connections-per-server`), and closing a WebSocket before the server answers does not free
@@ -202,14 +299,105 @@ its path. PR A also records the "before" figures.
 - **Real-relay browser test**, three browsers: new paths are refused, `online` fires, and the player still returns with the
   sim kept. A second case returns on a new path. Both check facts, not times.
 - `WIRE.md` §1 documents the path, and ADR-0013 has case (d).
-- `measure:rejoin-drop --browsers firefox` passes, including the 30 s limit.
+- `measure:rejoin-drop --browsers firefox` passes, including the 30 s limit. **It did not** (see "What PR B did").
+
+### Evidence for the amended §1 (2026-12-25)
+
+**The model** has the client's retry times and attempt limits, and Firefox's delays as described above, with 5 to 6 s of connection between drops. It was checked
+against both runs with drops of 30 and 3 s in turn. For PR B it puts 62% of the 3 s samples over the limit (measured: 2 of
+5, and 5 of 8 in the full run) and gives 3.9 / 9.0 s, median and 99th percentile. For `/ws` alone it gives 0.8 / 2.2 s
+after 3 s, and none over the limit (measured: 0.6 / 0.9 s, none). **It is too kind to `/ws` alone after 30 s:** a median of
+6.4 s, where 12.4 s was measured. So it is used to compare rules, not to predict times.
+
+**The real client and relay** with the amended rule, through the proxy of §5, Firefox 162.0.1, 400 turns, idle machine.
+The client change and the scripts were not committed. End of outage to open, in ms:
+
+| Order of drops, rounds | 3 s | 10 s | 12 s | 20 s | 30 s | 60 s |
+| --- | --- | --- | --- | --- | --- | --- |
+| 3→10→12→30, 4 | 225, 801, 724, 860 | 291, 1837, 1271, 36 | 1634, 1669, 1797, 82 | – | 367, 620, 251, 365 | – |
+| 30→3→10→12, 2 | 447, 1100 | 1420, 1976 | 689, 571 | – | 6152, 296 | – |
+| 20→3, 5 | 1123, 425, 967, 1332, 781 | – | – | 2319, 1737, 653, 1803, 1089 | – | – |
+| 12→60→3, 2 | 220, 812 | – | 1627, 299 | – | – | 460, 4203 |
+
+- **No sample is over a limit, and the AI never took over after a 3 s drop** (13 samples, the worst 1332 ms).
+  From open to control took 537 ms at most.
+- **Six of the 3 s samples followed a return on a new path,** the case PR B broke: 220 to 1332 ms. In the first two rows none
+  did. After 30 s the next attempt is on `/ws`, so a 30 s drop mostly ends there, and that success clears the entry.
+- **The 6152 ms** are the first long outage of a page, which alternates as in PR B. It is inside the 8 s, but not far.
+
+**The same client with a proxy that refuses new paths** (404), so that only `/ws` works:
+
+| New paths refused | Samples, ms |
+| --- | --- |
+| From the start; 3→12→30, 2 rounds | 3 s: 894, 1559. 12 s: 409, 2161. 30 s: 4390, 1006 |
+| After two drops, last `welcome` on `/ws`; 12→30→3, first round before that | 3 s: 491, 757. 12 s: 174. 30 s: 7323 |
+| **After a return on a new path;** 12→3, 4 rounds | The first 3 s drop: **27008**, and the AI took over. After it, 12 s: 2438, 3524, 3251. 3 s: 1390, 1410, 528 |
+
+Nobody was locked out, and the long wait came once.
+
+### The WebKit sample over 1.0 s
+
+One WebKit sample after 12 s needed 1085 ms from open to control. The limit is 1000 ms, and the other 23 WebKit samples
+needed 861 ms at most.
+
+- **It is not the path.** The time starts at the open. WebKit's waits before the open were all inside their limits.
+- **It is not other work on the machine.** Other processes used 0.00 CPUs during the sample.
+- **It is not the missed turns.** The sim was level after 121 ms, as in the other samples. The rest of the time went by
+  between that and the first order the sim ran, which needs the AI to hand the slot back.
+- **A hint, not a proof.** In the 16 WebKit samples with a takeover, the three slowest (1085, 861 and 778 ms) are the three
+  that came back at most 10 turns after a checkpoint turn. The others needed 334 to 671 ms. That points to the wait for a
+  checkpoint to be judged. The pattern was found by looking for one, and Chromium and Firefox do not show it.
+- **The 1050 ms of experiment 2** did not come back: in the same run, Firefox needed 507 ms at most after 3, 10 and 12 s.
+  That fits the load as its cause, but with this sample beside it, one clean run does not settle it.
+
+**So the cause is unknown, the limit stays, and the run counts as failed.** It is not to be repeated until it happens to pass.
+PR C makes the tool record when the hand-back reaches the page, and which checkpoint it was for, so that the next
+slow sample explains itself. If the new run has another sample over 1.0 s, that is a fault in handing control back, with
+its own ticket under ADR-0036. It does not hold back PR C, which cannot affect it, but the run is still reported as failed.
+
+### PR C: the amended rule
+
+- **Client:** the table of §1, in `relay-client.ts`. The relay does not change.
+- **Unit tests**, fake sockets and clock:
+  - After a `welcome` on a new path: every attempt by timer is on a new path until 30 s after the loss. The first one
+    after that is on `/ws`, and they alternate from there.
+  - After a `welcome` on `/ws`: the first attempt is on `/ws`, then they alternate. Also when the `welcome` before that one
+    was on a new path.
+  - An `open` on either kind without a `welcome` changes nothing.
+  - A sim failure after a `welcome` on a new path: the restart uses a new path.
+  - New paths stop working after a `welcome` on one: the client is back on `/ws` with the first attempt after 30 s,
+    and the next loss starts on `/ws`.
+  - A relay that serves only `/ws` from the start: no two new paths in a row by timer. The test "never follows a new path
+    with another by timer" needs this condition now.
+  - `online` in each state, a spectator, and a second `connect()`.
+  - `n` is never reused.
+- **Real-relay browser test** (`resume.spec.ts`), three browsers. The case "a relay that serves only `/ws`" expects `/ws`
+  right after `online`. That now holds only if the last `welcome` was on `/ws`, so the test must refuse new paths before
+  the drops that come before it. Add one case: after a return on a new path, a quick drop returns on another new path with
+  the sim kept. It checks facts, not times.
+- **Tool:** the hand-back time and checkpoint per sample, the kind of path of each successful open, and the limit of 1.0 s
+  from open to control after 30 s.
+- **Words:** case (d) of ADR-0013 (§4), `WIRE.md` §1, the note in `server/README.md`, and the comment in `limits.ts`.
+
+**Acceptance run of PR C**, on an idle machine, with nothing else changed:
+
+1. `measure:rejoin-drop --browsers firefox --turns 400 --drops 20,3 --samples 5 --proxy-samples 0`: the case PR B broke. At
+   least three of the 3 s samples must follow a return on a new path, or it is run again with more samples.
+2. The same with `--drops 30,3`, the comparison above, and with `--drops 60,3 --samples 3`. A 30 s drop ends just as `/ws`
+   comes back into use, so only the 60 s one shows the time after that. The 20 and 60 s samples are recorded without a
+   limit. In all of 1 and 2, the 3 and 30 s samples are inside their limits, and there is no takeover after 3 s.
+3. `measure:rejoin-drop --max-outside-cpu 0.6`: the full run, all three browsers, all limits. Its Firefox figures replace those
+   in ADR-0036. **PR C is not merged if a limit from end of outage to open is missed, or if the AI takes over after a 3 s
+   drop in Firefox.**
 
 ### Not verified
 
 - Real networks: loopback only, without TLS or a proxy. This includes real loss of DNS, where the entry's key changes from
   the address to the host name.
 - How often players lose the connection for 20 s or more.
-- The rule in the real client. The experiments ran a copy of its schedule.
+- The amended rule in long matches, in a full run, and with the `online` event in a real browser. The runs above had 400
+  turns and few samples.
+- The return of a reload while Firefox still holds `/ws` back.
 
 ## Revisit when
 
@@ -217,3 +405,4 @@ its path. PR A also records the "before" figures.
 - The relay's 10 s silence limit or the client's retry times change.
 - Firefox changes the delay or what it is keyed by.
 - No relay or proxy without `/ws/{n}` is left. Then alternative 2 is simpler and faster.
+- New paths are seen to stop working during matches. Then the 30 s of §1 are too long.
