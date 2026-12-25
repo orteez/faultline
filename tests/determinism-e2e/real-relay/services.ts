@@ -6,7 +6,17 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "@playwright/test";
-import { API_ADDR, RELAY_ADDR, RUN_DIR, SERVICE_TOKEN, TICKET_PUBLIC_KEY, TICKET_SEED, TOKEN_SECRET } from "./env.ts";
+import {
+  API_ADDR,
+  OWN_API_ADDR,
+  OWN_RELAY_ADDR,
+  RELAY_ADDR,
+  RUN_DIR,
+  SERVICE_TOKEN,
+  TICKET_PUBLIC_KEY,
+  TICKET_SEED,
+  TOKEN_SECRET,
+} from "./env.ts";
 
 export type ServiceName = "api" | "relay";
 
@@ -116,7 +126,7 @@ export class Service {
 
 /** An api and relay of one test's own, so that it can stop them without disturbing the other specs. */
 export class OwnStack {
-  readonly at = backend("127.0.0.1:18793", "127.0.0.1:18792", mkdtempSync(join(RUN_DIR, "own-")));
+  readonly at = backend(OWN_API_ADDR, OWN_RELAY_ADDR, mkdtempSync(join(RUN_DIR, "own-")));
   private readonly started: Service[] = [];
 
   async start(name: ServiceName): Promise<Service> {
