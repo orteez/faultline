@@ -1,28 +1,64 @@
-/** ADR-0034: every resume rebuilds tick 0 from the descriptor and runs the relay's turns. */
+/**
+ * ADR-0034: a page that was reloaded rebuilds tick 0 from the descriptor and runs the relay's turns. ADR-0036: a page
+ * whose socket dropped keeps its sim and receives only the turns it missed.
+ */
 import { expect, test } from "@playwright/test";
-import { Client, type ClientHook, expectInControl, expectWorldShown, launchLobby, metric, TICK_MS } from "./harness.ts";
+import {
+  Client,
+  type ClientHook,
+  expectInControl,
+  expectWorldShown,
+  type Link,
+  launchLobby,
+  metric,
+  TICK_MS,
+} from "./harness.ts";
 
-/** Lets the test drop the page's relay socket without leaving the page. */
-function recordSockets(): void {
-  const sockets: WebSocket[] = [];
-  (window as unknown as { __sockets: WebSocket[] }).__sockets = sockets;
+interface Net {
+  sockets: WebSocket[];
+  /** New sockets fail until then. */
+  blockedUntil: number;
+  /** Rebuilds posted to the sim worker. */
+  rebuilds: number;
+  /** While `rebuilds` equals this, every HASH sent is wrong. */
+  corrupt: number | null;
+}
+
+/** Lets the test drop the page's relay socket, keep it down, spoil its hashes and count rebuilds. */
+function instrument(): void {
+  const net: Net = { sockets: [], blockedUntil: 0, rebuilds: 0, corrupt: null };
+  (window as unknown as { __net: Net }).__net = net;
   window.WebSocket = class extends WebSocket {
     constructor(url: string | URL, protocols?: string | string[]) {
-      super(url, protocols);
-      sockets.push(this);
+      // A path the relay does not serve: the handshake fails, as on a dead network.
+      super(Date.now() < net.blockedUntil ? new URL("/blocked", url) : url, protocols);
+      net.sockets.push(this);
+    }
+    override send(data: Parameters<WebSocket["send"]>[0]): void {
+      // MsgType.Hash, then u32 tick and u32 hash.
+      if (net.corrupt === net.rebuilds && data instanceof Uint8Array && data[0] === 3) {
+        const wrong = data.slice();
+        wrong[5] ^= 1;
+        super.send(wrong);
+        return;
+      }
+      super.send(data);
     }
   };
+  const post = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function (this: Worker, message: { type?: string } | null, ...rest: unknown[]) {
+    if (message?.type === "restoreState") net.rebuilds++;
+    return (post as (...args: unknown[]) => void).call(this, message, ...rest);
+  } as Worker["postMessage"];
 }
 
 /** Far enough that a rebuild runs many catch-up slices, and every checkpoint of it is compared. */
 const LONG_TICK = 2000;
 
-test("a rejoin rebuilds from tick 0: after F5, an AI takeover, a dropped socket and a long match", async ({
-  browser,
-}, info) => {
+test("a rejoin rebuilds from tick 0: after F5, an AI takeover and a long match", async ({ browser }, info) => {
   const desyncs = await metric("relay", "desyncs_total");
   const host = await Client.open(browser, "host");
-  const guest = await Client.open(browser, "guest", { initScript: recordSockets });
+  const guest = await Client.open(browser, "guest");
   await launchLobby([host, guest], "1v1", ["sylva", "rook"]);
   await Promise.all([host, guest].map((c) => c.waitForMatchTick(200)));
 
@@ -53,23 +89,16 @@ test("a rejoin rebuilds from tick 0: after F5, an AI takeover, a dropped socket 
     await expectControl(label, startedAt, offset);
   };
 
-  let startedAt = Date.now();
+  const startedAt = Date.now();
   await guest.page.reload();
   await expectControl("reload at tick 200", startedAt, 7);
   expect(guest.page.url()).not.toMatch(/token|ticket/i);
 
   await leaveAndReturn("return after AI takeover", 10);
 
-  // The socket drops and the page stays: the running sim is replaced by a rebuild.
-  const before = guest.resumeStates.length;
-  startedAt = Date.now();
-  await guest.page.evaluate(() => (window as unknown as { __sockets: WebSocket[] }).__sockets.at(-1)?.close());
-  await expect.poll(() => guest.resumeStates.length, { message: "resumed in the page" }).toBe(before + 1);
-  await expectControl("dropped socket", startedAt, 13);
-
   await host.waitForMatchTick(LONG_TICK);
   await guest.waitForMatchTick(LONG_TICK, 60_000 + LONG_TICK * TICK_MS);
-  await leaveAndReturn(`return at tick ${LONG_TICK}`, 16);
+  await leaveAndReturn(`return at tick ${LONG_TICK}`, 13);
   // The rebuilt page holds every checkpoint since tick 0, not only the recent ones.
   expect(await guest.hashes(0, LONG_TICK)).toEqual(await host.hashes(0, LONG_TICK));
 
@@ -78,4 +107,100 @@ test("a rejoin rebuilds from tick 0: after F5, an AI takeover, a dropped socket 
     expect(c.errors).toEqual([]);
     await c.close();
   }
+});
+
+test("a dropped socket keeps the sim, and only a wrong or dead sim is rebuilt", async ({ browser }, info) => {
+  const desyncs = await metric("relay", "desyncs_total");
+  const host = await Client.open(browser, "host");
+  const guest = await Client.open(browser, "guest", { initScript: instrument });
+  await launchLobby([host, guest], "1v1", ["sylva", "rook"]);
+  await Promise.all([host, guest].map((c) => c.waitForMatchTick(200)));
+
+  const rebuilds = () => guest.page.evaluate(() => (window as unknown as { __net: Net }).__net.rebuilds);
+  const aiHolds = async () => (await host.state())?.players[1].aiControlled;
+
+  /** Closes the socket and keeps new ones from opening for `ms`; returns the one that got through. */
+  const drop = async (ms: number) => {
+    const opened = guest.links.length;
+    await guest.page.evaluate((blocked) => {
+      const net = (window as unknown as { __net: Net }).__net;
+      net.blockedUntil = Date.now() + blocked;
+      net.sockets.at(-1)?.close();
+    }, ms);
+    const resumed = () => guest.links.slice(opened).find((l) => l.currentTurn !== null);
+    await expect.poll(resumed, { message: "resumed in the page", timeout: ms + 30_000 }).toBeTruthy();
+    return resumed() as Link;
+  };
+  const expectControl = async (label: string, offset: number) => {
+    await expect.poll(aiHolds, { message: `${label}: handed back` }).toBe(false);
+    await expectWorldShown(host, guest, label);
+    await expectInControl(host, guest, offset, label);
+  };
+  /** Exactly the missed turns arrive, and the sim that ran until the drop runs them. */
+  const expectKept = async (label: string, link: Link) => {
+    const currentTurn = link.currentTurn as number;
+    await guest.waitForMatchTick(currentTurn);
+    expect(link.from, label).toBeGreaterThan(0);
+    await expect.poll(() => link.firstTurn, { message: label }).toBe(link.from);
+    expect(link.history, `${label}: history turns`).toBe(currentTurn - link.from);
+    expect(await rebuilds(), `${label}: rebuilds`).toBe(0);
+    info.annotations.push({ type: "resume", description: `${label}: ${link.history} turns` });
+  };
+  const expectSameHashes = async (label: string) => {
+    const to = await host.tick();
+    await guest.waitForMatchTick(to);
+    expect(await guest.hashes(0, to), label).toEqual(await host.hashes(0, to));
+  };
+
+  await expectKept("3 s drop", await drop(3000));
+  await expectControl("3 s drop", 7);
+
+  // Past the relay's 10 s silence timeout: the AI takes the slot, in the kept sim too.
+  const long = drop(12_000);
+  await expect.poll(aiHolds, { message: "AI takeover", timeout: 30_000 }).toBe(true);
+  await expectKept("12 s drop", await long);
+  await expectControl("12 s drop", 10);
+
+  for (const i of [1, 2, 3]) await expectKept(`quick drop ${i}`, await drop(0));
+  await expectControl("three drops in a row", 13);
+  await expectSameHashes("after every drop");
+
+  // The AI holds the slot and the returning page's hashes are wrong: one resync, and no second one.
+  await guest.page.evaluate(() => {
+    const net = (window as unknown as { __net: Net }).__net;
+    net.corrupt = net.rebuilds;
+  });
+  const spoiled = drop(12_000);
+  await expect.poll(aiHolds, { message: "AI takeover", timeout: 30_000 }).toBe(true);
+  await spoiled;
+  await expect.poll(rebuilds, { message: "resync after a wrong hash" }).toBe(1);
+  await expectControl("after a wrong hash", 16);
+  expect(await rebuilds()).toBe(1);
+
+  // A step that throws kills the sim where it stands. The page rebuilds it without waiting for a drop.
+  const opened = guest.links.length;
+  for (const worker of guest.page.workers()) {
+    if (!worker.url().includes("sim")) continue;
+    await worker.evaluate(() => {
+      // The first turn the sim takes from its queue from now on throws halfway through the step.
+      const remove = Map.prototype.delete;
+      Map.prototype.delete = function (this: Map<unknown, unknown>, key: unknown) {
+        if (typeof key === "number" && Array.isArray(this.get(key))) {
+          Map.prototype.delete = remove;
+          throw new Error("killed step");
+        }
+        return remove.call(this, key);
+      };
+    });
+  }
+  await expect.poll(rebuilds, { message: "rebuild after the killed step" }).toBe(2);
+  await expectControl("after a killed step", 19);
+  expect(await rebuilds()).toBe(2);
+  expect(guest.links.slice(opened).map((l) => l.from)).toEqual([0]);
+  await expectSameHashes("after the rebuild");
+
+  expect(await metric("relay", "desyncs_total")).toBe(desyncs);
+  expect(host.errors).toEqual([]);
+  expect(guest.errors.filter((e) => !e.includes("killed step"))).toEqual([]);
+  await Promise.all([host.close(), guest.close()]);
 });

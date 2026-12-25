@@ -193,11 +193,12 @@ export interface RelayClientOptions {
   onDesync?: (msg: DesyncControlMessage) => void;
   onQuickPing?: (msg: QuickPingControlMessage) => void;
   /**
-   * `resumeState`: after a resume or spectate welcome, or unprompted to resync. The match is rebuilt from tick 0
-   * (ADR-0034): any `data` is another client's state and is never decoded or loaded. The turns follow through
-   * `onTurn`.
+   * A `resumeState` that means rebuilding from tick 0 (ADR-0034): any `data` is another client's state and is never
+   * decoded or loaded. The turns follow through `onTurn`.
    */
   onResume?: (meta: ResumeStateControlMessage) => void;
+  /** The relay sends the turns from `from`, the first one we lack: the running sim is kept (ADR-0036 §1). */
+  onKeep?: (meta: ResumeStateControlMessage, from: number) => void;
   onMatchEnd?: (msg: MatchEndControlMessage) => void;
   /** The match could not be restored: nothing more is tried until a reload (ADR-0036 §3). */
   onGaveUp?: () => void;
@@ -344,9 +345,10 @@ export function clearActiveMatch(storage?: StorageLike | null): void {
   }
 }
 
-function buildRelaySocketUrl(relayUrl: string, matchId: string): string {
+function buildRelaySocketUrl(relayUrl: string, matchId: string, from: number): string {
   const sep = relayUrl.includes("?") ? "&" : "?";
-  return `${relayUrl}${sep}match=${encodeURIComponent(matchId)}`;
+  const url = `${relayUrl}${sep}match=${encodeURIComponent(matchId)}`;
+  return from > 0 ? `${url}&from=${from}` : url;
 }
 
 function toUint8Array(data: unknown): Uint8Array | null {
@@ -366,6 +368,7 @@ export type RelayClientHandlers = Pick<
   | "onDesync"
   | "onQuickPing"
   | "onResume"
+  | "onKeep"
   | "onMatchEnd"
   | "onGaveUp"
   | "onBotHost"
@@ -399,8 +402,14 @@ export class RelayClient {
   private awaitingResume = false;
   /** A `resumeState` with `data` was refused: its turns are not ours to run. */
   private ignoringTurns = false;
-  /** The tick the next turn must have: turns reach `onTurn` in order, without a gap. */
+  /** The tick the next turn must have: turns reach `onTurn` in order, without a gap. Never stored. */
   private nextTick = 0;
+  /** The `from` of this socket's URL; 0 when it has none. */
+  private askedFrom = 0;
+  /** A `welcome` whose `resumeState` has not arrived: without one, a `resumeState` is a resync. */
+  private welcomed = false;
+  /** We sent `from`: the first turn will tell whether the relay used it. */
+  private undecided: ResumeStateControlMessage | null = null;
   /** Never goes down, so that no path can loop (ADR-0036 §3). */
   private failures = 0;
   /** A failure's rebuild has not been answered yet. */
@@ -622,7 +631,11 @@ export class RelayClient {
   }
 
   private openSocket(): void {
-    const url = buildRelaySocketUrl(this.opts.relayUrl, this.opts.matchId);
+    // After a failure the sim is not worth keeping.
+    this.askedFrom = this.isReconnecting && this.failures === 0 ? this.nextTick : 0;
+    this.welcomed = false;
+    this.undecided = null;
+    const url = buildRelaySocketUrl(this.opts.relayUrl, this.opts.matchId, this.askedFrom);
     this.setState(this.isReconnecting ? "reconnecting" : "connecting");
 
     const ws = this.createSocket(url);
@@ -765,6 +778,7 @@ export class RelayClient {
         }
         const reconnected = this.hasWelcomed;
         this.hasWelcomed = true;
+        this.welcomed = true;
         this._playerId = welcome.playerId;
         this._inputDelayTicks = welcome.inputDelayTicks;
         this.resumeToken = welcome.resumeToken;
@@ -844,15 +858,10 @@ export class RelayClient {
           this.opts.onResume?.(resume);
           return;
         }
-        this.awaitingResume = false;
-        this.recovering = false;
-        this._reconnectAttempt = 0;
-        this._started = this._started || resume.currentTurn > 0;
-        this.nextTick = 0;
-        if (resume.currentTurn - 1 > this._highestTurnTick) {
-          this._highestTurnTick = resume.currentTurn - 1;
-        }
-        this.opts.onResume?.(resume);
+        const afterWelcome = this.welcomed;
+        this.welcomed = false;
+        if (afterWelcome && this.askedFrom > 0) this.undecided = resume;
+        else this.rebuildFrom(resume);
         break;
       }
       case "botHost":
@@ -874,6 +883,8 @@ export class RelayClient {
           this.opts.onError?.(err instanceof Error ? err : new Error("Invalid matchEnd from relay"));
           return;
         }
+        // The relay sends it after all the turns, so none was missed.
+        if (this.undecided) this.keep(this.undecided);
         this.ended = true;
         this.result = null;
         this.cancelReconnectTimer();
@@ -884,6 +895,26 @@ export class RelayClient {
       default:
         break;
     }
+  }
+
+  private resumeAnswered(resume: ResumeStateControlMessage): void {
+    this.undecided = null;
+    this.awaitingResume = false;
+    this.recovering = false;
+    this._reconnectAttempt = 0;
+    this._started = this._started || resume.currentTurn > 0;
+    this._highestTurnTick = Math.max(this._highestTurnTick, resume.currentTurn - 1);
+  }
+
+  private rebuildFrom(resume: ResumeStateControlMessage): void {
+    this.resumeAnswered(resume);
+    this.nextTick = 0;
+    this.opts.onResume?.(resume);
+  }
+
+  private keep(resume: ResumeStateControlMessage): void {
+    this.resumeAnswered(resume);
+    this.opts.onKeep?.(resume, this.nextTick);
   }
 
   private handleBinaryFrame(bytes: Uint8Array): void {
@@ -898,6 +929,11 @@ export class RelayClient {
       case MsgType.Turn: {
         this._lastTurnAtMs = this.now();
         if (this.ignoringTurns) break;
+        // Rule B (ADR-0036 §1). A failure meanwhile would have dropped this socket, so the sim is still good.
+        if (this.undecided) {
+          if (msg.tick === this.nextTick) this.keep(this.undecided);
+          else if (msg.tick === 0) this.rebuildFrom(this.undecided);
+        }
         // The relay sends `resumeState` before any turn and TCP keeps the order, so anything else is a fault.
         if (this.awaitingResume || msg.tick !== this.nextTick) {
           this.reportFailure();

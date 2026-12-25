@@ -289,8 +289,14 @@ export class SimClient {
   rebuild(catchUpTick?: number): void {
     this.catchUp.begin(catchUpTick ?? 0);
     this.rebuilds++;
+    this.forgetHashes();
     this.post({ type: "restoreState", snapshot: null, catchUpTick });
     this.historyUntil = catchUpTick ?? 0;
+  }
+
+  /** Tick 0 is the same in every sim of the match, and is not reported again. */
+  private forgetHashes(): void {
+    for (const tick of this.hashes.keys()) if (tick > 0) this.hashes.delete(tick);
   }
 
   /** Asks for desync diagnostics (answered via `onDesyncDump`). */
@@ -482,7 +488,11 @@ export class SimClient {
         return;
       }
       case "restored": {
-        if (this.rebuilds > 0) this.rebuilds--;
+        if (this.rebuilds > 0) {
+          this.rebuilds--;
+          // The replaced sim's last hashes may have arrived since `rebuild`.
+          this.forgetHashes();
+        }
         this.catchUp.restored(msg.tick);
         this.onRestored({ tick: msg.tick, hash: msg.hash });
         for (const resolve of this.restoreResolvers.splice(0)) {

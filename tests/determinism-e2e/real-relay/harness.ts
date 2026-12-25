@@ -52,6 +52,17 @@ function throttleRendering(): void {
   };
 }
 
+/** One relay socket of a page: what it asked for and what came back. */
+export interface Link {
+  /** The `from` of its URL, 0 when it had none. */
+  from: number;
+  /** `currentTurn` of its `resumeState`. */
+  currentTurn: number | null;
+  firstTurn: number | null;
+  /** Turns from before `currentTurn`. */
+  history: number;
+}
+
 export type Disasters = "off" | "light" | "chaos";
 export const HASH_INTERVAL = 50;
 export const TICK_MS = 50;
@@ -68,6 +79,8 @@ export class Client {
   readonly botHosts: { type: string; slot: number }[] = [];
   /** Player commands in the turns received: the turn and the slot they act for. */
   readonly commands: { tick: number; player: number }[] = [];
+  /** Every relay socket the page opened, newest last. */
+  readonly links: Link[] = [];
   /** TURN frames received. */
   turnFrames = 0;
   /** Slot handovers in the turns received, newest last. */
@@ -78,12 +91,17 @@ export class Client {
     this.context = context;
     this.page = page;
     page.on("pageerror", (err) => this.errors.push(`[${label}] ${err.message}`));
-    page.on("websocket", (ws) =>
+    page.on("websocket", (ws) => {
+      const from = Number(new URL(ws.url()).searchParams.get("from") ?? 0);
+      const link: Link = { from, currentTurn: null, firstTurn: null, history: 0 };
+      this.links.push(link);
       ws.on("framereceived", ({ payload }) => {
         if (typeof payload !== "string") {
           const frame = decodeMessage(new Uint8Array(payload));
           if (frame.type !== MsgType.Turn) return;
           this.turnFrames++;
+          link.firstTurn ??= frame.tick;
+          if (link.currentTurn !== null && frame.tick < link.currentTurn) link.history++;
           for (const cmd of frame.commands) {
             if (cmd.kind !== CommandKind.PlayerControl) {
               this.commands.push({ tick: frame.tick, player: cmd.player });
@@ -93,11 +111,20 @@ export class Client {
           }
           return;
         }
-        const msg = JSON.parse(payload) as { type: string; tick: number; data: string | null; slot: number };
+        const msg = JSON.parse(payload) as {
+          type: string;
+          tick: number;
+          data: string | null;
+          slot: number;
+          currentTurn: number;
+        };
         if (msg.type === "botHost" || msg.type === "botHostEnd") this.botHosts.push(msg);
-        if (msg.type === "resumeState") this.resumeStates.push(msg);
-      }),
-    );
+        if (msg.type === "resumeState") {
+          this.resumeStates.push(msg);
+          link.currentTurn = msg.currentTurn;
+        }
+      });
+    });
   }
 
   /** A fresh browser context (its own guest account) on a local game with the multiplayer panel open. */

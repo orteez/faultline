@@ -1,10 +1,14 @@
 /** RelayClient + OnlineSession + a real SimHost behind SimClient, driven by a scripted relay. */
 import { CONTENT_VERSION } from "@faultline/content";
 import {
+  type Command,
+  CommandKind,
   encodeMessage,
   type MatchDescriptor,
   MsgType,
+  PlayerControlMode,
   PROTOCOL_VERSION,
+  SYSTEM_PLAYER,
   type WelcomeMessage,
 } from "@faultline/protocol";
 import { type FromWorker, SIM_VERSION, Sim, serializeSimState, type ToWorker } from "@faultline/sim";
@@ -95,6 +99,8 @@ class InProcessWorker {
 
 function setup(opts: { resume?: boolean; role?: "player" | "spectator" } = {}) {
   const sent: (string | Uint8Array)[] = [];
+  const urls: string[] = [];
+  const retries: (() => void)[] = [];
   const socket = {
     binaryType: "",
     readyState: 1,
@@ -123,7 +129,11 @@ function setup(opts: { resume?: boolean; role?: "player" | "spectator" } = {}) {
     resumeToken: opts.resume ? TOKEN_A : undefined,
     role: opts.role,
     sessionStorage: storage,
-    createSocket: () => socket,
+    createSocket: (url) => {
+      urls.push(url);
+      return socket;
+    },
+    setTimer: (fn) => retries.push(fn),
     ...session.handlers(),
   });
   relay.connect();
@@ -175,9 +185,24 @@ function setup(opts: { resume?: boolean; role?: "player" | "spectator" } = {}) {
         const view = new DataView(f.buffer, f.byteOffset);
         return [{ tick: view.getUint32(1, true), hash: view.getUint32(5, true) }];
       }),
-    turns(from: number, to: number) {
+    sent,
+    urls,
+    /** The turn arrives, and the worker does not get to run it yet. */
+    deliver(tick: number) {
+      socket.onmessage?.({ data: encodeMessage({ type: MsgType.Turn, tick, commands: [] }) });
+    },
+    /** Drops the socket and lets the retry open the next one, up to its `welcome`. */
+    reconnect() {
+      socket.onclose?.();
+      retries.pop()?.();
+      sent.length = 0;
+      socket.onopen?.({});
+      json(welcome(TOKEN_B));
+    },
+    turns(from: number, to: number, commands: Record<number, Command[]> = {}) {
       for (let tick = from; tick < to; tick++) {
-        socket.onmessage?.({ data: encodeMessage({ type: MsgType.Turn, tick, commands: [] }) });
+        const turn = { type: MsgType.Turn, tick, commands: commands[tick] ?? [] } as const;
+        socket.onmessage?.({ data: encodeMessage(turn) });
       }
       worker.drain();
     },
@@ -275,6 +300,54 @@ describe("OnlineSession", () => {
     const claim = { type: "caughtUp", tick: checkpoint, hash: expected.at(-1)?.hash };
     expect(t.hashes()).toEqual(role === "player" ? expected : []);
     expect(t.control()).toEqual(role === "player" ? [claim] : []);
+  });
+
+  it("keeps its sim across a drop, with the same hashes as a rebuild of the same turns", () => {
+    const takeover: Command = {
+      kind: CommandKind.PlayerControl,
+      player: SYSTEM_PLAYER,
+      slot: 0,
+      mode: PlayerControlMode.Ai,
+    };
+    const t = setup();
+    t.json(welcome(TOKEN_A));
+    const sim = t.attach();
+    t.turns(0, 260);
+    // Turns still waiting in the worker count as received.
+    t.deliver(260);
+    t.deliver(261);
+    expect(t.worker.tick).toBe(260);
+    t.reconnect();
+    expect(t.urls.at(-1)).toContain("&from=262");
+    expect(t.hashes()).toEqual([]);
+    t.json({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: 400 });
+    t.turns(262, 400, { 300: [takeover] });
+    expect(t.session.resumeTarget).toBe(400);
+    expect(t.worker.received.filter((m) => m.type === "restoreState")).toEqual([]);
+    expect(t.worker.tick).toBe(400);
+
+    const rebuilt = new Sim(CONFIG);
+    const expected = new Map([[0, rebuilt.stateHash()]]);
+    while (rebuilt.tick < 400) {
+      rebuilt.step(rebuilt.tick === 300 ? [takeover] : []);
+      if (rebuilt.tick % 50 === 0) expected.set(rebuilt.tick, rebuilt.stateHash());
+    }
+    expect(new Map(sim.hashes)).toEqual(expected);
+    // The last 200 ticks before `from` again, then the new checkpoints as usual.
+    expect(t.hashes().map((h) => h.tick)).toEqual([100, 150, 200, 250, 300, 350, 400]);
+    expect(t.hashes().every((h) => h.hash === expected.get(h.tick))).toBe(true);
+  });
+
+  it("forgets the replaced sim's hashes when it rebuilds", () => {
+    const t = setup();
+    t.json(welcome(TOKEN_A));
+    const sim = t.attach();
+    t.turns(0, 120);
+    expect([...sim.hashes.keys()]).toEqual([0, 50, 100]);
+    t.json({ type: "resumeState", tick: 0, hash: 0, data: null, currentTurn: 60 });
+    expect([...sim.hashes.keys()]).toEqual([0]);
+    t.turns(0, 60);
+    expect([...sim.hashes.keys()]).toEqual([0, 50]);
   });
 
   it("hides the world from a rebuild until the sim is level, with progress that only grows", () => {
