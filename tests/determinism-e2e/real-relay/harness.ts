@@ -298,9 +298,18 @@ export async function launchLobby(
   for (const [i, client] of clients.entries()) {
     await client.modal.getByLabel("Leader").selectOption(leaders[i]);
   }
+  // Below the join code, which is above the slots: the panel itself may scroll to reach a slot's controls.
   const readyTops = () =>
     Promise.all(
-      clients.map(async (c) => (await c.modal.getByRole("button", { name: "Ready", exact: true }).boundingBox())?.y),
+      clients.map((c) =>
+        c.modal.getByRole("button", { name: "Ready", exact: true }).evaluate((ready) =>
+          // Rounded: Firefox's scroll offsets leave a tiny fraction.
+          Math.round(
+            ready.getBoundingClientRect().top -
+              (document.querySelector("#multiplayer-modal code") as Element).getBoundingClientRect().top,
+          ),
+        ),
+      ),
     );
   const topsBeforeBots = await readyTops();
   for (const [i, bot] of bots.entries()) {

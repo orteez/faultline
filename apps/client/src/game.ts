@@ -44,6 +44,8 @@ import { CombatVfx } from "./render/combat-vfx.ts";
 import { HealthBars } from "./render/health-bars.ts";
 import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpolation.ts";
 import { SceneLighting } from "./render/lighting.ts";
+import { ModelLibrary } from "./render/model-library.ts";
+import { loadModel } from "./render/model-loader.ts";
 import { TerraformGhost } from "./render/terraform-ghost.ts";
 import { TerraformJuice } from "./render/terraform-juice.ts";
 import { TerrainRenderer } from "./render/terrain-renderer.ts";
@@ -289,7 +291,16 @@ export async function startGame(
     anchor: sim.anchor,
     dozerCost: info.dozerCost,
   });
-  const units = new UnitsRenderer(scene, settings.teamPalette, lighting.light);
+  const models = new ModelLibrary(scene, {
+    load: loadModel,
+    light: lighting.light,
+    compile: (mesh) => renderer.compileAsync(mesh, camera, scene),
+  });
+  const units = new UnitsRenderer(scene, settings.teamPalette, lighting.light, {
+    library: models,
+    factionOf: (player) => sim.matchState?.players.find((p) => p.slot === player)?.faction ?? -1,
+    centre: [worldW / 2, worldH / 2],
+  });
   const healthBars = new HealthBars(scene);
   const combatVfx = new CombatVfx(scene);
   const tickClock = new TickClock();
@@ -1119,8 +1130,9 @@ export async function startGame(
     interp.update(pair.from, shown, pair.alpha);
     units.setBlobShadows(lighting.level === "off");
     terrain.setDetail(lighting.level === "high");
-    units.update(shown, interp, groundAt);
-    healthBars.update(shown, interp, groundAt, input.selection, camera.quaternion);
+    units.viewDistance = rts.distance;
+    units.update(shown, interp, groundAt, dt);
+    healthBars.update(shown, interp, groundAt, input.selection, camera.quaternion, units.tops);
     combatVfx.update(dt, shown, interp, groundAt, shownState, settings.teamPalette);
     terrain.update(now, rts.settings.reducedMotion);
 
@@ -1174,6 +1186,8 @@ export async function startGame(
     if (firstFrame) {
       firstFrame = false;
       opts.onFirstFrame?.();
+      // Models are fetched only now: the match is already on screen and playable with the placeholder shapes.
+      setTimeout(() => models.start(), 0);
     }
     const cpuMs = performance.now() - t0;
     frameMs = frameMs * 0.9 + cpuMs * 0.1;

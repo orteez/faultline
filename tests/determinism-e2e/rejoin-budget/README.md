@@ -8,7 +8,7 @@ page still open ([Socket drops](#socket-drops-adr-0036)). Do not run the two at 
 
 - Linux with a user systemd session (`systemd-run --user`) and `taskset`, for the CPU-limited profiles.
 - Go, and the browsers: `pnpm exec playwright install --with-deps chromium firefox webkit`.
-- An otherwise idle machine. Free ports 4291, 18890 and 18891.
+- An otherwise idle machine. Free ports 4291 and 18890 to 18892.
 
 ## Run
 
@@ -59,23 +59,38 @@ turn count. Results and dates are recorded in
 
 ## Socket drops (ADR-0036)
 
-The acceptance run of [ADR-0036](../../../docs/adr/0036-keep-the-running-sim-across-a-socket-drop.md#verification):
+The acceptance run of [ADR-0036](../../../docs/adr/0036-keep-the-running-sim-across-a-socket-drop.md#verification),
+measured as [ADR-0039](../../../docs/adr/0039-reconnect-on-a-new-path.md) §5 says:
 
 ```sh
 pnpm --filter @faultline/determinism-e2e measure:rejoin-drop --max-outside-cpu 0.6   # about 1 hour
 pnpm --filter @faultline/determinism-e2e measure:rejoin-drop --smoke                 # checks the tool: 1 minute
 ```
 
-A page holds slot 0 of one live bot match and stays open. For each sample the tool closes its socket, refuses new ones
-for 3, 10 or 12 s, and waits for control. It exits non-zero if any sample is over 1.0 s, is not the kept-sim path, or
-could not be taken.
+A page holds slot 0 of one live bot match and stays open. Its relay socket goes through a TCP proxy on port 18892
+(`proxy.ts`); the bots connect to the relay directly. For each sample the proxy closes its listener and destroys the
+page's connection, and after the drop it listens again on the same port. So new sockets are refused by the system, on
+the path the client really uses, as when a network is down. A redirect in the page would not do: Firefox holds back a
+path after failures on it, and a path nobody serves never has the success that clears this
+([ADR-0039](../../../docs/adr/0039-reconnect-on-a-new-path.md)).
+
+The tool exits non-zero if any sample could not be taken, is not the kept-sim path, or misses a limit:
+
+| Limit                           | Drop        | Browsers                            |
+| ------------------------------- | ----------- | ----------------------------------- |
+| Open → control, at most 1 s     | 3, 10, 12 s | All                                 |
+| Block end → open, at most 3.5 s | 3 s         | All                                 |
+| Block end → open, at most 6 s   | 10, 12 s    | All                                 |
+| None: recorded only             | 30 s        | Firefox (not sampled in the others) |
+
+The block end → open limits are for the worst sample; they are in `limits.ts`.
 
 | Option              | Default                   | `--smoke`  |                                                                                  |
 | ------------------- | ------------------------- | ---------- | -------------------------------------------------------------------------------- |
 | `--browsers`        | `chromium,firefox,webkit` | `chromium` |                                                                                  |
 | `--turns`           | `30000`                   | `400`      | Match length at which sampling starts                                            |
-| `--drops`           | `3,10,12`                 | `3,12`     | Seconds for which new sockets are refused                                        |
-| `--samples`         | `8`                       | `1`        | Per browser and drop length, against the 1.0 s limit                             |
+| `--drops`           | `3,10,12`; Firefox `,30`  | `3,12`     | Seconds for which new sockets are refused; given, the same for every browser     |
+| `--samples`         | `8`                       | `1`        | Per browser and drop length, against the limits                                  |
 | `--proxy-samples`   | `3`                       | `0`        | The same under proxy B (`1core` above), with no limit                            |
 | `--max-outside-cpu` | not limited               |            | As above                                                                         |
 | `--force-rebuild`   | off                       |            | Removes `from` from the socket URL, so the page rebuilds: every sample must fail |
@@ -87,26 +102,27 @@ from each other. So the browsers take turns on one match, which spends the 25 mi
 match plays on meanwhile, so the later browsers are sampled at more turns (recorded per sample). The kept path runs
 only the missed turns, so the length matters little to it. The proxy B samples get a second match, started so that it
 reaches 30,000 turns when the first is done with. A match ends at 72,000 turns: if waiting for a quiet machine takes
-more than about 10 minutes in all, the last samples are not taken and the run fails.
+more than about 5 minutes in all, the last samples are not taken and the run fails.
 
 **Control** is the first order the sim has run, sent after the successful socket open. From that open on, the page
 calls `sim.send` with a one-cell terraform every 50 ms once the sim is level. The client drops it for as long as it
 would drop a player's order (not connected, not level, AI in command), and the relay refuses it while the AI holds the
 slot. The order has run when the sim worker reports its `terraform` event, accepted or not.
 
-Times come from the page's clock and are printed per sample, then as median and worst per browser and drop length:
+Times come from the page's clock, except the end of the block, which is the proxy's `listening` event: the two meet
+through `performance.timeOrigin`. They are printed per sample, then as median and worst per browser and drop length:
 
-| Field                                 | Meaning                                                                                      |
-| ------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `openAfterBlockMs`                    | End of the block to the open of the socket that succeeded: the client's retry wait. No limit |
-| `levelMs`                             | That open until the sim is level                                                             |
-| `controlMs`                           | That open until the order has run. **At most 1000**                                          |
-| `missedTurns`, `historyTurns`, `from` | What the sim lacked at the open, what arrived, and what the page asked from                  |
-| `rebuilds`                            | Rebuilds posted to the sim worker: must be 0                                                 |
-| `tookOver`                            | The AI got the slot. Sure after 12 s, never after 3 s, either way after 10 s                 |
-| `ordersSent`, `orderAccepted`         | Orders that left the page, and whether the sim accepted the one that ran                     |
-| `hashesChecked`                       | Checkpoints equal to the bots' sim                                                           |
-| `outsideCpuBefore`, `outsideCpu`      | CPUs used by other processes before and during the sample                                    |
-| `failures`                            | Why the sample does not count. Its times stay out of the summary's figures                   |
+| Field                                 | Meaning                                                                             |
+| ------------------------------------- | ----------------------------------------------------------------------------------- |
+| `openAfterBlockMs`                    | End of the block to the open of the socket that succeeded: the client's retry wait. |
+| `levelMs`                             | That open until the sim is level                                                    |
+| `controlMs`                           | That open until the order has run. **At most 1000**                                 |
+| `missedTurns`, `historyTurns`, `from` | What the sim lacked at the open, what arrived, and what the page asked from         |
+| `rebuilds`                            | Rebuilds posted to the sim worker: must be 0                                        |
+| `tookOver`                            | The AI got the slot. Sure after 12 s, never after 3 s, either way after 10 s        |
+| `ordersSent`, `orderAccepted`         | Orders that left the page, and whether the sim accepted the one that ran            |
+| `hashesChecked`                       | Checkpoints equal to the bots' sim                                                  |
+| `outsideCpuBefore`, `outsideCpu`      | CPUs used by other processes before and during the sample                           |
+| `failures`                            | Why the sample does not count. Its times stay out of the summary's figures          |
 
 The JSON is `results/drop-<time>.json`.
