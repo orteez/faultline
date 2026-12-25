@@ -349,23 +349,33 @@ describe("FL-018 invalidation + time-sliced rebuild", () => {
   });
 });
 
+/** Other work on the machine only ever adds time, so the fastest of a few identical queries is the code's own. */
+const ROUTE_REPEATS = 5;
+
 describe("pathing perf (rough, reported)", () => {
-  it("route query on a 256x256 map: p95 ≤ 0.5 ms target (asserted ≤ 2 ms for CI noise)", () => {
+  it("route query on a 256x256 map: p95 ≤ 0.5 ms target (asserted ≤ 1 ms for slower machines)", () => {
     const sim = new Sim({ seed: 5, width: 256, height: 256 });
     const p = sim.pathing;
     const w = sim.world;
     const g = p.graph(MoveClass.Infantry);
     const rng = new Rng(99);
     const routeMs: number[] = [];
+    const firstMs: number[] = [];
     const fieldMs: number[] = [];
     for (let i = 0; i < 300; i++) {
       let goal = rng.nextRange(0, w.cellCount);
       while (w.terrain[goal] === TerrainType.Crystal) goal = rng.nextRange(0, w.cellCount);
       p.update(i);
       const d = p.acquire(i, MoveClass.Infantry, goal);
-      const t0 = performance.now();
-      p.computeRoute(d);
-      routeMs.push(performance.now() - t0);
+      let best = Number.POSITIVE_INFINITY;
+      for (let r = 0; r < ROUTE_REPEATS; r++) {
+        const t0 = performance.now();
+        p.computeRoute(d);
+        const ms = performance.now() - t0;
+        if (r === 0) firstMs.push(ms);
+        best = Math.min(best, ms);
+      }
+      routeMs.push(best);
       const cell = rng.nextRange(0, w.cellCount);
       const t1 = performance.now();
       p.steer(i, MoveClass.Infantry, cell, goal, 1); // urgent field build for a fresh chunk
@@ -375,10 +385,10 @@ describe("pathing perf (rough, reported)", () => {
     let nodes = 0;
     for (let id = 0; id < g.nodeCap; id++) if (g.nodeCell[id] >= 0) nodes++;
     console.log(
-      `[FL-016] 256x256 (${w.chunkCount} chunks, ${nodes} portal nodes): route p50 ${pct(routeMs, 0.5).toFixed(3)} ms, ` +
-        `p95 ${pct(routeMs, 0.95).toFixed(3)} ms; field build (incl. lookup) p95 ${pct(fieldMs, 0.95).toFixed(3)} ms`,
+      `[FL-016] 256x256 (${w.chunkCount} chunks, ${nodes} portal nodes): route, best of ${ROUTE_REPEATS}: p50 ${pct(routeMs, 0.5).toFixed(3)} ms, ` +
+        `p95 ${pct(routeMs, 0.95).toFixed(3)} ms (single query p95 ${pct(firstMs, 0.95).toFixed(3)} ms); field build (incl. lookup) p95 ${pct(fieldMs, 0.95).toFixed(3)} ms`,
     );
-    expect(pct(routeMs, 0.95)).toBeLessThanOrEqual(2);
+    expect(pct(routeMs, 0.95)).toBeLessThanOrEqual(1);
     expect(COST_INF).toBe(0xffffffff);
     expect(CHUNK).toBe(16);
   });

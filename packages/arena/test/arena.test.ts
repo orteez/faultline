@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONTENT } from "@faultline/content";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { aggregate } from "../src/aggregate.ts";
 import { runBatch } from "../src/batch.ts";
 import { BOT_NAMES } from "../src/bots/index.ts";
@@ -14,6 +14,9 @@ import { type MatchSpec, replayMatch, runMatch } from "../src/match.ts";
 import { applyOverrides, parseOverride, parseRange } from "../src/overrides.ts";
 import { twoProportionTest, wilson } from "../src/stats-math.ts";
 import { sweep } from "../src/sweep.ts";
+
+/** These tests play whole matches: seconds alone, and several times that beside the rest of the suite. */
+vi.setConfig({ testTimeout: 30_000 });
 
 const spec = (seed: number, a = "boom", b = "rush", extra: Partial<MatchSpec> = {}): MatchSpec => ({
   seed,
