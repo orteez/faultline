@@ -934,6 +934,15 @@ func (m *match) dispatch(evs []relay.Event) {
 		case relay.TakeoverEvent:
 			// AI takeover travels in-TURN as KindPlayerControl (ADR-0010 §4).
 			m.log.Warn("ai takeover", "player", v.Player, "tick", v.Tick, "reason", v.Reason)
+		case relay.QuietEvent:
+			// Players only: a spectator's picture is delayed, and a live notice
+			// would give away what the delay hides (ADR-0038 §2).
+			f, err := textFrame(protocol.PlayerQuiet{Type: "playerQuiet", Slot: uint8(v.Player), TakeoverInMs: uint32(v.TakeoverIn.Milliseconds())})
+			if err != nil {
+				m.log.Error("marshal", "err", err)
+				continue
+			}
+			m.broadcastDroppable(f)
 		case relay.BotHostEvent:
 			m.log.Info("bot host", "player", v.Player, "slot", v.Slot, "bot", v.Bot)
 			f, err := textFrame(protocol.BotHost{Type: "botHost", Slot: v.Slot, Bot: v.Bot})
