@@ -1,58 +1,40 @@
 /**
- * Terrain chunk meshes (FL-026, ADR-0007): one mesh per 16×16 chunk, remeshed only when
- * dirty, with strata colouring by height level and a fading fresh-dirt tint.
+ * Terrain chunk meshes (FL-026, ADR-0007): one mesh per 16×16 chunk, remeshed only when dirty, with a ground
+ * and cliff material, a water material for the sim's water cells, and a fading fresh-dirt tint.
  *
  * - `onTerrain` diffs the worker's touched chunks against what we meshed (`DirtyChunks`) and
  *   queues only chunks whose geometry changes; changed cells start a fresh-dirt fade.
  * - `update` remeshes queued chunks within a per-frame budget (≤ 4 chunks, ≤ 2 ms after the
- *   first) and re-uploads the 1-byte-per-cell fresh-dirt texture while anything is fading.
- * - The material mixes vertex colour toward the biome's `dugEarth` by the sampled freshness,
- *   so the fade costs no remeshing.
+ *   first), rewrites their cells' texels, re-uploads the fresh-dirt texture while anything is
+ *   fading, and moves the water.
  */
 
-import { BIOMES, hexToRgb, TOON_RAMPS, toLinear } from "@faultline/art-tokens";
-import {
-  abs,
-  attribute,
-  clamp,
-  color,
-  float,
-  fract,
-  mix,
-  normalWorld,
-  positionWorld,
-  sin,
-  smoothstep,
-  texture,
-  vec2,
-  vec3,
-} from "three/tsl";
+import { BIOMES } from "@faultline/art-tokens";
+import { uniform } from "three/tsl";
 import {
   BufferAttribute,
   BufferGeometry,
   DataTexture,
+  LinearFilter,
   Mesh,
   type MeshToonNodeMaterial,
   NearestFilter,
   type Object3D,
   RedFormat,
+  RGBAFormat,
+  SRGBColorSpace,
   UnsignedByteType,
 } from "three/webgpu";
-import {
-  buildChunkGeometry,
-  CELL_SIZE,
-  defaultTerrainPalette,
-  LEVEL_HEIGHT,
-  type TerrainPalette,
-  type TerrainView,
-} from "../terrain-mesh.ts";
+import { buildChunkGeometry, defaultTerrainPalette, type TerrainPalette, type TerrainView } from "../terrain-mesh.ts";
 import { DirtyChunks } from "./dirty-chunks.ts";
 import { FOG_SHADE, type FogView } from "./fog-view.ts";
 import { FreshDirtField } from "./fresh-dirt.ts";
-import { biomeLight, type ToonLight, toonMaterial } from "./toon-material.ts";
-
-/** Peak mix toward fresh earth for a just-edited cell. */
-const FRESH_TINT_STRENGTH = 0.7;
+import { bakeCells, type CellTexels, createCellTexels, shoreField } from "./terrain-cells.ts";
+import { decalTexture, strataTexture } from "./terrain-decals.ts";
+import { terrainMaterial } from "./terrain-material.ts";
+import { noiseTexture } from "./terrain-noise.ts";
+import { biomeLight, type ToonLight } from "./toon-material.ts";
+import { waterMaterial } from "./water-material.ts";
 
 export interface TerrainRendererOptions {
   chunk: number;
@@ -82,7 +64,20 @@ export class TerrainRenderer {
   readonly dirty: DirtyChunks;
   readonly fresh: FreshDirtField;
   readonly stats: RemeshStats = { chunks: 0, ms: 0, maxMs: 0, total: 0 };
-  private readonly material: MeshToonNodeMaterial;
+  /** Land, then water: the two groups of every chunk. */
+  readonly materials: MeshToonNodeMaterial[];
+  private readonly landMaterials: { full: MeshToonNodeMaterial; lite: MeshToonNodeMaterial };
+  readonly cells: CellTexels;
+  readonly shore: Uint8Array;
+  readonly waterTime = uniform(0);
+  private readonly infoTex: DataTexture;
+  private readonly colorTex: DataTexture;
+  private readonly shoreTex: DataTexture;
+  private readonly noiseTex: DataTexture;
+  private readonly decalTex = decalTexture();
+  private readonly strataTex: DataTexture;
+  private waterChanged = true;
+  private lastMs: number | null = null;
   private readonly freshTex: DataTexture;
   /** One brightness byte per cell; all visible unless `setFog` says otherwise. */
   private readonly fogData: Uint8Array;
@@ -109,63 +104,58 @@ export class TerrainRenderer {
     );
     this.fresh = new FreshDirtField(view.width, view.height);
 
-    this.freshTex = new DataTexture(this.fresh.data, view.width, view.height, RedFormat, UnsignedByteType);
-    this.freshTex.magFilter = NearestFilter;
-    this.freshTex.minFilter = NearestFilter;
-    this.freshTex.generateMipmaps = false;
-    this.freshTex.needsUpdate = true;
+    const { width, height } = view;
+    const byteTex = (data: Uint8Array, filter: typeof NearestFilter | typeof LinearFilter, red = true) => {
+      const tex = new DataTexture(data, width, height, red ? RedFormat : RGBAFormat, UnsignedByteType);
+      tex.magFilter = filter;
+      tex.minFilter = filter;
+      tex.generateMipmaps = false;
+      tex.needsUpdate = true;
+      return tex;
+    };
+    this.freshTex = byteTex(this.fresh.data, NearestFilter);
+    this.fogData = new Uint8Array(width * height).fill(FOG_SHADE.visible);
+    this.fogTex = byteTex(this.fogData, NearestFilter);
+    this.cells = createCellTexels(view);
+    bakeCells(this.cells, view, 0, 0, width, height, this.palette);
+    this.infoTex = byteTex(this.cells.info, NearestFilter, false);
+    this.colorTex = byteTex(this.cells.color, LinearFilter, false);
+    this.colorTex.colorSpace = SRGBColorSpace;
+    this.shore = new Uint8Array(width * height);
+    this.shoreTex = byteTex(this.shore, LinearFilter);
+    this.noiseTex = noiseTexture();
+    this.strataTex = strataTexture(this.palette.biome);
+    this.refreshShore();
 
-    this.fogData = new Uint8Array(view.width * view.height).fill(FOG_SHADE.visible);
-    this.fogTex = new DataTexture(this.fogData, view.width, view.height, RedFormat, UnsignedByteType);
-    this.fogTex.magFilter = NearestFilter;
-    this.fogTex.minFilter = NearestFilter;
-    this.fogTex.generateMipmaps = false;
-    this.fogTex.needsUpdate = true;
-
-    // Sample the cell that owns the fragment: nudge walls (which lie on cell borders) back
-    // into the higher cell they belong to.
-    const cellPos = positionWorld.xz.sub(normalWorld.xz.mul(0.05));
-    const uv = cellPos.div(vec2(view.width * CELL_SIZE, view.height * CELL_SIZE));
-    const light = texture(this.fogTex, uv).r;
-    // Fresh dirt shows only in sight: an edit in fog is not announced.
-    const freshAmount = texture(this.freshTex, uv)
-      .r.mul(FRESH_TINT_STRENGTH)
-      .mul(smoothstep(0.9, 1.0, light));
-    const dug = this.palette.dugEarth;
-    const baseColor = mix(attribute("color", "vec3"), color(dug[0], dug[1], dug[2]), freshAmount);
-
-    // Cliff-strata banding & shoulder contrast (style target: cliff-strata-canyon.png).
-    // Vertical walls (abs(normalWorld.y) < 0.5) carry subtle geological bands along world Y;
-    // flat tops (normalWorld.y > 0.85) pick up a crisp warm shoulder rim from TOON_RAMPS.vanguard.
-    const up = normalWorld.y;
-    const cliffMask = float(1.0).sub(smoothstep(0.35, 0.5, abs(up)));
-    const topMask = smoothstep(0.85, 0.96, up);
-
-    const strataCoord = positionWorld.y.div(LEVEL_HEIGHT);
-    const strataPhase = fract(strataCoord);
-    const primaryBand = sin(strataCoord.mul(Math.PI * 2.0)).mul(0.55);
-    const subBand = sin(strataCoord.mul(Math.PI * 6.0).add(0.8)).mul(0.25);
-    const topLip = smoothstep(0.84, 0.97, strataPhase).mul(0.35);
-    const baseCrease = float(1.0)
-      .sub(smoothstep(0.0, 0.14, strataPhase))
-      .mul(0.25);
-    const strataWave = clamp(primaryBand.add(subBand).add(topLip).sub(baseCrease), -1.0, 1.0);
-
-    // ~±8.5% brightness modulation with slightly cooler, richer contrast on steep cliff faces.
-    const strataFactor = float(1.0).add(strataWave.mul(0.085).mul(cliffMask));
-    const cliffTint = mix(vec3(1.0, 1.0, 1.0), vec3(0.96, 0.97, 1.02), cliffMask);
-
-    const rimLinear = toLinear(hexToRgb(TOON_RAMPS.vanguard.rim.color));
-    const topRimColor = color(rimLinear[0], rimLinear[1], rimLinear[2]);
-    const topWarmBoost = mix(vec3(1.0, 1.0, 1.0), vec3(1.03, 1.015, 0.985), topMask);
-
-    const shadedBase = baseColor.mul(strataFactor).mul(cliffTint).mul(topWarmBoost);
-    this.material = toonMaterial(opts.light ?? biomeLight(BIOMES[this.palette.biome]), "terrain");
-    this.material.colorNode = mix(shadedBase, topRimColor, topMask.mul(0.045).mul(float(1.0).sub(freshAmount))).mul(
-      light,
-    );
+    const light = opts.light ?? biomeLight(BIOMES[this.palette.biome]);
+    const shared = { biome: this.palette.biome, light, width, height };
+    const land = (detail: boolean) =>
+      terrainMaterial({
+        ...shared,
+        detail,
+        textures: {
+          info: this.infoTex,
+          color: this.colorTex,
+          noise: this.noiseTex,
+          fresh: this.freshTex,
+          fog: this.fogTex,
+          decals: this.decalTex,
+          strata: this.strataTex,
+        },
+      });
+    this.landMaterials = { full: land(true), lite: land(false) };
+    this.materials = [
+      this.landMaterials.full,
+      waterMaterial({ ...shared, noise: this.noiseTex, shore: this.shoreTex, fog: this.fogTex, time: this.waterTime }),
+    ];
 
     for (let ch = 0; ch < opts.chunksX * opts.chunksY; ch++) this.buildChunk(ch);
+  }
+
+  /** Decoration on the ground and cliffs, for GPUs that can afford it (ADR-0015). */
+  setDetail(full: boolean): void {
+    // Every chunk shares this array, so the swap reaches them all.
+    this.materials[0] = full ? this.landMaterials.full : this.landMaterials.lite;
   }
 
   /** Dims what the local team cannot see. The mesh still shows the true terrain (ADR-0033 §7). */
@@ -180,8 +170,10 @@ export class TerrainRenderer {
     if (changed.length > 0) this.fresh.mark(changed, nowMs);
   }
 
-  /** Per-frame: remesh within budget and advance the fresh-dirt fade. */
-  update(nowMs: number): void {
+  /** Per-frame: remesh within budget, advance the fresh-dirt fade and, unless `still`, move the water. */
+  update(nowMs: number, still = false): void {
+    if (!still && this.lastMs !== null) this.waterTime.value += Math.min(100, nowMs - this.lastMs) / 1000;
+    this.lastMs = nowMs;
     if (this.dirty.pending > 0) {
       const t0 = performance.now();
       let built = 0;
@@ -198,6 +190,7 @@ export class TerrainRenderer {
       this.stats.maxMs = Math.max(this.stats.maxMs, ms);
       this.stats.total += built;
     }
+    this.refreshShore();
     if (this.fresh.update(nowMs)) this.freshTex.needsUpdate = true;
   }
 
@@ -211,21 +204,43 @@ export class TerrainRenderer {
     this.update(nowMs);
   }
 
+  private refreshShore(): void {
+    if (!this.waterChanged) return;
+    this.waterChanged = false;
+    shoreField(this.view.terrain, this.view.width, this.view.height, this.shore);
+    this.shoreTex.needsUpdate = true;
+  }
+
+  /** Rewrites a chunk's texels and those bordering it, whose edges and blending depend on it. */
+  private bakeChunk(ch: number): void {
+    const { chunksX, chunk } = this.opts;
+    const x = (ch % chunksX) * chunk;
+    const y = Math.floor(ch / chunksX) * chunk;
+    if (bakeCells(this.cells, this.view, x - 1, y - 1, x + chunk + 1, y + chunk + 1, this.palette)) {
+      this.waterChanged = true;
+    }
+    this.infoTex.needsUpdate = true;
+    this.colorTex.needsUpdate = true;
+  }
+
   private buildChunk(ch: number): void {
     const { chunksX, chunk } = this.opts;
     const g = buildChunkGeometry(this.view, ch % chunksX, Math.floor(ch / chunksX), chunk, this.palette);
     const geo = new BufferGeometry();
     geo.setAttribute("position", new BufferAttribute(g.positions, 3));
     geo.setAttribute("normal", new BufferAttribute(g.normals, 3));
-    geo.setAttribute("color", new BufferAttribute(g.colors, 3));
     geo.setIndex(new BufferAttribute(g.indices, 1));
+    geo.addGroup(0, g.waterStart, 0);
+    if (g.waterStart < g.indices.length) geo.addGroup(g.waterStart, g.indices.length - g.waterStart, 1);
     geo.computeBoundingSphere();
+    // At start everything is baked at once, before the first chunk.
+    if (this.meshes[ch]) this.bakeChunk(ch);
     const old = this.meshes[ch];
     if (old) {
       old.geometry.dispose();
       old.geometry = geo;
     } else {
-      const mesh = new Mesh(geo, this.material);
+      const mesh = new Mesh(geo, this.materials);
       mesh.userData.chunk = ch;
       mesh.name = `terrain:${ch}`;
       mesh.castShadow = true;
@@ -240,7 +255,9 @@ export class TerrainRenderer {
       m.removeFromParent();
       m.geometry.dispose();
     }
-    this.material.dispose();
+    for (const m of [...Object.values(this.landMaterials), this.materials[1]]) m?.dispose();
+    for (const tex of [this.infoTex, this.colorTex, this.shoreTex, this.noiseTex, this.decalTex, this.strataTex])
+      tex.dispose();
     this.freshTex.dispose();
     this.fogTex.dispose();
   }

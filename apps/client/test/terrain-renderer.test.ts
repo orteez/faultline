@@ -77,3 +77,48 @@ describe("TerrainRenderer", () => {
     expect(frames).toBeGreaterThanOrEqual(4);
   });
 });
+
+describe("water", () => {
+  /** Cells drawn by the water material, read back from the index groups of every chunk. */
+  function waterCells(t: TerrainRenderer, width: number): number[] {
+    const cells: number[] = [];
+    for (const mesh of t.meshes) {
+      const index = mesh.geometry.index;
+      const position = mesh.geometry.getAttribute("position");
+      for (const group of mesh.geometry.groups.filter((g) => g.materialIndex === 1)) {
+        for (let i = group.start; i < group.start + group.count; i += 6) {
+          const v = index?.getX(i) as number;
+          cells.push(Math.floor(position.getZ(v) / 2) * width + Math.floor(position.getX(v) / 2));
+        }
+      }
+    }
+    return cells.sort((a, b) => a - b);
+  }
+
+  it("is drawn on exactly the sim's water cells, floods and drains included", () => {
+    const v = world(32, 2);
+    for (const c of [33, 34, 500]) v.terrain[c] = 2;
+    const t = new TerrainRenderer(new Scene(), v, { chunk: 16, chunksX: 2, chunksY: 2, frameBudgetMs: Infinity });
+    expect(waterCells(t, 32)).toEqual([33, 34, 500]);
+    expect(t.shore[33]).toBeGreaterThan(0);
+
+    v.terrain[34] = 0;
+    v.terrain[600] = 2;
+    t.onTerrain([0, 3], 0);
+    t.update(0);
+    expect(waterCells(t, 32)).toEqual([33, 500, 600]);
+    expect(t.shore[34]).toBe(0);
+    expect(t.shore[600]).toBeGreaterThan(0);
+    t.dispose();
+  });
+
+  it("holds still for reduced motion", () => {
+    const t = new TerrainRenderer(new Scene(), world(16, 1), { chunk: 16, chunksX: 1, chunksY: 1 });
+    t.update(0);
+    t.update(50);
+    expect(t.waterTime.value).toBeCloseTo(0.05);
+    t.update(100, true);
+    expect(t.waterTime.value).toBeCloseTo(0.05);
+    t.dispose();
+  });
+});

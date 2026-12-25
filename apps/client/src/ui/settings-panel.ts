@@ -48,7 +48,7 @@ const SHADOW_LABELS: Readonly<Record<ShadowSetting, string>> = {
   auto: "Auto",
   off: "Off",
   low: "Low",
-  high: "High",
+  high: "High + ground detail",
 };
 
 const BARE_MODIFIER_CODES: ReadonlySet<string> = new Set([

@@ -59,7 +59,7 @@ export function biomeLight(biome: BiomePalette): ToonLight {
   const scale = (c: Rgb): Rgb => [c[0] * k, c[1] * k, c[2] * k];
   return {
     sun: scale(lightTint(biome.sun, LIGHT_RIG.sunTint)),
-    shade: scale(lightTint(biome.ambient, LIGHT_RIG.shadeTint)),
+    shade: scale(lightTint(biome.ambient, biome.shadeTint ?? LIGHT_RIG.shadeTint)),
   };
 }
 
@@ -120,7 +120,8 @@ class ToonMaterial extends MeshToonNodeMaterial {
   }
 
   override customProgramCacheKey(): string {
-    return `toon:${this.light.sun}:${this.light.shade}:${this.opts.fill}:${this.opts.rim}`;
+    // The base key covers the material's own nodes: without it two toon materials would share one shader.
+    return `${super.customProgramCacheKey()}:toon:${this.light.sun}:${this.light.shade}:${this.opts.fill}:${this.opts.rim}`;
   }
 }
 
