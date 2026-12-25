@@ -15,6 +15,7 @@ import type {
 import { HASH_INTERVAL_TICKS } from "@faultline/sim";
 import type { DesyncDump, SimClient } from "../sim-client.ts";
 import { type ApiClient, isServerBusy } from "./api-client.ts";
+import { QuietPlayers } from "./quiet-players.ts";
 import {
   buildDesyncReport,
   bytesToBase64,
@@ -85,6 +86,8 @@ export class OnlineSession {
   /** Set when the relay refuses us, including `setup_mismatch` after `welcome`. */
   rejectText: string | null = null;
   lastReport: DesyncReport | null = null;
+  /** Players the relay reports silent (ADR-0038). */
+  readonly quiet: QuietPlayers;
   onQuickPing: ((msg: QuickPingControlMessage) => void) | null = null;
 
   private relay: RelayClient | null = null;
@@ -100,7 +103,8 @@ export class OnlineSession {
   private handBack: { tick: number; hash: number; previous: number | null; retries: number } | null = null;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
 
-  constructor(opts: { setTimer?: (fn: () => void, ms: number) => unknown } = {}) {
+  constructor(opts: { setTimer?: (fn: () => void, ms: number) => unknown; now?: () => number } = {}) {
+    this.quiet = new QuietPlayers(opts.now);
     this.setTimer = opts.setTimer ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
   }
 
@@ -129,6 +133,7 @@ export class OnlineSession {
       onReject: (_msg, friendly) => {
         this.rejectText = friendly;
       },
+      onPlayerQuiet: (msg) => this.quiet.notice(msg),
       onQuickPing: (msg) => {
         if (this.onQuickPing) this.onQuickPing(msg);
         else this.quickPings.push(msg);

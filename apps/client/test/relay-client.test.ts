@@ -889,6 +889,57 @@ function createClock() {
   };
 }
 
+describe("RelayClient and notices it may not know (ADR-0038)", () => {
+  const unknown = { type: "somethingNew", slot: 1, takeoverInMs: 5000 };
+  const quietNotice = { type: "playerQuiet", slot: 0, takeoverInMs: 6980 };
+
+  it("ignores an unknown message type: no error, reply or reconnect", () => {
+    const errors: Error[] = [];
+    const t = seated({ onError: (err) => errors.push(err) });
+    t.turn(0, 1);
+    const sent = t.socket().sent.length;
+    t.socket().emitJson(unknown);
+    expect(errors).toEqual([]);
+    expect(t.socket().sent).toHaveLength(sent);
+    expect(t.socket().closeCalls).toEqual([]);
+    expect(t.sockets).toHaveLength(1);
+    t.turn(2);
+    expect(t.turns).toEqual([0, 1, 2]);
+  });
+
+  for (const [name, notice] of [
+    ["an unknown message", unknown],
+    ["playerQuiet", quietNotice],
+  ] as const) {
+    it(`leaves it open whether the sim is kept when ${name} comes between resumeState and the first turn`, () => {
+      for (const first of [3, 0]) {
+        const t = seated();
+        t.turn(0, 1, 2);
+        t.reconnect();
+        t.resumeState(8);
+        t.socket().emitJson(notice);
+        expect([t.kept, t.resumed, t.client.resuming]).toEqual([[], [], true]);
+        t.turn(first);
+        expect(t.kept).toEqual(first === 3 ? [[3, 8]] : []);
+        expect(t.resumed).toHaveLength(first === 0 ? 1 : 0);
+        expect(t.sockets).toHaveLength(2);
+      }
+    });
+  }
+
+  it("hands playerQuiet on, and reports a malformed one without dropping the socket", () => {
+    const notices: unknown[] = [];
+    const errors: Error[] = [];
+    const t = seated({ onPlayerQuiet: (msg) => notices.push(msg), onError: (err) => errors.push(err) });
+    t.socket().emitJson(quietNotice);
+    expect(notices).toEqual([quietNotice]);
+    t.socket().emitJson({ ...quietNotice, slot: 8 });
+    expect(notices).toHaveLength(1);
+    expect(errors).toHaveLength(1);
+    expect(t.sockets).toHaveLength(1);
+  });
+});
+
 describe("RelayClient dead links and retries (ADR-0036 §4)", () => {
   function linked(opts: Partial<RelayClientOptions> = {}) {
     const clock = createClock();

@@ -1156,6 +1156,7 @@ export async function startGame(
         inputDelayTicks: sim.inputDelayTicks,
         stalled: relay.checkStall(now),
         aiTakeoverPlayers,
+        quietPlayers: session?.quiet.shown(sim.matchState?.players, isSpectator ? -1 : localPlayer),
         playerLabel,
         syncing: !isSpectator && (commandGate.resuming || !commandGate.level),
         command: commandNotice.update(now, commandGate),
