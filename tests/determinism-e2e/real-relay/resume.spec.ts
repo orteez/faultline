@@ -180,17 +180,6 @@ test("a dropped socket keeps the sim, and only a wrong or dead sim is rebuilt", 
     expect(await guest.hashes(0, to), label).toEqual(await host.hashes(0, to));
   };
 
-  await expectKept("3 s drop", await drop(3000));
-  await expectControl("3 s drop", 7);
-
-  // Past the relay's 10 s silence timeout: the AI takes the slot, in the kept sim too.
-  await expectKept("long drop", await drop("until takeover"));
-  await expectControl("long drop", 10);
-
-  for (const i of [1, 2, 3]) await expectKept(`quick drop ${i}`, await drop(0));
-  await expectControl("three drops in a row", 13);
-  await expectSameHashes("after every drop");
-
   /** The path of every socket the page opened from the `since`th on. */
   const paths = (since: number) =>
     guest.page.evaluate(
@@ -203,9 +192,23 @@ test("a dropped socket keeps the sim, and only a wrong or dead sim is rebuilt", 
       (window as unknown as { __net: Net }).__net.refused = kind;
     }, refused);
 
+  // Until the client has been welcomed on a new path, `/ws` stays in turn with new ones. Refuse new paths through the
+  // drops below, so that the last `welcome` is on `/ws` when a relay that serves only `/ws` is tried.
+  await refuse("new");
+
+  await expectKept("3 s drop", await drop(3000));
+  await expectControl("3 s drop", 7);
+
+  // Past the relay's 10 s silence timeout: the AI takes the slot, in the kept sim too.
+  await expectKept("long drop", await drop("until takeover"));
+  await expectControl("long drop", 10);
+
+  for (const i of [1, 2, 3]) await expectKept(`quick drop ${i}`, await drop(0));
+  await expectControl("three drops in a row", 13);
+  await expectSameHashes("after every drop");
+
   // A relay that serves only `/ws` (ADR-0039 §2). The network is down, then back, and the browser says so: the client
   // tries a new path at once, which is refused, and gets in on `/ws` with the next attempt.
-  await refuse("new");
   const beforeOld = await socketCount();
   const linksBeforeOld = guest.links.length;
   await guest.page.evaluate(() => {
@@ -245,6 +248,14 @@ test("a dropped socket keeps the sim, and only a wrong or dead sim is rebuilt", 
   expect(retries.slice(1), "and the one that got in").toEqual([expect.stringMatching(/^\/ws\/\d+$/)]);
   await expectControl("return on a new path", 25);
   await refuse(null);
+
+  // After that return `/ws` may be held back, so a quick drop takes another new path, also when `/ws` would work.
+  const beforeAgain = await socketCount();
+  await expectKept("quick drop after a return on a new path", await drop(0));
+  const again = await paths(beforeAgain);
+  expect(again, "one attempt, on a new path").toEqual([expect.stringMatching(/^\/ws\/\d+$/)]);
+  expect(again, "not the one used before").not.toEqual(retries.slice(1));
+  await expectControl("quick drop after a return on a new path", 28);
 
   // The AI holds the slot and the returning page's hashes are wrong: one resync, and no second one.
   await drop("until takeover", { corrupt: true });

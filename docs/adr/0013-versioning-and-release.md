@@ -58,8 +58,9 @@ Together they form the **version triple**. Rules:
     displayed. *Proof:* a test that clients ignore unknown types, unchanged old vectors, and the trailer
     `Wire-Format: ignorable-message`, which the guard accepts for `control.go` and `control.ts`. The reviewer checks that
     only the display depends on it.
-  - **(d) A second path for an endpoint that exists,** which a client uses only in turn with the old path. An older relay
-    may refuse it: that costs a retry, never the connection
+  - **(d) A second path for an endpoint that exists,** if a client never depends on it alone: it uses the old path until
+    the new one has worked, and comes back to the old path when the new one stops working. An older relay may refuse the
+    new path: that costs waiting, never the connection
     ([ADR-0039](0039-reconnect-on-a-new-path.md)). *Proof:* `WIRE.md` documents it, the handler and frames are the same on
     both paths, and tests cover a new client with a relay that serves only the old path, and an old client with a new relay.
 

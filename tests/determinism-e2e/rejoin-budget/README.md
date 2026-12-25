@@ -131,7 +131,7 @@ through `performance.timeOrigin`. They are printed per sample, then as median an
 | `levelMs`                             | That open until the sim is level                                                    |
 | `controlMs`                           | That open until the order has run. **At most 1000**, at the drops with a limit      |
 | `claims`                              | The page's `caughtUp` claims: the checkpoint of each, and ms from that open         |
-| `handBackMs`, `handBackTick`          | That open until the sim got the turn that gave the slot back, and that turn        |
+| `handBackMs`, `handBackTick`          | That open until the sim got the turn that gave the slot back, and that turn         |
 | `firstOrderMs`                        | That open until the first order left the page                                       |
 | `missedTurns`, `historyTurns`, `from` | What the sim lacked at the open, what arrived, and what the page asked from         |
 | `rebuilds`                            | Rebuilds posted to the sim worker: must be 0                                        |
