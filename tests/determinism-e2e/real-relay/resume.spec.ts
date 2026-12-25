@@ -213,14 +213,21 @@ test("a dropped socket keeps the sim, and only a wrong or dead sim is rebuilt", 
     net.blockedUntil = Number.POSITIVE_INFINITY;
     net.sockets.at(-1)?.close();
   });
-  await expect.poll(socketCount, { message: "retried while down" }).toBeGreaterThan(beforeOld);
-  const atOnline = await guest.page.evaluate(() => {
-    const net = (window as unknown as { __net: Net }).__net;
-    net.blockedUntil = 0;
-    const count = net.sockets.length;
-    window.dispatchEvent(new Event("online"));
-    return count;
-  });
+  // Only right after an attempt on a new path: the timer's next would take `/ws`, so a new one is `online`'s doing.
+  const fired = await guest.page.waitForFunction(
+    (since) => {
+      const net = (window as unknown as { __net: Net }).__net;
+      const last = net.sockets.at(-1);
+      if (!last || net.sockets.length <= since || !/\/ws\/\d+$/.test(new URL(last.url).pathname)) return null;
+      net.blockedUntil = 0;
+      const count = net.sockets.length;
+      window.dispatchEvent(new Event("online"));
+      return count;
+    },
+    beforeOld,
+    { polling: 50 },
+  );
+  const atOnline = (await fired.jsonValue()) as number;
   const back = () => guest.links.slice(linksBeforeOld).find((l) => l.currentTurn !== null);
   await expect.poll(back, { message: "back in by /ws" }).toBeTruthy();
   const [onOnline, ...later] = await paths(atOnline);
