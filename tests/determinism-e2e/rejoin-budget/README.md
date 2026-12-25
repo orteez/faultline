@@ -112,17 +112,17 @@ slot. The order has run when the sim worker reports its `terraform` event, accep
 Times come from the page's clock, except the end of the block, which is the proxy's `listening` event: the two meet
 through `performance.timeOrigin`. They are printed per sample, then as median and worst per browser and drop length:
 
-| Field                                 | Meaning                                                                                      |
-| ------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `openAfterBlockMs`                    | End of the block to the open of the socket that succeeded: the client's retry wait.          |
-| `levelMs`                             | That open until the sim is level                                                             |
-| `controlMs`                           | That open until the order has run. **At most 1000**                                          |
-| `missedTurns`, `historyTurns`, `from` | What the sim lacked at the open, what arrived, and what the page asked from                  |
-| `rebuilds`                            | Rebuilds posted to the sim worker: must be 0                                                 |
-| `tookOver`                            | The AI got the slot. Sure after 12 s, never after 3 s, either way after 10 s                 |
-| `ordersSent`, `orderAccepted`         | Orders that left the page, and whether the sim accepted the one that ran                     |
-| `hashesChecked`                       | Checkpoints equal to the bots' sim                                                           |
-| `outsideCpuBefore`, `outsideCpu`      | CPUs used by other processes before and during the sample                                    |
-| `failures`                            | Why the sample does not count. Its times stay out of the summary's figures                   |
+| Field                                 | Meaning                                                                             |
+| ------------------------------------- | ----------------------------------------------------------------------------------- |
+| `openAfterBlockMs`                    | End of the block to the open of the socket that succeeded: the client's retry wait. |
+| `levelMs`                             | That open until the sim is level                                                    |
+| `controlMs`                           | That open until the order has run. **At most 1000**                                 |
+| `missedTurns`, `historyTurns`, `from` | What the sim lacked at the open, what arrived, and what the page asked from         |
+| `rebuilds`                            | Rebuilds posted to the sim worker: must be 0                                        |
+| `tookOver`                            | The AI got the slot. Sure after 12 s, never after 3 s, either way after 10 s        |
+| `ordersSent`, `orderAccepted`         | Orders that left the page, and whether the sim accepted the one that ran            |
+| `hashesChecked`                       | Checkpoints equal to the bots' sim                                                  |
+| `outsideCpuBefore`, `outsideCpu`      | CPUs used by other processes before and during the sample                           |
+| `failures`                            | Why the sample does not count. Its times stay out of the summary's figures          |
 
 The JSON is `results/drop-<time>.json`.
