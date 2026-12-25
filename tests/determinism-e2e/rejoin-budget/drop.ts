@@ -4,7 +4,8 @@
  * dropped. Never part of CI. See README.md in this directory.
  *
  * A browser holds slot 0 of a live bot match, through a proxy (`proxy.ts`). For each sample the proxy cuts its socket
- * and refuses new ones for a few seconds. Times run from the open of the socket that then succeeds until the sim has run an order sent after it.
+ * and refuses new ones for a few seconds. Times run from the open of the socket that then succeeds until the sim has run
+ * an order sent after it.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { loadavg } from "node:os";
@@ -27,7 +28,7 @@ import {
   sleep,
   startStack,
 } from "./common.ts";
-import { defaultDrops, openLimitMs } from "./limits.ts";
+import { controlLimitMs, defaultDrops, openLimitMs } from "./limits.ts";
 import { DropProxy } from "./proxy.ts";
 
 const { values: args } = parseArgs({
@@ -58,8 +59,6 @@ const SAMPLES = Number(args.samples ?? (smoke ? 1 : 8));
 const PROXY_SAMPLES = Number(args["proxy-samples"] ?? (smoke ? 0 : 3));
 const MAX_OUTSIDE = Number(args["max-outside-cpu"]);
 
-/** ADR-0036: no sample may take longer from open to control. */
-const LIMIT_MS = 1000;
 const PROXY: Profile = "1core";
 /** Where the page's relay socket goes. */
 const DROP_PORT = 18892;
@@ -482,7 +481,10 @@ const median = (xs: number[]) => {
 function overLimits(s: Sample): string[] {
   if (s.profile !== "full") return [];
   const over: string[] = [];
-  if (s.controlMs !== null && s.controlMs > LIMIT_MS) over.push(`open → control ${s.controlMs} ms > ${LIMIT_MS}`);
+  const controlLimit = controlLimitMs(s.dropSeconds);
+  if (controlLimit !== undefined && s.controlMs !== null && s.controlMs > controlLimit) {
+    over.push(`open → control ${s.controlMs} ms > ${controlLimit}`);
+  }
   const openLimit = openLimitMs(s.browser, s.dropSeconds);
   if (openLimit !== undefined && s.openAfterBlockMs !== null && s.openAfterBlockMs > openLimit) {
     over.push(`block end → open ${s.openAfterBlockMs} ms > ${openLimit}`);
@@ -576,7 +578,9 @@ async function main(): Promise<boolean> {
       machine: machine(),
       commit: commit(),
       map: MAP_ID,
-      limitMs: LIMIT_MS,
+      controlLimitsMs: Object.fromEntries(
+        [...new Set(BROWSERS.flatMap(dropsFor))].map((d) => [d, controlLimitMs(d) ?? null]),
+      ),
       openLimitsMs: Object.fromEntries(
         BROWSERS.map((b) => [b, Object.fromEntries(dropsFor(b).map((d) => [d, openLimitMs(b, d) ?? null]))]),
       ),

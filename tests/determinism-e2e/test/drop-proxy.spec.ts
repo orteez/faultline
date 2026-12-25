@@ -2,7 +2,7 @@
 import { once } from "node:events";
 import { type AddressInfo, connect, createServer, type Socket } from "node:net";
 import { expect, test } from "@playwright/test";
-import { defaultDrops, openLimitMs } from "../rejoin-budget/limits.ts";
+import { controlLimitMs, defaultDrops, openLimitMs } from "../rejoin-budget/limits.ts";
 import { DropProxy } from "../rejoin-budget/proxy.ts";
 
 /** Connects and sends one word; resolves with the socket and the echo. */
@@ -52,6 +52,8 @@ test("the drop lengths and their limits are those of ADR-0039", () => {
   for (const browser of ["chromium", "firefox", "webkit"]) {
     expect([3, 10, 12].map((d) => openLimitMs(browser, d))).toEqual([3500, 6000, 6000]);
   }
+  expect([3, 10, 12].map(controlLimitMs)).toEqual([1000, 1000, 1000]);
   // Recorded only, until the remedy is in.
+  expect(controlLimitMs(30)).toBeUndefined();
   expect(openLimitMs("firefox", 30)).toBeUndefined();
 });

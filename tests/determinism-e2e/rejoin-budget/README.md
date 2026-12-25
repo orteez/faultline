@@ -76,12 +76,12 @@ path after failures on it, and a path nobody serves never has the success that c
 
 The tool exits non-zero if any sample could not be taken, is not the kept-sim path, or misses a limit:
 
-| Limit                           | Drop     | Browsers                            |
-| ------------------------------- | -------- | ----------------------------------- |
-| Open → control, at most 1 s     | All      | All                                 |
-| Block end → open, at most 3.5 s | 3 s      | All                                 |
-| Block end → open, at most 6 s   | 10, 12 s | All                                 |
-| None: recorded only             | 30 s     | Firefox (not sampled in the others) |
+| Limit                           | Drop        | Browsers                            |
+| ------------------------------- | ----------- | ----------------------------------- |
+| Open → control, at most 1 s     | 3, 10, 12 s | All                                 |
+| Block end → open, at most 3.5 s | 3 s         | All                                 |
+| Block end → open, at most 6 s   | 10, 12 s    | All                                 |
+| None: recorded only             | 30 s        | Firefox (not sampled in the others) |
 
 The block end → open limits are for the worst sample; they are in `limits.ts`.
 

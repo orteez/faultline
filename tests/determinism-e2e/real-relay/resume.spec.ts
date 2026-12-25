@@ -123,10 +123,12 @@ test("a dropped socket keeps the sim, and only a wrong or dead sim is rebuilt", 
   const aiHolds = async () => (await host.state())?.players[1].aiControlled;
 
   /**
-   * Closes the socket and keeps new ones from opening for `ms`; returns the one that got through. `corrupt` spoils
-   * the hashes from the close on: in the same step, as a wrong hash on the old socket would end the match.
+   * Closes the socket and keeps new ones from opening for `ms`, or until the host shows that the AI took the slot;
+   * returns the one that got through. `corrupt` spoils the hashes from the close on: in the same step, as a wrong hash
+   * on the old socket would end the match.
    */
-  const drop = async (ms: number, { corrupt = false } = {}) => {
+  const drop = async (block: number | "until takeover", { corrupt = false } = {}) => {
+    const ms = block === "until takeover" ? Number.POSITIVE_INFINITY : block;
     const opened = guest.links.length;
     await guest.page.evaluate(
       ([blocked, spoil]) => {
@@ -137,8 +139,17 @@ test("a dropped socket keeps the sim, and only a wrong or dead sim is rebuilt", 
       },
       [ms, corrupt] as const,
     );
+    if (block === "until takeover") {
+      // Not a fixed time: on a busy machine the host page can stand still for as long as the AI would hold the slot.
+      await expect.poll(aiHolds, { message: "AI takeover", timeout: 60_000 }).toBe(true);
+      await guest.page.evaluate(() => {
+        (window as unknown as { __net: Net }).__net.blockedUntil = 0;
+      });
+    }
     const resumed = () => guest.links.slice(opened).find((l) => l.currentTurn !== null);
-    await expect.poll(resumed, { message: "resumed in the page", timeout: ms + 30_000 }).toBeTruthy();
+    await expect
+      .poll(resumed, { message: "resumed in the page", timeout: (block === "until takeover" ? 0 : block) + 30_000 })
+      .toBeTruthy();
     return resumed() as Link;
   };
   const expectControl = async (label: string, offset: number) => {
@@ -170,19 +181,15 @@ test("a dropped socket keeps the sim, and only a wrong or dead sim is rebuilt", 
   await expectControl("3 s drop", 7);
 
   // Past the relay's 10 s silence timeout: the AI takes the slot, in the kept sim too.
-  const long = drop(12_000);
-  await expect.poll(aiHolds, { message: "AI takeover", timeout: 30_000 }).toBe(true);
-  await expectKept("12 s drop", await long);
-  await expectControl("12 s drop", 10);
+  await expectKept("long drop", await drop("until takeover"));
+  await expectControl("long drop", 10);
 
   for (const i of [1, 2, 3]) await expectKept(`quick drop ${i}`, await drop(0));
   await expectControl("three drops in a row", 13);
   await expectSameHashes("after every drop");
 
   // The AI holds the slot and the returning page's hashes are wrong: one resync, and no second one.
-  const spoiled = drop(12_000, { corrupt: true });
-  await expect.poll(aiHolds, { message: "AI takeover", timeout: 30_000 }).toBe(true);
-  await spoiled;
+  await drop("until takeover", { corrupt: true });
   await expect.poll(rebuilds, { message: "resync after a wrong hash" }).toBe(1);
   await guest.waitForMatchTick(await host.tick());
   await expectControl("after a wrong hash", 16);

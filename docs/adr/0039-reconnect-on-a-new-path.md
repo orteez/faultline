@@ -146,7 +146,8 @@ Limits for the worst "Block end → open", 8 samples per drop, `--max-outside-cp
   Firefox, 3% of runs with 8 samples have one over 8 s with the remedy, and 99% without it.
 - **Why only Firefox at 30 s:** in all three browsers it would add about 15 minutes, and the match would pass turn 68,000,
   after which the tool takes no samples.
-- The 1.0 s from open to control of ADR-0036 still applies to every sample.
+- The 1.0 s from open to control of ADR-0036 still applies to the 3, 10 and 12 s drops it was set for. After 30 s the page
+  has about 600 missed turns to run, so PR A only records that time, and PR B sets a limit for it from those figures.
 
 ## Alternatives considered
 
