@@ -51,15 +51,24 @@ func (r *Room) ReportHash(id PlayerID, h protocol.Hash) ([]Event, error) {
 	if cp.judged {
 		return r.lateReportLocked(id, h.Tick, cp), nil
 	}
+	if !r.fullyReportedLocked(cp) {
+		return nil, nil
+	}
+	return r.judgeLocked(h.Tick), nil
+}
+
+// fullyReportedLocked: somebody has reported cp, and no human-controlled slot
+// still has to.
+func (r *Room) fullyReportedLocked(cp *checkpoint) bool {
 	for i, q := range r.slots {
 		if !q.claimed || q.ai {
 			continue
 		}
 		if _, ok := cp.reports[PlayerID(i)]; !ok {
-			return nil, nil
+			return false
 		}
 	}
-	return r.judgeLocked(h.Tick), nil
+	return len(cp.reports) > 0
 }
 
 func (r *Room) reportSetupLocked(s *slot, hash uint32) []Event {
