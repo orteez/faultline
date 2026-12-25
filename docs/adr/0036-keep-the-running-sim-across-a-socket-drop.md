@@ -384,35 +384,37 @@ The acceptance run above, on the reference laptop (Ryzen 5 PRO 6650U), from abou
 Every sample kept its sim: no rebuilds, and all checkpoint hashes matched. The figures are median / worst in ms.
 
 *Amended 2026-12-25: the tool of the first two runs made sockets fail in a way that itself caused long waits in Firefox
-([ADR-0039](0039-reconnect-on-a-new-path.md)). The Chromium and WebKit figures under "newest run" now come from the third
-run (`1f492f6`), which cuts the connection in a proxy.* **Firefox's are still those of the second run (`1a1ab54`) and the
-old tool. Its waits below are therefore wrong, and are to be replaced after the fix of ADR-0039 §1.**
+([ADR-0039](0039-reconnect-on-a-new-path.md)). The "newest run" is the fourth (`eb77e29`), with the proxy tool and the
+reconnect rule of ADR-0039 as amended. It also includes the 3D models and combat effects, which earlier runs did not all
+have.*
 
 | Browser | Drop | Open → control, first run (`68ce313`) | Open → control, newest run | End of block → open, newest run |
 | --- | --- | --- | --- | --- |
-| Chromium | 3 s | 200 / 219 | 209 / 238 | 801 / 1394 |
-| Chromium | 10 s | 1281 / **2079** | 307 / 436 | 1321 / 1968 |
-| Chromium | 12 s | 301 / 398 | 402 / 463 | 1209 / 1920 |
-| Firefox (old tool) | 3 s | 239 / **2565** | 230 / 265 | 4165 / 6082 |
-| Firefox (old tool) | 10 s | 417 / **1940** | 460 / 488 | 9630 / 11419 |
-| Firefox (old tool) | 12 s | 382 / 474 | 368 / 464 | 6911 / 8744 |
-| WebKit | 3 s | 295 / 447 | 322 / 341 | 1011 / 1986 |
-| WebKit | 10 s | 1212 / **2340** | 452 / 651 | 669 / 1219 |
-| WebKit | 12 s | 487 / **1066** | 609 / **1085** | 854 / 1673 |
+| Chromium | 3 s | 200 / 219 | 212 / 240 | 840 / 1788 |
+| Chromium | 10 s | 1281 / **2079** | 300 / 403 | 1785 / 2079 |
+| Chromium | 12 s | 301 / 398 | 266 / 399 | 791 / 1397 |
+| Firefox | 3 s | 239 / **2565** | 253 / 272 | 639 / 1729 |
+| Firefox | 10 s | 417 / **1940** | 275 / 428 | 846 / 1780 |
+| Firefox | 12 s | 382 / 474 | 384 / 453 | 1432 / 2096 |
+| Firefox | 30 s | – | 489 / 554 | 1533 / 1997 |
+| WebKit | 3 s | 295 / 447 | 437 / 665 | 1298 / 1889 |
+| WebKit | 10 s | 1212 / **2340** | 811 / **1088** | 1309 / 2119 |
+| WebKit | 12 s | 487 / **1066** | 821 / **1085** | 1397 / 1894 |
 
 - **The first run failed:** 12 of 72 samples were over 1.0 s. At a takeover the newest checkpoint still waited for the
   silent slot's own report, and the relay did not count it again without that slot. A player back just after the takeover
   waited for the next checkpoint, up to 2.5 s.
 - **The relay now counts open checkpoints again after a takeover for silence** (PR #54). **The second run passed:** 72 of
   72, the worst 671 ms.
-- **The third run failed.** Firefox was over the limits for the wait, which ADR-0039 has set since. One WebKit sample
-  needed 1085 ms from open to control, over the 1.0 s of this ADR; the other 23 needed 861 ms at most. The cause is not
-  known, and the limit stays. It is open as [FL-041](../plan/BACKLOG-v0.1.md#follow-ups); ADR-0039 ("The WebKit sample over
-  1.0 s") says what is known.
+- **The third run (`1f492f6`) failed:** Firefox was over the limits for the wait, and one WebKit sample needed 1085 ms from
+  open to control. ADR-0039 has its figures and the fix for Firefox.
+- **The fourth run failed on three WebKit samples only:** 1088, 1085 and 1028 ms from open to control. The limit stays.
+  The likely cause is the test browser's slow drawing, see [FL-041](../plan/BACKLOG-v0.1.md#follow-ups). Every wait for the
+  socket was inside its limit, in all three browsers, and no 3 s drop ended in a takeover.
 - **Firefox does delay new sockets after failures.** How much, and what the client does about it, is in ADR-0039. The
-  player sees "Reconnecting…" for all of it. Chromium and WebKit do not: 2.0 s at worst in the third run.
-- **Under ADR-0034's proxy B** (no limit, 3 samples per row) the worst control times were 0.7 s in Chromium and 10.3 s in
-  WebKit in the third run, and 2.5 s in Firefox in the second.
+  player sees "Reconnecting…" for all of it.
+- **Under ADR-0034's proxy B** (no limit, 3 samples per row, fourth run) the worst control times were 1.3 s in Chromium,
+  4.1 s in Firefox (after 30 s; 2.9 s after shorter drops) and 13.9 s in WebKit.
 
 ## Revisit when
 

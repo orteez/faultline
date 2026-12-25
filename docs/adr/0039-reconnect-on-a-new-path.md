@@ -360,9 +360,8 @@ needed 861 ms at most.
 - **The 1050 ms of experiment 2** did not come back: in the same run, Firefox needed 507 ms at most after 3, 10 and 12 s.
   That fits the load as its cause, but with this sample beside it, one clean run does not settle it.
 
-**So the cause is unknown, the limit stays, and the run counts as failed.** It is open as
-[FL-041](../plan/BACKLOG-v0.1.md#follow-ups). PR C makes the tool record when the hand-back reaches the page, and which
-checkpoint it was for. PR C may change these times a little, since it changes when players return relative to the takeover.
+**The limit stays, and the run counts as failed.** It is open as [FL-041](../plan/BACKLOG-v0.1.md#follow-ups), with the likely
+cause that PR C's hand-back times point to.
 
 ### PR C: the amended rule
 
@@ -416,13 +415,28 @@ For all three steps:
 Keeping only `online` is not safe: in the reviewer's model, 37% of the 3 s drops after a 12 s outage that `online` ended were
 over the limit. The relay's route can stay. **Until PR C is merged, the client is not deployed from `main`.**
 
+### Result of PR C (#66, commit `eb77e29`; step 1 on `f2f6afa`, the same code)
+
+| Step | End of block → open, median / worst | AI takeovers | Result |
+| --- | --- | --- | --- |
+| 1: 40 s and 3 s, 8 each | 3 s: 771 / 988. 40 s: 9512 / 11052 | 0 of 8 after 3 s | passed |
+| 2: 30 s and 3 s, 5 each | 3 s: 1101 / 1359. 30 s: 3215 / 5976 | 0 of 5 after 3 s | passed |
+| 2: 60 s and 3 s, 3 each | 3 s: 915 / 1196. 60 s: 4949 / 9093 | 0 of 3 after 3 s | passed |
+| 3: full run, Firefox | 3 s: 639 / 1729. 10 s: 846 / 1780. 12 s: 1432 / 2096. 30 s: 1533 / 1997 | 0 of 8 after 3 s | passed |
+| 3: full run, Chromium and WebKit | 2119 at worst | 0 of 16 after 3 s | **3 WebKit samples over the control limit** |
+
+- **The wait is fixed.** Step 3 counts as failed because of the WebKit samples, which is the one exception above (FL-041).
+- **Step 3 did not test the case PR B broke.** By chance, every 30 s return in Firefox was on `/ws`, so none of the eight 3 s
+  drops followed a return on a new path. Steps 1 and 2 did: 12 of their 16, 1196 ms at worst.
+- **Deviation:** the project owner merged #66 after steps 1 and 2, while step 3 was running.
+
 ### Not verified
 
 - Real networks: loopback only, without TLS or a proxy. This includes real loss of DNS, where the entry's key changes from
   the address to the host name.
 - How often players lose the connection for 20 s or more.
-- The amended rule in long matches, in a full run, and with the `online` event in a real browser. The runs above had 400
-  turns and few samples.
+- The amended rule with the `online` event in a real browser, and a short drop after a return on a new path in a long
+  Firefox match.
 
 ## Revisit when
 
