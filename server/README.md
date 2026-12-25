@@ -31,7 +31,7 @@ FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, throwaway keys
 
 `/ws/<n>` is the same endpoint as `/ws` (ADR-0039, WIRE.md §1): a proxy or allow-list in front of the relay must pass
 `/ws/*`. **Deploy the relay before the client** that uses it. In the other order players still get in, only sometimes one
-retry later.
+retry later. A proxy that stops serving `/ws/*` during a match costs a player who had returned on such a path about 30 s.
 
 ## Relay model (server-ordered lockstep)
 

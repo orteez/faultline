@@ -64,3 +64,11 @@ Capacity check: all 40 v0.1.0 prototype tickets (203 pts) are complete. Ready fo
 
 `FL-003 → FL-004 → FL-013 → FL-015 → FL-016 → FL-017 → FL-018 → FL-034 (gate measurement)`
 Parallel lanes from day 1: render (FL-024→027), UX (FL-029→031), OPS (FL-014, FL-032→033), art (FL-040).
+
+## Follow-ups
+
+Found after the v0.1 tickets were done, and not counted in the summary above.
+
+| ID | Title | WS | Status | Done when |
+|---|---|---|---|---|
+| FL-041 | WebKit: 1085 ms from open to control after a 12 s drop, limit 1000 ms ([ADR-0036](../adr/0036-keep-the-running-sim-across-a-socket-drop.md), [ADR-0039](../adr/0039-reconnect-on-a-new-path.md)) | NET | to do | the cause is known, from the hand-back times the drop tool will record, and a full run has no sample over the limit |

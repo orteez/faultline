@@ -67,6 +67,16 @@ pnpm --filter @faultline/determinism-e2e measure:rejoin-drop --max-outside-cpu 0
 pnpm --filter @faultline/determinism-e2e measure:rejoin-drop --smoke                 # checks the tool: 1 minute
 ```
 
+The quick run of ADR-0039 for repeated drops in Firefox, about 8 minutes:
+
+```sh
+pnpm --filter @faultline/determinism-e2e measure:rejoin-drop --browsers firefox --turns 400 --drops 40,3 --samples 8 --proxy-samples 0
+```
+
+Every 3 s sample must be inside its limits, with no AI takeover, and at least 6 of the 8 must follow a return on a new
+path (`previousPath`; the summary counts them). With fewer and nothing else failed, the run decides nothing and is
+repeated.
+
 A page holds slot 0 of one live bot match and stays open. Its relay socket goes through a TCP proxy on port 18892
 (`proxy.ts`); the bots connect to the relay directly. For each sample the proxy closes its listener and destroys the
 page's connection, and after the drop it listens again on the same port. So new sockets are refused by the system, on
@@ -79,12 +89,13 @@ The tool exits non-zero if any sample could not be taken, is not the kept-sim pa
 | Limit                           | Drop        | Browsers                            |
 | ------------------------------- | ----------- | ----------------------------------- |
 | Open → control, at most 1 s     | 3, 10, 12 s | All                                 |
+| Open → control, at most 1 s     | 30 s        | Firefox                             |
 | Block end → open, at most 3.5 s | 3 s         | All                                 |
 | Block end → open, at most 6 s   | 10, 12 s    | All                                 |
 | Block end → open, at most 8 s   | 30 s        | Firefox (not sampled in the others) |
-| Open → control: recorded only   | 30 s        | Firefox                             |
 
-The block end → open limits are for the worst sample; they are in `limits.ts`.
+Any other drop given with `--drops`, such as 40 s, has no limit and is only recorded. The block end → open limits are
+for the worst sample; they are in `limits.ts`.
 
 | Option              | Default                   | `--smoke`  |                                                                                  |
 | ------------------- | ------------------------- | ---------- | -------------------------------------------------------------------------------- |
@@ -116,8 +127,12 @@ through `performance.timeOrigin`. They are printed per sample, then as median an
 | Field                                 | Meaning                                                                             |
 | ------------------------------------- | ----------------------------------------------------------------------------------- |
 | `openAfterBlockMs`                    | End of the block to the open of the socket that succeeded: the client's retry wait. |
+| `path`, `previousPath`                | `/ws` or `new`: of that socket, and of the one with the last `welcome` before it    |
 | `levelMs`                             | That open until the sim is level                                                    |
-| `controlMs`                           | That open until the order has run. **At most 1000**                                 |
+| `controlMs`                           | That open until the order has run. **At most 1000**, at the drops with a limit      |
+| `claims`                              | Checkpoints reported from that open until the slot came back, and when              |
+| `handBackMs`, `handBackTick`          | That open until the sim got the turn that gave the slot back, and that turn         |
+| `firstOrderMs`                        | That open until the first order left the page                                       |
 | `missedTurns`, `historyTurns`, `from` | What the sim lacked at the open, what arrived, and what the page asked from         |
 | `rebuilds`                            | Rebuilds posted to the sim worker: must be 0                                        |
 | `tookOver`                            | The AI got the slot. Sure after 12 s, never after 3 s, either way after 10 s        |

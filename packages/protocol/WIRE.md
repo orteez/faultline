@@ -17,9 +17,10 @@ One WebSocket per player. Two frame kinds are used:
 - **Binary frames** carry the hot path (commands, turns, hashes, pings). Exactly one message per frame.
 
 The URL is `/ws?match=ID`. The relay serves the same endpoint, with the same handler and frames, on a second path,
-`/ws/<n>?match=ID`, and does not read `n` (ADR-0039). A client uses it only in turn with `/ws`, with an `n` it has not
-used before, so that a browser does not hold the attempt back for earlier failures. An older relay may refuse it (404):
-that costs a retry, never the connection.
+`/ws/<n>?match=ID`, and does not read `n` (ADR-0039). A client uses it with an `n` it has not used before, so that a
+browser does not hold the attempt back for earlier failures. It never depends on it alone: it uses `/ws` until a `welcome`
+has come on a new path, and comes back to `/ws` when new paths stop working. An older relay may refuse the new path
+(404): that costs waiting, never the connection.
 
 There is one optional parameter:
 
