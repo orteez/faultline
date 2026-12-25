@@ -8,6 +8,7 @@
   [ADR-0010](0010-netcode-transport-relay.md) §4, [ADR-0028](0028-match-tickets-and-session-identity.md) §3,
   [ADR-0029](0029-checkpoints-snapshot-trust-desync-response.md) §8,
   [ADR-0030](0030-relay-match-lifecycle.md), [ADR-0032](0032-ai-execution-tiers.md).
+  §4 and "Measured" are amended by [ADR-0039](0039-reconnect-on-a-new-path.md).
   Number 0035 is reserved for a shelved draft on batching history turns.
 
 ## Context
@@ -406,7 +407,8 @@ old tool. Its waits below are therefore wrong, and are to be replaced after the 
   72, the worst 671 ms.
 - **The third run failed.** Firefox was over the limits for the wait, which ADR-0039 has set since. One WebKit sample
   needed 1085 ms from open to control, over the 1.0 s of this ADR; the other 23 needed 861 ms at most. The cause is not
-  known, and the limit stays. ADR-0039 ("The WebKit sample over 1.0 s") says what is known and what happens next.
+  known, and the limit stays. It is open as [FL-041](../plan/BACKLOG-v0.1.md#follow-ups); ADR-0039 ("The WebKit sample over
+  1.0 s") says what is known.
 - **Firefox does delay new sockets after failures.** How much, and what the client does about it, is in ADR-0039. The
   player sees "Reconnecting…" for all of it. Chromium and WebKit do not: 2.0 s at worst in the third run.
 - **Under ADR-0034's proxy B** (no limit, 3 samples per row) the worst control times were 0.7 s in Chromium and 10.3 s in
