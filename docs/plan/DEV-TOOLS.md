@@ -88,5 +88,6 @@ palettes, team colours, toon ramps and VFX tokens in `src/`. Import the tokens f
 | Relay loadgen (ADR-0025) | `cd server && go run ./cmd/loadgen --inprocess --matches 20 --duration 2s --json` (capacity & netem soak) |
 | Client | `pnpm dev`: playable 1v1 demo at http://localhost:5173 (`?map=sunlit-canyon&leader=terra&ai=terraformer&perf`, `?replay=1` plays the FLR2 replay last opened from history or a file) |
 | Fuzzing (ADR-0022) | `fast-check` properties run inside `pnpm test` (`protocol`, `map`, `devkit`); Go fuzzers: `cd server && go test -fuzz=FuzzDecodeBody ./internal/protocol` |
+| Real-relay browser tests, locally | `pnpm --filter @faultline/determinism-e2e test:real-relay:parallel`: the whole suite in three groups at once, each with its own api, relay and client (`E2E_GROUPS=2` on a small machine; arguments go to Playwright, e.g. `--project=firefox`). CI runs `test:real-relay` in shards |
 | Render bench (ADR-0024) | `pnpm --filter @faultline/determinism-e2e test -- --project=chromium test/bench-render.spec.ts` (`?bench=units300`, exports `artifacts/render-bench/chromium.json`) |
 | Dev container / VS Code | `.devcontainer/devcontainer.json` (Node 22, pnpm, Go 1.24); `.vscode/` has extensions, format-on-save and launch configs (client in Chrome, Go relay) |
