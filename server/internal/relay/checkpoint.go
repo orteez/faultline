@@ -40,8 +40,8 @@ func (r *Room) ReportHash(id PlayerID, h protocol.Hash) ([]Event, error) {
 	}
 	if s.ai {
 		// Not a vote; a matching recent checkpoint hands the slot back.
-		_ = r.claimLocked(id, s, h.Tick, h.StateHash)
-		return nil, nil
+		evs, _ := r.claimLocked(id, s, h.Tick, h.StateHash)
+		return evs, nil
 	}
 	cp := r.checkpointLocked(h.Tick)
 	if _, ok := cp.reports[id]; ok {
@@ -164,8 +164,7 @@ func (r *Room) judgeLocked(tick uint32) []Event {
 			evs = append(evs, r.divergeLocked(PlayerID(id), tick)...)
 		}
 	}
-	r.settleLocked(tick, want)
-	return evs
+	return append(evs, r.settleLocked(tick, want)...)
 }
 
 // lateReportLocked handles a report on an already judged checkpoint.
@@ -197,29 +196,53 @@ func (r *Room) noContestLocked(tick uint32, hs []protocol.PlayerHash) []Event {
 func (r *Room) divergeLocked(id PlayerID, tick uint32) []Event {
 	s := r.slots[id]
 	s.locked = s.diverged
-	s.diverged = true
-	s.minCatchUp, s.claim = tick, nil
+	s.diverged, s.mustRebuild = true, true
 	var evs []Event
 	if !s.ai {
 		evs = append(evs, r.takeoverLocked(id, "desync"))
 	}
+	return append(evs, r.resyncLocked(id, s, tick)...)
+}
+
+// resyncLocked has the client rebuild from tick 0. Only a checkpoint from tick on
+// can hand control back.
+func (r *Room) resyncLocked(id PlayerID, s *slot, tick uint32) []Event {
+	s.minCatchUp, s.claim = tick, nil
 	if !s.connected {
-		return evs
+		return nil
 	}
-	s.rebuilding = true
-	return append(evs, ResyncEvent{Player: id, CatchUp: CatchUp{CurrentTurn: r.nextTurn}})
+	s.rebuilding, s.servedFrom = true, 0
+	return []Event{ResyncEvent{Player: id, CatchUp: CatchUp{CurrentTurn: r.nextTurn}}}
+}
+
+// wrongClaimLocked answers an AI-held slot's claim that differs from the judged
+// hash with one resync per hand-back (ADR-0036 §2). A claim is not a vote, so
+// diverged and locked stay as they are: the only voter left may be lying.
+func (r *Room) wrongClaimLocked(id PlayerID, s *slot, tick uint32) []Event {
+	if s.mustRebuild {
+		return nil
+	}
+	s.mustRebuild = true
+	return r.resyncLocked(id, s, tick)
 }
 
 // settleLocked applies a judged hash to waiting claims.
-func (r *Room) settleLocked(tick, hash uint32) {
+func (r *Room) settleLocked(tick, hash uint32) (evs []Event) {
 	for i, s := range r.slots {
-		if c := s.claim; c != nil && c.Tick == tick {
-			s.claim = nil
-			if c.StateHash == hash && s.ai && !s.locked {
-				r.handBackLocked(PlayerID(i), s)
-			}
+		c := s.claim
+		if c == nil || c.Tick != tick {
+			continue
+		}
+		s.claim = nil
+		switch {
+		case !s.ai || s.locked:
+		case c.StateHash == hash:
+			r.handBackLocked(PlayerID(i), s)
+		default:
+			evs = append(evs, r.wrongClaimLocked(PlayerID(i), s, tick)...)
 		}
 	}
+	return evs
 }
 
 func (r *Room) takeoverLocked(id PlayerID, reason string) Event {
@@ -241,7 +264,7 @@ func (r *Room) levelLocked(s *slot, tick uint32) {
 }
 
 func (r *Room) handBackLocked(id PlayerID, s *slot) {
-	s.ai = false
+	s.ai, s.mustRebuild = false, false
 	s.lastSeen = r.clock.Now()
 	r.system = append(r.system, protocol.Command{
 		Kind: protocol.KindPlayerControl, Player: protocol.SystemPlayer, Body: []byte{uint8(id), protocol.ControlHuman},
@@ -249,18 +272,19 @@ func (r *Room) handBackLocked(id PlayerID, s *slot) {
 }
 
 // claimLocked hands an AI-held slot back if (tick, hash) matches the judged
-// value of a recent checkpoint, now or once it is judged.
-func (r *Room) claimLocked(id PlayerID, s *slot, tick, hash uint32) error {
+// value of a recent checkpoint, now or once it is judged. The events are for the
+// claimant if it is wrong, and for other claimants that this claim settles.
+func (r *Room) claimLocked(id PlayerID, s *slot, tick, hash uint32) ([]Event, error) {
 	if s.locked || !s.connected || r.phase != PhaseRunning || tick%r.cfg.HashInterval != 0 ||
 		tick > r.nextTurn || tick < s.minCatchUp || r.nextTurn-tick > r.cfg.CatchUpWindow {
-		return ErrNotCaughtUp
+		return nil, ErrNotCaughtUp
 	}
 	if cp := r.checkpoints[tick]; cp != nil && cp.judged {
 		if cp.hash != hash {
-			return ErrNotCaughtUp
+			return r.wrongClaimLocked(id, s, tick), ErrNotCaughtUp
 		}
 		r.handBackLocked(id, s)
-		return nil
+		return nil, nil
 	}
 	s.claim = &protocol.Hash{Tick: tick, StateHash: hash}
 	// A briefly disconnected human is still a voter.
@@ -270,25 +294,30 @@ func (r *Room) claimLocked(id PlayerID, s *slot, tick, hash uint32) error {
 		cp.judged, cp.hash = true, hash
 		cp.reports[id] = hash
 		r.judged = max(r.judged, tick)
-		r.settleLocked(tick, hash)
+		var evs []Event
+		if s.servedFrom > 0 {
+			r.stats.KeptUnvoted++
+			evs = append(evs, KeptUnvotedEvent{Player: id, Tick: tick})
+		}
+		return append(evs, r.settleLocked(tick, hash)...), nil
 	}
-	return nil
+	return nil, nil
 }
 
 // CaughtUp is a returning client's claim that it is level with the match.
 // Control returns only if the hash matches the judged checkpoint. A slot the
 // AI does not hold is left alone.
-func (r *Room) CaughtUp(id PlayerID, tick, hash uint32) error {
+func (r *Room) CaughtUp(id PlayerID, tick, hash uint32) ([]Event, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s, err := r.get(id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	s.lastSeen = r.clock.Now()
 	r.levelLocked(s, tick)
 	if !s.ai {
-		return nil
+		return nil, nil
 	}
 	return r.claimLocked(id, s, tick, hash)
 }

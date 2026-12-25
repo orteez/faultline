@@ -53,7 +53,7 @@ func (m *holdMatch) hash(id PlayerID, tick uint32) []Event {
 func (m *holdMatch) reload(id PlayerID) {
 	m.t.Helper()
 	m.r.Disconnect(id)
-	c, err := m.r.Rejoin(resume(m.tokens[id]))
+	c, err := m.r.Rejoin(resume(m.tokens[id]), 0)
 	if err != nil {
 		m.t.Fatal(err)
 	}
@@ -148,9 +148,9 @@ func TestResultHoldEndsWithTheRebuild(t *testing.T) {
 		"nothing":        {func(*holdMatch) {}, 30 * time.Second},
 		"tick 0 hash":    {func(m *holdMatch) { m.hash(1, 0) }, 30 * time.Second},
 		"old checkpoint": {func(m *holdMatch) { m.hash(1, 450) }, 30 * time.Second},
-		"old caughtUp":   {func(m *holdMatch) { _ = m.r.CaughtUp(1, 450, 450) }, 30 * time.Second},
+		"old caughtUp":   {func(m *holdMatch) { _, _ = m.r.CaughtUp(1, 450, 450) }, 30 * time.Second},
 		"checkpoint":     {func(m *holdMatch) { m.hash(1, 600) }, 10 * time.Second},
-		"caughtUp":       {func(m *holdMatch) { _ = m.r.CaughtUp(1, 600, 600) }, 10 * time.Second},
+		"caughtUp":       {func(m *holdMatch) { _, _ = m.r.CaughtUp(1, 600, 600) }, 10 * time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newHoldMatch(t, 2)

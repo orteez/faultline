@@ -53,10 +53,16 @@ FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, throwaway keys
   player until `caughtUp` returns control (`mode = 0`) in-TURN. `TakeoverEvent` is kept for logging
   only; the legacy JSON `takeover` message is no longer broadcast. The hidden-tab case is covered
   because the relay clock never waits for anyone.
-- **Reconnect (ADR-0034):** the relay keeps no simulation state and passes none between clients. `hello.resume` needs
-  the `resumeToken` from the last `welcome`; the reply is always `welcome`, `resumeState` (`data: null`), then every
-  turn from 0, which the client runs to rebuild the match. A desync resync and a spectator join are the same, the
-  latter up to the delayed position. An AI-held slot returns on `caughtUp`, or on a `HASH`, that matches a checkpoint at
+- **Reconnect (ADR-0034, ADR-0036):** the relay keeps no simulation state and passes none between clients.
+  `hello.resume` needs the `resumeToken` from the last `welcome`; the reply is always `welcome`, `resumeState`
+  (`data: null`), then every turn from 0, which the client runs to rebuild the match. A desync resync and a spectator
+  join are the same, the latter up to the delayed position. A client that still holds its sim adds `&from=F` to the URL
+  and gets the turns from `F` only (WIRE.md §1). The relay ignores `from` for a slot marked `mustRebuild`: it lost a
+  vote, or claimed a hash other than the judged one, and has not had control back since.
+- **Wrong claims (ADR-0036 §2):** an AI-held slot whose `HASH` or `caughtUp` differs from the judged hash is resynced
+  from 0, once per hand-back. A claim is not a vote, so it never counts towards a lock and no `desync` is sent. With
+  every human AI-held, the first claim is believed; `faultline_relay_kept_unvoted_total` counts, with a log line, those
+  from a client that kept its sim. An AI-held slot returns on `caughtUp`, or on a `HASH`, that matches a checkpoint at
   most 100 ticks behind the live turn. Older clients may still send `snapshotUpload` or `snapshotRejected`; both are
   ignored.
 - **Handshake:** the upgrade request and then `hello` each have 15 s to arrive. A lossy path needs seconds of TCP
@@ -87,7 +93,7 @@ FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, throwaway keys
   need a `spectate` ticket and are 30 s delayed. Without keys (`FAULTLINE_DEV_INSECURE=1`) anyone may join and the
   first joiner's `hello.descriptor` is used, or `/ws?match=ID&players=2|4|6` sizes a stand-in.
 - **Metrics:** `GET /metrics` exposes rooms by state, endings by reason, sockets, turns, desyncs, rejected hashes,
-  short checkpoints, spool depth and age, and upload failures.
+  short checkpoints, kept sims believed unjudged, spool depth and age, and upload failures.
 - **Rate limits:** per-player token bucket (20 cmd/s sustained, burst 40), at most 16 commands per
   player per turn, `targetTick` at most 40 ticks ahead, body at most 512 B, binary frame at most
   64 KiB. A text frame over 64 KiB is dropped unread; over 4 MiB it closes the socket (the limit leaves room for an

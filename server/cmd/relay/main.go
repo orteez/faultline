@@ -176,6 +176,7 @@ func (rs *relayServer) writeMetrics(w io.Writer) {
 	metric("desyncs_total", "counter", "Total desync events detected.", m.DesyncsTotal)
 	metric("hashes_rejected_total", "counter", "HASH reports for a tick that cannot be a checkpoint.", m.RejectedHashes)
 	metric("checkpoints_short_total", "counter", "Checkpoints judged with fewer reports than connected humans.", m.ShortCheckpoints)
+	metric("kept_unvoted_total", "counter", "Claims from a kept sim believed with nobody to judge them.", m.KeptUnvoted)
 	metric("rooms", "gauge", "Rooms by lifecycle state.", nil)
 	for _, s := range []struct {
 		state string

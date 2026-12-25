@@ -87,12 +87,18 @@ Chromium on a laptop:
 **A client will never load simulation state that came from another client. Every online resume, resync and spectate
 rebuilds tick 0 from the match descriptor and runs the relay's turn log.**
 
+*Amended 2026-12-24 by [ADR-0036](0036-keep-the-running-sim-across-a-socket-drop.md).* After a socket drop without a
+reload, a client may keep its own running sim and get only the turns it missed.
+
 1. **Relay.** It stops sending `snapshotRequest`, refuses `snapshotUpload` and keeps no snapshots. `resumeState` always
    has `data: null`, `tick: 0` and `hash: 0`, followed by every turn from 0. That path exists today for matches with no
    snapshot yet. Spectators get turns up to their delayed position.
+   *Amended 2026-12-24 by ADR-0036.* The turns start at the client's `from`, if it sends a valid one and its slot need
+   not rebuild.
 2. **Client.** Online code never passes received bytes to `deserializeSimState`. If `data` is not null, it answers
    `snapshotRejected`. An older relay then falls back to older snapshots and finally to tick 0.
 3. **Hand-back is unchanged.** `caughtUp` must still match a judged checkpoint, so a wrong rebuild never gets control.
+   *Amended 2026-12-24 by ADR-0036.* The first wrong claim since the last hand-back also triggers a resync from tick 0.
 4. **`FLS1` stays for local use:** replay seeking, and the state attached to desync reports. A client loads only
    snapshots it made itself. `stateHash()` stays a desync detector and is not described as tamper protection.
 5. **New fields** need no trust decision, because no peer data is loaded. Two tests guard this (see Verification).

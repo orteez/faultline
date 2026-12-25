@@ -46,8 +46,9 @@ type outFrame struct {
 // move to another turn position, or a close.
 type outItem struct {
 	frames []outFrame
-	// replay: after the frames the turns 0 .. upTo-1 follow (a catch-up).
+	// replay: after the frames the turns from .. upTo-1 follow (a catch-up).
 	replay bool
+	from   uint32
 	upTo   uint32
 	close  websocket.StatusCode // 0 keeps the socket open
 	reason string
@@ -181,7 +182,7 @@ func (c *conn) writer(ctx context.Context, turns func(dst []protocol.Turn, from,
 				}
 			}
 			if it.replay {
-				next = 0
+				next = it.from
 			}
 			if it.close != 0 {
 				c.close(it.close, it.reason)

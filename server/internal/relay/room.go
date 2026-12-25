@@ -177,6 +177,10 @@ type slot struct {
 	ai        bool
 	diverged  bool // was resynced once
 	locked    bool // stays with the AI
+	// mustRebuild: the sim the client holds is not to be trusted, so it is sent
+	// every turn again. Only a hand-back clears it.
+	mustRebuild bool
+	servedFrom  uint32 // turn the last resume or resync started at
 	// rebuilding: the client was sent turns to run again and has not yet shown
 	// that it is level with the match (see levelLocked).
 	rebuilding bool
@@ -219,6 +223,7 @@ type Stats struct {
 	Desyncs          uint64
 	RejectedHashes   uint64
 	ShortCheckpoints uint64 // judged with fewer reports than connected humans
+	KeptUnvoted      uint64 // claims from a kept sim believed with nobody to judge them
 }
 
 // Room is one match. All methods are safe for concurrent use.
@@ -465,12 +470,24 @@ func newResumeToken() (string, [32]byte, error) {
 }
 
 // CatchUp is what a resumed, resynced or spectating client needs: a welcome,
-// and turns 0 .. CurrentTurn-1, from which it builds the match itself. The relay
-// holds no simulation state, so none can reach another client (ADR-0034). The
-// turns are read from the log as they are sent (TurnsFrom).
+// and turns From .. CurrentTurn-1. From is 0, from which the client builds the
+// match itself, unless it kept the sim that ran the turns before From
+// (ADR-0036). The relay holds no simulation state, so none can reach another
+// client (ADR-0034). The turns are read from the log as they are sent
+// (TurnsFrom).
 type CatchUp struct {
 	Welcome     protocol.Welcome
+	From        uint32
 	CurrentTurn uint32
+}
+
+// servedFrom is where the turns for a client asking for from start, out of
+// current turns: a claim to be ahead gets everything.
+func servedFrom(from, current uint32) uint32 {
+	if from > current {
+		return 0
+	}
+	return from
 }
 
 // TurnsFrom appends the sent turns from, from+1, ... to dst, stopping before to
@@ -496,8 +513,9 @@ func (r *Room) TurnsFrom(dst []protocol.Turn, from, to uint32) []protocol.Turn {
 
 // Rejoin seats a returning player. The resume token names the slot;
 // hello.PlayerID is ignored. A new token is issued, and the presented one
-// stays valid until Confirm.
-func (r *Room) Rejoin(h protocol.Hello) (CatchUp, error) {
+// stays valid until Confirm. from is the first turn the client has not received,
+// 0 if it has no sim.
+func (r *Room) Rejoin(h protocol.Hello, from uint32) (CatchUp, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if reason := protocol.CheckVersions(h.Versions(), r.versions); reason != "" {
@@ -529,7 +547,11 @@ func (r *Room) Rejoin(h protocol.Hello) (CatchUp, error) {
 	if r.botHost == id {
 		r.botHost = noHost // the new connection has not been told; choose again
 	}
-	return CatchUp{Welcome: r.welcomeLocked(uint8(id), token, 0), CurrentTurn: r.nextTurn}, nil
+	s.servedFrom = servedFrom(from, r.nextTurn)
+	if s.mustRebuild {
+		s.servedFrom = 0
+	}
+	return CatchUp{Welcome: r.welcomeLocked(uint8(id), token, 0), From: s.servedFrom, CurrentTurn: r.nextTurn}, nil
 }
 
 // Confirm retires the previous resume token once the client has spoken on its
@@ -543,7 +565,7 @@ func (r *Room) Confirm(id PlayerID) {
 }
 
 // SpectatorCatchUp returns the view delayTicks behind the live turn.
-func (r *Room) SpectatorCatchUp(delayTicks uint32) (CatchUp, error) {
+func (r *Room) SpectatorCatchUp(delayTicks, from uint32) (CatchUp, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	switch r.phase {
@@ -556,7 +578,7 @@ func (r *Room) SpectatorCatchUp(delayTicks uint32) (CatchUp, error) {
 	if r.nextTurn > delayTicks {
 		cutoff = r.nextTurn - delayTicks
 	}
-	return CatchUp{Welcome: r.welcomeLocked(SpectatorPlayerID, "", 0), CurrentTurn: cutoff}, nil
+	return CatchUp{Welcome: r.welcomeLocked(SpectatorPlayerID, "", 0), From: servedFrom(from, cutoff), CurrentTurn: cutoff}, nil
 }
 
 // Touch records liveness for any inbound message (ping, hash, submit, ...).

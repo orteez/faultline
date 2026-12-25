@@ -2,6 +2,8 @@ package relay
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -105,14 +107,17 @@ func TestMajorityResyncsOutlierThenLocksIt(t *testing.T) {
 	if got := control(run(r, clk, 1)); len(got) != 1 || got[0] != [2]byte{3, protocol.ControlAI} {
 		t.Fatalf("control = %v", got)
 	}
+	if s := r.slots[3]; !s.mustRebuild {
+		t.Fatal("a lost vote must set mustRebuild")
+	}
 	// A matching checkpoint from before the divergence does not hand back.
-	if err := r.CaughtUp(3, 10, 1); !errors.Is(err, ErrNotCaughtUp) {
+	if _, err := r.CaughtUp(3, 10, 1); !errors.Is(err, ErrNotCaughtUp) {
 		t.Fatalf("stale caughtUp: %v", err)
 	}
-	if err := r.CaughtUp(3, 20, 9); !errors.Is(err, ErrNotCaughtUp) {
+	if _, err := r.CaughtUp(3, 20, 9); !errors.Is(err, ErrNotCaughtUp) {
 		t.Fatalf("wrong hash: %v", err)
 	}
-	if err := r.CaughtUp(3, 20, 2); err != nil {
+	if _, err := r.CaughtUp(3, 20, 2); err != nil {
 		t.Fatal(err)
 	}
 	if got := control(run(r, clk, 9)); len(got) != 1 || got[0] != [2]byte{3, protocol.ControlHuman} {
@@ -123,7 +128,7 @@ func TestMajorityResyncsOutlierThenLocksIt(t *testing.T) {
 		t.Fatal("second divergence should still resync")
 	}
 	run(r, clk, 1)
-	if err := r.CaughtUp(3, 30, 3); !errors.Is(err, ErrNotCaughtUp) {
+	if _, err := r.CaughtUp(3, 30, 3); !errors.Is(err, ErrNotCaughtUp) {
 		t.Fatalf("locked slot handed back: %v", err)
 	}
 	r.End(protocol.EndRelayShutdown)
@@ -172,33 +177,33 @@ func TestResumeTokens(t *testing.T) {
 	for _, bad := range []string{"", "00112233445566778899aabbccddeeff"} {
 		h := resume(bad)
 		h.PlayerID = 0 // ignored
-		if _, err := r.Rejoin(h); !errors.Is(err, protocol.RejectBadResumeToken) {
+		if _, err := r.Rejoin(h, 0); !errors.Is(err, protocol.RejectBadResumeToken) {
 			t.Fatalf("token %q: %v", bad, err)
 		}
 	}
-	second, err := r.Rejoin(resume(first))
+	second, err := r.Rejoin(resume(first), 0)
 	if err != nil || second.Welcome.PlayerID != 1 {
 		t.Fatalf("%+v %v", second.Welcome, err)
 	}
 	// The welcome was lost: the previous token still works.
-	third, err := r.Rejoin(resume(first))
+	third, err := r.Rejoin(resume(first), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Rejoin(resume(second.Welcome.ResumeToken)); !errors.Is(err, protocol.RejectBadResumeToken) {
+	if _, err := r.Rejoin(resume(second.Welcome.ResumeToken), 0); !errors.Is(err, protocol.RejectBadResumeToken) {
 		t.Fatalf("superseded token: %v", err)
 	}
 	r.Confirm(1)
-	if _, err := r.Rejoin(resume(first)); !errors.Is(err, protocol.RejectBadResumeToken) {
+	if _, err := r.Rejoin(resume(first), 0); !errors.Is(err, protocol.RejectBadResumeToken) {
 		t.Fatalf("old token after confirm: %v", err)
 	}
 	run(r, clk, 12000) // ten minutes later
-	if _, err := r.Rejoin(resume(third.Welcome.ResumeToken)); err != nil {
+	if _, err := r.Rejoin(resume(third.Welcome.ResumeToken), 0); err != nil {
 		t.Fatal(err)
 	}
 	bad := resume(third.Welcome.ResumeToken)
 	bad.SimVersion = 99
-	if _, err := r.Rejoin(bad); !errors.Is(err, protocol.RejectSimMismatch) {
+	if _, err := r.Rejoin(bad, 0); !errors.Is(err, protocol.RejectSimMismatch) {
 		t.Fatal(err)
 	}
 }
@@ -215,14 +220,14 @@ func TestHandBackWithoutSnapshot(t *testing.T) {
 		r.Disconnect(1)
 		run(r, clk, 30)
 		report(t, r, 30, 3)
-		c, err := r.Rejoin(resume(token))
+		c, err := r.Rejoin(resume(token), 0)
 		if err != nil || c.Welcome.StartTick != 0 || c.CurrentTurn != 30 {
 			t.Fatalf("rejoin %+v %v", c, err)
 		}
 		if viaHash {
 			_, err = r.ReportHash(1, protocol.Hash{Tick: 30, StateHash: 3})
 		} else {
-			err = r.CaughtUp(1, 30, 3)
+			_, err = r.CaughtUp(1, 30, 3)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -242,10 +247,10 @@ func TestHandBackWaitsForJudgement(t *testing.T) {
 	openGate(t, r)
 	r.Disconnect(1)
 	run(r, clk, 20)
-	if _, err := r.Rejoin(resume(token)); err != nil {
+	if _, err := r.Rejoin(resume(token), 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.CaughtUp(1, 20, 5); err != nil {
+	if _, err := r.CaughtUp(1, 20, 5); err != nil {
 		t.Fatal(err)
 	}
 	if got := control(run(r, clk, 1)); len(got) != 0 {
@@ -391,7 +396,7 @@ func TestLifecycleDeadlines(t *testing.T) {
 }
 
 func TestSpectatorCatchUp(t *testing.T) {
-	if _, err := NewRoom("u", Config{}, NewFakeClock(t0)).SpectatorCatchUp(10); !errors.Is(err, ErrNotStarted) {
+	if _, err := NewRoom("u", Config{}, NewFakeClock(t0)).SpectatorCatchUp(10, 0); !errors.Is(err, ErrNotStarted) {
 		t.Fatal(err)
 	}
 	r, clk := newStartedRoom(t, 2, Config{HashInterval: 5})
@@ -400,14 +405,14 @@ func TestSpectatorCatchUp(t *testing.T) {
 		run(r, clk, 5)
 		report(t, r, tick, tick, tick)
 	}
-	c, err := r.SpectatorCatchUp(4)
+	c, err := r.SpectatorCatchUp(4, 0)
 	if err != nil || c.CurrentTurn != 6 || c.Welcome.StartTick != 0 || c.Welcome.PlayerID != SpectatorPlayerID || c.Welcome.ResumeToken != "" {
 		t.Fatalf("%+v %v", c, err)
 	}
 	if len(r.TurnsFrom(make([]protocol.Turn, 0, 8), 0, 6)[2].Commands) != 1 {
 		t.Fatal("turn 2 is empty")
 	}
-	c, _ = r.SpectatorCatchUp(999)
+	c, _ = r.SpectatorCatchUp(999, 0)
 	if c.CurrentTurn != 0 {
 		t.Fatalf("%+v", c)
 	}
@@ -418,5 +423,248 @@ func TestPlayerLogBudget(t *testing.T) {
 	mustSubmit(t, r, 0, 1, cmd(protocol.KindStop, 1, 1, 0))
 	if _, err := r.Submit(0, protocol.Submit{TargetTick: 1, Commands: []protocol.Command{cmd(7, 1, 1, 0)}}); !errors.Is(err, ErrLogFull) {
 		t.Fatal(err)
+	}
+}
+
+// resyncs counts the resync events in evs.
+func resyncs(evs []Event) (n int) {
+	for _, e := range evs {
+		if _, ok := e.(ResyncEvent); ok {
+			n++
+		}
+	}
+	return n
+}
+
+// claimant is a 1v1 in which the AI holds player 1, who has resumed.
+type claimant struct {
+	r     *Room
+	clk   *FakeClock
+	token string
+}
+
+func newClaimant(t *testing.T) *claimant {
+	t.Helper()
+	clk := NewFakeClock(t0)
+	r := NewRoom("m", Config{HashInterval: 10, SilenceTimeout: 500 * time.Millisecond}, clk)
+	mustJoin(t, r)
+	c := &claimant{r: r, clk: clk, token: mustJoin(t, r).ResumeToken}
+	openGate(t, r)
+	c.rejoin(t)
+	return c
+}
+
+// rejoin drops player 1 until the AI has taken over, then resumes.
+func (c *claimant) rejoin(t *testing.T) {
+	t.Helper()
+	c.r.Disconnect(1)
+	run(c.r, c.clk, 20)
+	cu, err := c.r.Rejoin(resume(c.token), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.token = cu.Welcome.ResumeToken
+	if !c.r.slots[1].ai {
+		t.Fatal("no takeover")
+	}
+}
+
+// next runs to the following checkpoint and returns its tick.
+func (c *claimant) next() uint32 {
+	run(c.r, c.clk, int(10-c.r.NextTurn()%10))
+	return c.r.NextTurn()
+}
+
+// claim sends player 1's hash for tick, as a HASH or as caughtUp, with player 0's
+// report before or after it, and returns everything that happened.
+func (c *claimant) claim(t *testing.T, tick, hash, truth uint32, viaHash, judgedFirst bool) (evs []Event) {
+	t.Helper()
+	if judgedFirst {
+		evs = append(evs, report(t, c.r, tick, truth)...)
+	}
+	var got []Event
+	var err error
+	if viaHash {
+		got, err = c.r.ReportHash(1, protocol.Hash{Tick: tick, StateHash: hash})
+	} else {
+		got, err = c.r.CaughtUp(1, tick, hash)
+		if refused := judgedFirst && hash != truth; refused != errors.Is(err, ErrNotCaughtUp) {
+			t.Fatalf("caughtUp: %v", err)
+		}
+		err = nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs = append(evs, got...)
+	if !judgedFirst {
+		if resyncs(got) != 0 {
+			t.Fatal("resynced before the checkpoint was judged")
+		}
+		evs = append(evs, report(t, c.r, tick, truth)...)
+	}
+	return evs
+}
+
+// ADR-0036 §2, every row but the resume.
+func TestMustRebuild(t *testing.T) {
+	for _, viaHash := range []bool{false, true} {
+		for _, judgedFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("viaHash=%v,judgedFirst=%v", viaHash, judgedFirst), func(t *testing.T) {
+				c := newClaimant(t)
+				s := c.r.slots[1]
+				tick := c.next()
+				evs := c.claim(t, tick, 9, 3, viaHash, judgedFirst)
+				rs := resyncOf(evs)
+				if resyncs(evs) != 1 || rs.Player != 1 || rs.CatchUp.CurrentTurn != tick {
+					t.Fatalf("events = %+v", evs)
+				}
+				if !s.mustRebuild || !s.rebuilding || s.diverged || s.locked || s.claim != nil || s.minCatchUp != tick {
+					t.Fatalf("slot = %+v", s)
+				}
+				if c.r.Stats().Desyncs != 0 || len(c.r.desyncs) != 0 || len(evs) != 1 {
+					t.Fatalf("a claim is not a vote: %+v", evs)
+				}
+				// Mark set: refused silently.
+				if evs = c.claim(t, c.next(), 9, 3, viaHash, judgedFirst); len(evs) != 0 {
+					t.Fatalf("second wrong claim: %+v", evs)
+				}
+				if !s.ai || !s.mustRebuild {
+					t.Fatalf("slot = %+v", s)
+				}
+				// Only the hand-back clears the mark, and allows one more resync.
+				c.claim(t, c.next(), 3, 3, viaHash, judgedFirst)
+				if s.ai || s.mustRebuild {
+					t.Fatalf("not handed back: %+v", s)
+				}
+				run(c.r, c.clk, 1)
+				c.rejoin(t)
+				if evs = c.claim(t, c.next(), 9, 3, viaHash, judgedFirst); resyncs(evs) != 1 {
+					t.Fatalf("after a hand-back: %+v", evs)
+				}
+			})
+		}
+	}
+}
+
+// A claimant that dropped before the judgement is not resynced, but keeps the
+// mark for its next resume.
+func TestWrongClaimOfADroppedClientKeepsTheMark(t *testing.T) {
+	c := newClaimant(t)
+	tick := c.next()
+	if _, err := c.r.CaughtUp(1, tick, 9); err != nil {
+		t.Fatal(err)
+	}
+	c.r.Disconnect(1)
+	if evs := report(t, c.r, tick, 3); len(evs) != 0 {
+		t.Fatalf("events = %+v", evs)
+	}
+	if s := c.r.slots[1]; !s.mustRebuild || s.rebuilding {
+		t.Fatalf("slot = %+v", s)
+	}
+}
+
+// ADR-0036 §2: the only voter may lie. However often the honest player returns,
+// they lose control and get one rebuild, and nothing else.
+func TestLyingRivalCannotLockOrWin(t *testing.T) {
+	c := newClaimant(t)
+	s := c.r.slots[1]
+	var all []Event
+	for i := range 4 {
+		if i > 0 {
+			c.rejoin(t)
+		}
+		for range 3 {
+			tick := c.next()
+			all = append(all, c.claim(t, tick, tick, tick+1, true, true)...)
+		}
+	}
+	if n := resyncs(all); n != 1 || len(all) != 1 {
+		t.Fatalf("%d resyncs in %+v", n, all)
+	}
+	if s.diverged || s.locked || !s.ai {
+		t.Fatalf("slot = %+v", s)
+	}
+	// The rival claims the win. The honest player still counts.
+	run(c.r, c.clk, 1)
+	if _, err := c.r.ReportResult(0, claim(c.r.NextTurn(), 0, 7)); err != nil {
+		t.Fatal(err)
+	}
+	end := endOf(run(c.r, c.clk, 1000))
+	if end == nil || end.Reason != protocol.EndUnresolved || end.WinnerTeam != -1 {
+		t.Fatalf("end = %+v", end)
+	}
+}
+
+// ADR-0036 §1: the relay starts at from unless the slot is marked, and for a
+// spectator only up to the delayed position.
+func TestResumeFrom(t *testing.T) {
+	c := newClaimant(t)
+	at := func(from uint32) CatchUp {
+		t.Helper()
+		c.r.Disconnect(1)
+		cu, err := c.r.Rejoin(resume(c.token), from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.token = cu.Welcome.ResumeToken
+		return cu
+	}
+	n := c.r.NextTurn()
+	for from, want := range map[uint32]uint32{0: 0, 1: 1, n - 1: n - 1, n: n, n + 1: 0, math.MaxUint32: 0} {
+		if cu := at(from); cu.From != want || cu.CurrentTurn != n {
+			t.Fatalf("from %d of %d: %+v", from, n, cu)
+		}
+	}
+	// A resync lost with the socket still forces a rebuild: only a hand-back
+	// clears the mark.
+	tick := c.next()
+	if evs := c.claim(t, tick, 9, 3, false, true); resyncs(evs) != 1 {
+		t.Fatalf("events = %+v", evs)
+	}
+	for range 2 {
+		if cu := at(tick); cu.From != 0 {
+			t.Fatalf("marked slot: %+v", cu)
+		}
+	}
+	tick = c.next()
+	c.claim(t, tick, 3, 3, false, true)
+	if cu := at(tick); cu.From != tick {
+		t.Fatalf("after the hand-back: %+v", cu)
+	}
+	for from, want := range map[uint32]uint32{3: 3, tick - 8: tick - 8, tick - 7: 0} {
+		if cu, err := c.r.SpectatorCatchUp(8, from); err != nil || cu.From != want {
+			t.Fatalf("spectator from %d at %d: %+v %v", from, tick-8, cu, err)
+		}
+	}
+}
+
+// ADR-0036 §2: with every human AI-held the first to return is believed. The
+// relay counts it when that client kept its sim.
+func TestKeptUnvotedCounter(t *testing.T) {
+	for _, from := range []uint32{0, 5} {
+		clk := NewFakeClock(t0)
+		r := NewRoom("m", Config{HashInterval: 10, SilenceTimeout: 500 * time.Millisecond}, clk)
+		mustJoin(t, r)
+		token := mustJoin(t, r).ResumeToken
+		openGate(t, r)
+		run(r, clk, 10)
+		r.Disconnect(0)
+		r.Disconnect(1)
+		run(r, clk, 20)
+		if _, err := r.Rejoin(resume(token), from); err != nil {
+			t.Fatal(err)
+		}
+		evs, err := r.CaughtUp(1, 30, 3)
+		if err != nil || r.slots[1].ai {
+			t.Fatalf("not believed: %v %v", err, evs)
+		}
+		want := uint64(0)
+		if from > 0 {
+			want = 1
+		}
+		if got := r.Stats().KeptUnvoted; got != want || len(evs) != int(want) {
+			t.Fatalf("from %d: counted %d, events %+v", from, got, evs)
+		}
 	}
 }
