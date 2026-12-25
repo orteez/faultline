@@ -296,12 +296,24 @@ export async function launchLobby(
   for (const [i, client] of clients.entries()) {
     await client.modal.getByLabel("Leader").selectOption(leaders[i]);
   }
+  const readyTops = () =>
+    Promise.all(
+      clients.map(async (c) => (await c.modal.getByRole("button", { name: "Ready", exact: true }).boundingBox())?.y),
+    );
+  const topsBeforeBots = await readyTops();
   for (const [i, bot] of bots.entries()) {
     const slot = clients.length + i + 1;
     const difficulty = host.modal.getByLabel(`Bot difficulty for slot ${slot}`);
     await difficulty.selectOption(bot);
     await difficulty.locator("xpath=..").getByRole("button", { name: "Add bot" }).click();
     await expect(host.modal.getByText(`${slot} · Team 2 · Bot (${bot})`)).toBeVisible();
+  }
+  if (bots.length > 0) {
+    for (const client of clients) {
+      await expect(client.modal.getByText(/ · Team 2 · Bot \(/)).toHaveCount(bots.length);
+    }
+    // A slot that fills must not move the buttons below it: a click under way would miss them.
+    expect(await readyTops(), "Ready stays where it was").toEqual(topsBeforeBots);
   }
   // A pick clears `ready`, so everyone picks before anyone readies.
   const leaderName = (id: string) => new RegExp(`· ${id} ·`, "i");
