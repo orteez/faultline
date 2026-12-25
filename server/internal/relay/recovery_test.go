@@ -298,8 +298,12 @@ func TestBotSlotsAndClaimOnce(t *testing.T) {
 	if _, err := r.Join(hello(), 0); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := r.Join(hello(), 0); err != nil {
+		t.Fatalf("second claim before the client has spoken: %v", err)
+	}
+	r.Confirm(0)
 	if _, err := r.Join(hello(), 0); !errors.Is(err, protocol.RejectSlotClaimed) {
-		t.Fatalf("second claim: %v", err)
+		t.Fatalf("claim once confirmed: %v", err)
 	}
 	openGate(t, r)
 }

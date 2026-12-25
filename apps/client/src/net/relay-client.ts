@@ -41,7 +41,12 @@ const SILENCE_CHECK_MS = 1000;
 const LATE_CHECK_MS = 1000;
 /** Spectators get no pings, and no turns for up to 30 s, so they ask for a frame themselves. */
 const SPECTATOR_PING_AFTER_MS = 2000;
-/** How long a reconnect may take to reach `welcome`: the first, second and later attempt in a row to hang. */
+/**
+ * How long a first join is retried, from `connect()` (ADR-0037 §2). The ticket was signed before that, so it has expired
+ * by then; this client's clock is not asked.
+ */
+export const FIRST_JOIN_LIMIT_MS = 60_000;
+/** How long an attempt may take to reach `welcome`: the first, second and later attempt in a row to hang. */
 export const ATTEMPT_LIMITS_MS: readonly number[] = [5000, 10_000, 15_000];
 const SLOW_RETRY_AFTER_MS = 30_000;
 /** After this many failed ticket refreshes in a row, reconnect anyway and let the relay answer. */
@@ -422,6 +427,8 @@ export class RelayClient {
   private askedFrom = 0;
   /** A `welcome` whose `resumeState` has not arrived: without one, a `resumeState` is a resync. */
   private welcomed = false;
+  /** This socket has had its `welcome`, and the token is stored. */
+  private maySend = false;
   /** We sent `from`: the first turn will tell whether the relay used it. */
   private undecided: ResumeStateControlMessage | null = null;
   /** Never goes down, so that no path can loop (ADR-0036 §3). */
@@ -437,7 +444,10 @@ export class RelayClient {
   private lastFrameAtMs = 0;
   private lastCheckAtMs = 0;
   private attemptTimer: unknown = null;
-  /** Reconnect attempts in a row that reached no `welcome` in time. */
+  /** Ends a first join that has had no `welcome` in FIRST_JOIN_LIMIT_MS. */
+  private joinTimer: unknown = null;
+  private joinStartedAtMs = 0;
+  /** Attempts in a row that reached no `welcome` in time. */
   private hungAttempts = 0;
   private helloReady = false;
   private refreshFailures = 0;
@@ -528,7 +538,16 @@ export class RelayClient {
 
   /** The browser is online again: try now, also in place of an attempt that may be hanging. */
   networkBackOnline(): void {
-    if (this.closedByUser || this.rejected || this.ended || !this.isReconnecting) return;
+    const joining = this.joinTimer !== null;
+    if (this.closedByUser || this.rejected || this.ended || !(this.isReconnecting || joining)) return;
+    if (joining) {
+      // This is a retry, also in place of the first attempt.
+      if (this._reconnectAttempt === 0) {
+        this._reconnectAttempt = 1;
+        this.disconnectedAtMs = this.now();
+      }
+      this.setState("reconnecting");
+    }
     this.cancelReconnectTimer();
     this.dropSocket("network back");
     this.attemptReconnect();
@@ -545,6 +564,7 @@ export class RelayClient {
     this.cancelReconnectTimer();
     this.closedByUser = false;
     this.rejected = false;
+    this.startJoinTimer();
     this.openSocket();
   }
 
@@ -604,6 +624,7 @@ export class RelayClient {
   close(clearStorage = false): void {
     this.closedByUser = true;
     this.cancelReconnectTimer();
+    this.cancelJoinTimer();
     this.isReconnecting = false;
     this.awaitingResume = false;
     if (clearStorage) {
@@ -674,9 +695,10 @@ export class RelayClient {
     // After a failure the sim is not worth keeping.
     this.askedFrom = this.isReconnecting && this.failures === 0 ? this.nextTick : 0;
     this.welcomed = false;
+    this.maySend = false;
     this.undecided = null;
     const url = buildRelaySocketUrl(this.opts.relayUrl, this.opts.matchId, this.askedFrom);
-    this.setState(this.isReconnecting ? "reconnecting" : "connecting");
+    this.setState(this.isReconnecting || this._reconnectAttempt > 0 ? "reconnecting" : "connecting");
 
     const ws = this.createSocket(url);
     ws.binaryType = "arraybuffer";
@@ -750,10 +772,36 @@ export class RelayClient {
     ws.close(1000, reason);
   }
 
+  /** A first join is retried until its limit; a reconnect has none. */
+  private startJoinTimer(): void {
+    if (this.hasWelcomed || !this.autoReconnect || this.joinTimer !== null) return;
+    this.joinStartedAtMs = this.now();
+    this._reconnectAttempt = 0;
+    this.hungAttempts = 0;
+    this.joinTimer = this.setTimer(() => {
+      this.joinTimer = null;
+      this.abandonJoin();
+    }, FIRST_JOIN_LIMIT_MS);
+  }
+
+  private cancelJoinTimer(): void {
+    if (this.joinTimer === null) return;
+    this.clearTimer(this.joinTimer);
+    this.joinTimer = null;
+  }
+
+  /** The first join is out of time. The stored session stays: a reload tries the ticket again. */
+  private abandonJoin(): void {
+    this.closedByUser = true;
+    this.cancelReconnectTimer();
+    this.cancelJoinTimer();
+    this.dropSocket("could not join in time");
+    this.setState("closed");
+  }
+
   private startAttemptTimer(): void {
     this.cancelAttemptTimer();
-    // A first join has nothing to lose by waiting.
-    if (!this.hasWelcomed) return;
+    if (!this.autoReconnect) return;
     const limit = ATTEMPT_LIMITS_MS[Math.min(this.hungAttempts, ATTEMPT_LIMITS_MS.length - 1)] as number;
     this.attemptTimer = this.setTimer(() => {
       this.attemptTimer = null;
@@ -806,7 +854,7 @@ export class RelayClient {
   }
 
   private handleUnexpectedClose(): void {
-    if (this.closedByUser || this.rejected || this.ended || !this.hasWelcomed || !this.autoReconnect) {
+    if (this.closedByUser || this.rejected || this.ended || !this.autoReconnect) {
       if (this._state !== "rejected") {
         this.setState("closed");
       }
@@ -815,7 +863,9 @@ export class RelayClient {
     if (this._reconnectAttempt === 0) this.disconnectedAtMs = this.now();
     const delayMs = this.retryDelayMs();
     this._reconnectAttempt += 1;
-    this.expectResume();
+    // A first join sends the same `hello` again: with no `welcome` there is no token to resume with.
+    if (this.hasWelcomed) this.expectResume();
+    else this.setState("reconnecting");
     this.reconnectTimer = this.setTimer(() => {
       this.reconnectTimer = null;
       this.attemptReconnect();
@@ -832,6 +882,11 @@ export class RelayClient {
 
   private attemptReconnect(): void {
     if (this.closedByUser || this.rejected) return;
+    // The join timer may be late, in a page that was frozen.
+    if (this.joinTimer !== null && this.now() - this.joinStartedAtMs >= FIRST_JOIN_LIMIT_MS) {
+      this.abandonJoin();
+      return;
+    }
     if (this.opts.role === "spectator" && this.opts.refreshTicket) {
       void this.refreshAndReconnect(this.opts.refreshTicket);
     } else {
@@ -896,6 +951,7 @@ export class RelayClient {
         }
         const reconnected = this.hasWelcomed;
         this.hasWelcomed = true;
+        this.cancelJoinTimer();
         this.welcomed = true;
         this._playerId = welcome.playerId;
         this._inputDelayTicks = welcome.inputDelayTicks;
@@ -922,6 +978,9 @@ export class RelayClient {
             this.storage,
           );
         }
+        // The token is stored, so the relay may retire what came before it. The PING tells it so at once.
+        this.maySend = true;
+        this.sendHeartbeat();
         this.setState("connected");
         if (this.setupHash !== null && this._highestTurnTick < 0) this.sendHash(0, this.setupHash);
         if (this.result) this.sendJson(this.result);
@@ -932,15 +991,18 @@ export class RelayClient {
       }
       case "reject": {
         const reject = msg as unknown as RejectMessage;
+        // A ticket that expired while we retried: a refresh of the page cannot help.
+        const tooLate = !this.hasWelcomed && this._reconnectAttempt > 0 && reject.reason === "bad_token";
         this.rejected = true;
         this.closedByUser = true;
         this.cancelReconnectTimer();
         this.cancelAttemptTimer();
+        this.cancelJoinTimer();
         this.stopWatching();
         // A draining relay still resumes running rooms, so keep the session for that case.
         if (reject.reason !== "server_draining") clearActiveMatch(this.storage);
         this.setState("rejected");
-        this.opts.onReject?.(reject, rejectReasonMessage(reject.reason));
+        this.opts.onReject?.(reject, tooLate ? "Could not join in time." : rejectReasonMessage(reject.reason));
         // The sim is still broken and nothing will rebuild it: the way out has to be on screen.
         if (this.recovering) this.giveUp();
         break;
@@ -1095,14 +1157,18 @@ export class RelayClient {
     }
   }
 
+  /**
+   * Nothing but `hello` goes out before this socket's `welcome` has arrived and its token is stored: any message lets the
+   * relay retire the credential we would need if `welcome` were lost (ADR-0037 §1).
+   */
   private sendBinary(bytes: Uint8Array): boolean {
-    if (!this.socket || this.socket.readyState !== READY_STATE_OPEN) return false;
+    if (!this.maySend || !this.socket || this.socket.readyState !== READY_STATE_OPEN) return false;
     this.socket.send(bytes);
     return true;
   }
 
   private sendJson(payload: unknown): boolean {
-    if (!this.socket || this.socket.readyState !== READY_STATE_OPEN) return false;
+    if (!this.maySend || !this.socket || this.socket.readyState !== READY_STATE_OPEN) return false;
     this.socket.send(JSON.stringify(payload));
     return true;
   }

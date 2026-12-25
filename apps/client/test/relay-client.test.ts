@@ -27,7 +27,9 @@ import {
   type SocketLike,
   STALL_THRESHOLD_MS,
   type StorageLike,
+  saveActiveMatch,
 } from "../src/net/index.ts";
+import { type BootElement, joinStateText, showBootText } from "../src/ui/boot-screen.ts";
 
 class FakeSocket implements SocketLike {
   readonly url: string;
@@ -316,17 +318,17 @@ describe("RelayClient", () => {
 
     // Submit & Hash outbound
     expect(client.submit(7, [MOVE_CMD])).toBe(true);
-    const submitMsg = decodeMessage(ws.sent[1] as Uint8Array);
+    const submitMsg = decodeMessage(ws.sent[2] as Uint8Array);
     expect(submitMsg).toEqual({ type: MsgType.Submit, targetTick: 7, commands: [MOVE_CMD] });
 
     expect(client.sendHash(50, 0xabcdef12)).toBe(true);
-    const hashMsg = decodeMessage(ws.sent[2] as Uint8Array);
+    const hashMsg = decodeMessage(ws.sent[3] as Uint8Array);
     expect(hashMsg).toEqual({ type: MsgType.Hash, tick: 50, hash: 0xabcdef12 });
 
     // Heartbeat Ping -> Pong RTT
     clock = 1200;
     expect(client.sendHeartbeat()).toBe(true);
-    const sentPing = decodeMessage(ws.sent[3] as Uint8Array);
+    const sentPing = decodeMessage(ws.sent[4] as Uint8Array);
     expect(sentPing.type).toBe(MsgType.Ping);
     if (sentPing.type !== MsgType.Ping) return;
 
@@ -339,7 +341,7 @@ describe("RelayClient", () => {
 
     // Server Ping -> immediate Pong reply
     ws.emitBinary(encodeMessage({ type: MsgType.Ping, nonce: 77 }));
-    const autoPong = decodeMessage(ws.sent[4] as Uint8Array);
+    const autoPong = decodeMessage(ws.sent[5] as Uint8Array);
     expect(autoPong).toEqual({ type: MsgType.Pong, nonce: 77 });
 
     // Inbound Turn (both Uint8Array and ArrayBuffer)
@@ -493,7 +495,7 @@ describe("RelayClient", () => {
 
     // sendCaughtUp emits JSON control frame
     expect(client.sendCaughtUp(13, 0x55667788)).toBe(true);
-    expect(JSON.parse(sockets[2].sent[1] as string)).toEqual({
+    expect(JSON.parse(sockets[2].sent[2] as string)).toEqual({
       type: "caughtUp",
       tick: 13,
       hash: 0x55667788,
@@ -531,7 +533,7 @@ describe("RelayClient", () => {
     ws.emitJson(WELCOME_MSG);
 
     expect(client.sendQuickPing("terraform", 64, 96)).toBe(true);
-    expect(JSON.parse(ws.sent[1] as string)).toEqual({
+    expect(JSON.parse(ws.sent[2] as string)).toEqual({
       type: "quickPing",
       kind: "terraform",
       x: 64,
@@ -930,18 +932,20 @@ describe("RelayClient dead links and retries (ADR-0036 §4)", () => {
     expect(t.sockets[0]?.closeCalls).toHaveLength(1);
     expect(t.sockets[0]?.onclose).toBeNull();
     expect(t.botsStopped()).toBe(1);
-    // A player sends no ping of its own to ask for a frame.
-    expect(t.sockets[0]?.sent.filter((f) => typeof f !== "string")).toHaveLength(1);
+    // A player sends no ping of its own to ask for a frame: the one after `welcome`, and the PONG.
+    expect(t.sockets[0]?.sent.filter((f) => typeof f !== "string")).toHaveLength(2);
     t.untilNextSocket();
     expect(t.sockets).toHaveLength(2);
   });
 
   it("asks for a frame after 2 s of silence as a spectator, and abandons after 5 s", () => {
     const t = linked({ role: "spectator" });
-    t.clock.advance(1000);
-    expect(t.pings()).toBe(0);
+    // The one after `welcome`.
+    expect(t.pings()).toBe(1);
     t.clock.advance(1000);
     expect(t.pings()).toBe(1);
+    t.clock.advance(1000);
+    expect(t.pings()).toBe(2);
     t.clock.advance(3000);
     expect(t.client.state).toBe("reconnecting");
   });
@@ -951,7 +955,8 @@ describe("RelayClient dead links and retries (ADR-0036 §4)", () => {
     t.clock.advance(3000);
     t.clock.freeze(60_000);
     expect(t.client.state).toBe("connected");
-    expect(t.pings()).toBe(1);
+    // The one after `welcome`, and one for the late check.
+    expect(t.pings()).toBe(2);
     t.clock.advance(4000);
     expect(t.client.state).toBe("connected");
     t.clock.advance(1000);
@@ -1317,5 +1322,323 @@ describe("RelayClient helloAfter", () => {
     loaded(null);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(sent.map((s) => JSON.parse(s).type)).toEqual(["hello"]);
+  });
+});
+
+describe("RelayClient retries a first join (ADR-0037 §2)", () => {
+  function joining(opts: Partial<RelayClientOptions> = {}) {
+    const clock = createClock();
+    const started = clock.now();
+    const sockets: FakeSocket[] = [];
+    /** When each socket was opened, from `connect()`. */
+    const openedAt: number[] = [];
+    const states: string[] = [];
+    const rejects: string[] = [];
+    const turns: number[] = [];
+    let failures = 0;
+    const storage = createMemoryStorage();
+    const client = new RelayClient({
+      relayUrl: "ws://relay/ws",
+      matchId: "m1",
+      token: "tok",
+      simVersion: 5,
+      contentVersion: 1,
+      // Far from 0, like a real clock: an unset time must not pass for a recent one.
+      now: () => clock.now() + 1e12,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+      random: () => 0.5,
+      sessionStorage: storage,
+      createSocket: (url) => {
+        const s = new FakeSocket(url);
+        sockets.push(s);
+        openedAt.push(clock.now() - started);
+        return s;
+      },
+      onStateChange: (s) => states.push(s),
+      onReject: (_msg, friendly) => rejects.push(friendly),
+      onTurn: (t) => turns.push(t.tick),
+      onGaveUp: () => failures++,
+      ...opts,
+    });
+    client.connect();
+    const socket = () => sockets[sockets.length - 1] as FakeSocket;
+    /** Advances until the next socket is opened. */
+    const untilNextSocket = () => {
+      const count = sockets.length;
+      for (let ms = 0; sockets.length === count && ms < 10_000; ms += 50) clock.advance(50);
+      expect(sockets).toHaveLength(count + 1);
+    };
+    const welcome = () => {
+      socket().emitOpen();
+      socket().emitJson(WELCOME_MSG);
+    };
+    return {
+      client,
+      clock,
+      sockets,
+      socket,
+      openedAt,
+      states,
+      rejects,
+      turns,
+      storage,
+      failures: () => failures,
+      untilNextSocket,
+      welcome,
+    };
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const hello = (socket: FakeSocket) => JSON.parse(socket.sent[0] as string) as HelloMessage;
+  const types = (socket: FakeSocket) =>
+    socket.sent.map((f) => (typeof f === "string" ? JSON.parse(f).type : decodeMessage(f as Uint8Array).type));
+  /** Everything the sim and the player may have to say. */
+  const sayAll = (client: RelayClient) => [
+    client.sendHash(0, 7),
+    client.sendHash(50, 8),
+    client.submit(9, [MOVE_CMD]),
+    client.sendHeartbeat(),
+    client.sendCaughtUp(50, 8),
+    client.sendMatchResult({ tick: 50, winnerTeam: 0, reason: "elimination", hash: 8 }),
+    client.sendQuickPing("attack", 1, 2),
+    client.sendSnapshotRejected(50, 8),
+  ];
+
+  it("sends the same hello after a close before open, during helloAfter and after hello", async () => {
+    let loaded: (v: unknown) => void = () => {};
+    const helloAfter = new Promise((resolve) => {
+      loaded = resolve;
+    });
+    const t = joining({ helloAfter });
+    t.socket().emitClose();
+    expect(t.states).toEqual(["connecting", "reconnecting"]);
+    t.untilNextSocket();
+    t.socket().emitOpen();
+    t.socket().emitClose();
+    t.untilNextSocket();
+    t.socket().emitOpen();
+    loaded(null);
+    await settle();
+    t.socket().emitClose();
+    t.untilNextSocket();
+    t.socket().emitOpen();
+    await settle();
+
+    const [, waiting, third, fourth] = t.sockets as [FakeSocket, FakeSocket, FakeSocket, FakeSocket];
+    expect(waiting.sent).toEqual([]);
+    expect(fourth.sent).toEqual(third.sent);
+    expect(hello(fourth)).toMatchObject({ type: "hello", token: "tok" });
+    expect(hello(fourth)).not.toHaveProperty("resume");
+    expect(hello(fourth)).not.toHaveProperty("resumeToken");
+    expect(new Set(t.sockets.map((s) => s.url))).toEqual(new Set(["ws://relay/ws?match=m1"]));
+    expect(t.client.resuming).toBe(false);
+    expect(t.client.state).toBe("reconnecting");
+  });
+
+  it("drops hung attempts after 5, 10 and 15 s, and gives up 60 s after connect()", () => {
+    const t = joining();
+    t.clock.advance(59_999);
+    expect(t.openedAt).toEqual([0, 5700, 16_700, 33_700, 53_200]);
+    expect(t.sockets.map((s) => s.closeCalls.length)).toEqual([1, 1, 1, 1, 0]);
+    expect(t.states).not.toContain("closed");
+    t.clock.advance(1);
+    // The last attempt is cut off at 60 s too.
+    expect(t.socket().closeCalls).toHaveLength(1);
+    expect(t.client.state).toBe("closed");
+    t.clock.advance(120_000);
+    t.client.networkBackOnline();
+    expect(t.sockets).toHaveLength(5);
+    expect(t.states.filter((s) => s === "closed")).toHaveLength(1);
+    expect(t.failures()).toBe(0);
+  });
+
+  it("starts no attempt after 60 s", () => {
+    const t = joining();
+    for (let ms = 0; ms < 120_000; ms += 50) {
+      if (t.socket().readyState === 0) t.socket().emitClose();
+      t.clock.advance(50);
+    }
+    expect(t.openedAt.length).toBeGreaterThan(10);
+    expect(Math.max(...t.openedAt)).toBeLessThan(60_000);
+    expect(t.states.filter((s) => s === "closed")).toHaveLength(1);
+    expect(t.client.state).toBe("closed");
+  });
+
+  it.each([
+    "protocol_mismatch",
+    "sim_mismatch",
+    "content_mismatch",
+    "match_full",
+    "bad_token",
+    "match_not_found",
+    "setup_mismatch",
+    "slot_claimed",
+    "match_ended",
+    "server_draining",
+  ])("stops at once on %s", (reason) => {
+    const t = joining();
+    saveActiveMatch(
+      {
+        matchId: "m1",
+        relayUrl: "ws://relay/ws",
+        token: "tok",
+        playerId: -1,
+        simVersion: 5,
+        contentVersion: 1,
+        resumeToken: "",
+      },
+      t.storage,
+    );
+    t.socket().emitOpen();
+    t.socket().emitJson({ type: "reject", reason });
+    t.socket().emitClose();
+    t.clock.advance(120_000);
+    expect(t.sockets).toHaveLength(1);
+    expect(t.client.state).toBe("rejected");
+    expect(t.rejects).toEqual([rejectReasonMessage(reason)]);
+    // A draining relay has no such room, but the ticket may serve a reload.
+    expect(loadActiveMatch(t.storage) !== null).toBe(reason === "server_draining");
+  });
+
+  it("says it could not join in time for a bad_token after a retry", () => {
+    const t = joining();
+    t.socket().emitClose();
+    t.untilNextSocket();
+    t.socket().emitOpen();
+    t.socket().emitJson({ type: "reject", reason: "bad_token" });
+    expect(t.rejects).toEqual(["Could not join in time."]);
+    expect(t.client.state).toBe("rejected");
+  });
+
+  it("stores the token before its first send, a PING, and then resumes after a drop", () => {
+    const t = joining();
+    t.socket().emitOpen();
+    const ws = t.socket();
+    const storedAtSend: (string | undefined)[] = [];
+    const send = ws.send.bind(ws);
+    ws.send = (data) => {
+      storedAtSend.push(loadActiveMatch(t.storage)?.resumeToken);
+      send(data);
+    };
+    ws.emitJson({ ...WELCOME_MSG, resumeToken: "5ec4e7".padEnd(32, "0") });
+    expect(storedAtSend).toEqual(["5ec4e7".padEnd(32, "0")]);
+    expect(types(ws)).toEqual(["hello", MsgType.Ping]);
+    ws.emitClose();
+    t.untilNextSocket();
+    t.socket().emitOpen();
+    expect(hello(t.socket())).toMatchObject({ resume: true, resumeToken: "5ec4e7".padEnd(32, "0"), playerId: 1 });
+  });
+
+  it.each([
+    ["a first join", false],
+    ["a resume", true],
+  ])("sends nothing but hello until welcome on %s", (_name, resume) => {
+    const t = joining(resume ? { resume: true, resumeToken: "old", playerId: 1 } : {});
+    expect(sayAll(t.client)).not.toContain(true);
+    t.socket().emitOpen();
+    expect(sayAll(t.client)).not.toContain(true);
+    // Nor in answer to the relay.
+    t.socket().emitBinary(encodeMessage({ type: MsgType.Ping, nonce: 3 }));
+    expect(types(t.socket())).toEqual(["hello"]);
+    t.socket().emitJson(WELCOME_MSG);
+    // The tick-0 hash and the result are repeated.
+    expect(types(t.socket())).toEqual(["hello", MsgType.Ping, MsgType.Hash, "matchResult"]);
+    expect(sayAll(t.client)).not.toContain(false);
+    // A new socket is silent again.
+    t.socket().emitClose();
+    t.untilNextSocket();
+    t.socket().emitOpen();
+    expect(sayAll(t.client)).not.toContain(true);
+    expect(types(t.socket())).toEqual(["hello"]);
+  });
+
+  it("takes turn 0 after a retried first join without a failure", () => {
+    const t = joining();
+    t.socket().emitClose();
+    t.untilNextSocket();
+    t.welcome();
+    t.socket().emitBinary(encodeMessage({ type: MsgType.Turn, tick: 0, commands: [] }));
+    expect(t.turns).toEqual([0]);
+    expect(t.sockets).toHaveLength(2);
+    expect(t.client.state).toBe("connected");
+    expect(t.client.reconnectAttempts).toBe(0);
+    // The join's time limit ended with the welcome.
+    for (let i = 0; i < 70; i++) {
+      t.socket().emitBinary(encodeMessage({ type: MsgType.Ping, nonce: i }));
+      t.clock.advance(1000);
+    }
+    expect(t.client.state).toBe("connected");
+  });
+
+  it("retries at once when the browser is online again, also in place of the first attempt", () => {
+    const t = joining();
+    t.client.networkBackOnline();
+    expect(t.sockets).toHaveLength(2);
+    expect(t.sockets[0]?.closeCalls).toHaveLength(1);
+    expect(t.client.state).toBe("reconnecting");
+    t.socket().emitClose();
+    t.client.networkBackOnline();
+    expect(t.sockets).toHaveLength(3);
+    t.socket().emitOpen();
+    expect(hello(t.socket())).not.toHaveProperty("resume");
+  });
+
+  it("keeps the short delays after the browser is online again", () => {
+    const t = joining();
+    t.client.networkBackOnline();
+    t.socket().emitClose();
+    t.clock.advance(1000);
+    expect(t.sockets).toHaveLength(3);
+  });
+
+  it("cancels a pending retry on close()", () => {
+    const t = joining();
+    t.socket().emitClose();
+    t.client.close();
+    t.clock.advance(120_000);
+    expect(t.sockets).toHaveLength(1);
+    expect(t.states).toEqual(["connecting", "reconnecting", "closed"]);
+  });
+
+  it("puts the retry text and the way back up at the first retry", () => {
+    const appended: unknown[] = [];
+    const link = { href: "", textContent: "", style: { color: "" } };
+    const boot = {
+      textContent: "connecting",
+      append: (...nodes: unknown[]) => appended.push(...nodes),
+      ownerDocument: { createElement: () => link },
+    } as unknown as BootElement;
+    const t = joining({
+      onStateChange: (state) => {
+        const text = joinStateText(state);
+        if (text !== null) showBootText(boot, text, "http://game/?match=m1&relay=ws%3A%2F%2Fr&api=a");
+      },
+    });
+    expect(boot.textContent).toBe("connecting");
+    t.socket().emitClose();
+    expect(boot.textContent).toBe("Could not reach the match server yet. Trying again…");
+    expect(appended).toEqual(["\n", link]);
+    expect(link).toMatchObject({ href: "http://game/?api=a", textContent: "Back to the game" });
+  });
+
+  it("fetches a fresh ticket for each of a spectator's retries, for 60 s", async () => {
+    let issued = 0;
+    const t = joining({ role: "spectator", refreshTicket: async () => `fresh-${++issued}` });
+    const tokens: string[] = [];
+    for (let ms = 0; ms < 90_000; ms += 50) {
+      const ws = t.socket();
+      if (ws.readyState === 0) {
+        ws.emitOpen();
+        tokens.push(hello(ws).token);
+        ws.emitClose();
+      }
+      t.clock.advance(50);
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    expect(tokens.length).toBeGreaterThan(5);
+    expect(tokens).toEqual(["tok", ...tokens.slice(1).map((_, i) => `fresh-${i + 1}`)]);
+    expect(Math.max(...t.openedAt)).toBeLessThan(60_000);
+    expect(t.client.state).toBe("closed");
   });
 });

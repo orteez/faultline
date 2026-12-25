@@ -13,6 +13,7 @@ import { parseTimeParam } from "./replay/client-replay.ts";
 import type { ReplayMatch } from "./replay/flr.ts";
 import { createSimWorker, SimClient, type WorldInfo } from "./sim-client.ts";
 import { type LoadedMap, matchConfig, proposeDescriptor } from "./sim-config.ts";
+import { joinStateText, showBootText } from "./ui/boot-screen.ts";
 import type { CatchUpScreen } from "./ui/catch-up-screen.ts";
 import type { MatchMode } from "./ui/match-hud.ts";
 
@@ -205,7 +206,8 @@ async function resolveOnline(matchParamOrJoined: {
   matchMode: MatchMode;
 }): Promise<ResolvedBoot> {
   const { matchId, relayUrl } = matchParamOrJoined;
-  boot.textContent = `FAULTLINE · connecting to match ${matchId}…`;
+  const connectingText = `FAULTLINE · connecting to match ${matchId}…`;
+  boot.textContent = connectingText;
   const [{ RelayClient: RelayClientCtor, loadActiveMatch }, { OnlineSession: Session, matchEndMessage }] =
     await Promise.all([import("./net/relay-client.ts"), import("./net/online-session.ts")]);
 
@@ -255,6 +257,7 @@ async function resolveOnline(matchParamOrJoined: {
     refused = reject;
   });
   const handlers = session.handlers();
+  let joined = false;
   const relay = new RelayClientCtor({
     relayUrl,
     matchId,
@@ -269,12 +272,19 @@ async function resolveOnline(matchParamOrJoined: {
     descriptor: proposal,
     helloAfter: Promise.race([ready, new Promise((r) => setTimeout(r, HELLO_HOLD_MAX_MS))]),
     ...handlers,
-    onWelcome: (w) => welcomed(w),
+    onWelcome: (w) => {
+      // Takes a retry's text down again. Later reconnects are the catch-up screen's to show.
+      if (!joined) boot.textContent = connectingText;
+      joined = true;
+      welcomed(w);
+    },
     onReject: (msg, friendly) => {
       handlers.onReject?.(msg, friendly);
       refused(new Error(friendly));
     },
     onStateChange: (state) => {
+      const text = joined || resume ? null : joinStateText(state);
+      if (text !== null) showBootText(boot, text, location.href);
       if (state === "closed") refused(new Error("Could not reach the match server."));
     },
   });
@@ -370,16 +380,12 @@ let catchUpScreen: CatchUpScreen | undefined;
 function fail(err: unknown): void {
   catchUpScreen?.dispose();
   boot.hidden = false;
-  boot.textContent = `Failed to start: ${err instanceof Error ? err.message : String(err)}`;
-  if (isReplayMode || replayIdParam) {
-    const back = document.createElement("a");
-    const url = new URL(location.href);
-    for (const key of ["replay", "replayId", "t"]) url.searchParams.delete(key);
-    back.href = url.toString();
-    back.textContent = "Back to the game";
-    back.style.color = "inherit";
-    boot.append("\n", back);
-  }
+  const wayBack = isReplayMode || replayIdParam || matchParam;
+  showBootText(
+    boot,
+    `Failed to start: ${err instanceof Error ? err.message : String(err)}`,
+    wayBack ? location.href : undefined,
+  );
   console.error(err);
 }
 

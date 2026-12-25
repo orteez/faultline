@@ -154,8 +154,9 @@ type grant struct {
 	ExpiresAt  int64                     `json:"expiresAt"`
 }
 
-// playGrant signs a fresh play ticket. The relay seats each slot once, so
-// issuing again for the same member is harmless.
+// playGrant signs a fresh play ticket. A ticket claims only its own slot, and
+// none once the player there has spoken (ADR-0037), so issuing again for the
+// same member is harmless.
 func (s *Server) playGrant(accountID string, slot int, d *protocol.MatchDescriptor) (*grant, error) {
 	ticket, exp, err := s.tickets.SignPlay(accountID, slot, *d)
 	if err != nil {

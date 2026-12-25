@@ -90,8 +90,9 @@ func NewTicketSigner(key ed25519.PrivateKey, opts ...TicketOption) (*TicketSigne
 // PublicKey returns the key relays need to verify this signer's tickets.
 func (s *TicketSigner) PublicKey() ed25519.PublicKey { return s.key.Public().(ed25519.PublicKey) }
 
-// SignPlay issues a ticket that seats accountID in slot of d, once. It returns
-// the token and its expiry in Unix seconds.
+// SignPlay issues a ticket that seats accountID in slot of d, until the client
+// that holds the slot has spoken (ADR-0037). It returns the token and its expiry
+// in Unix seconds.
 func (s *TicketSigner) SignPlay(accountID string, slot int, d protocol.MatchDescriptor) (string, int64, error) {
 	if !humanSlot(d, slot) {
 		return "", 0, fmt.Errorf("%w: slot %d is not a human slot", ErrInvalidClaims, slot)

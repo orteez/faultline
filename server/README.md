@@ -89,7 +89,9 @@ FAULTLINE_DEV_INSECURE=1 go run ./cmd/api       # in memory, throwaway keys
 - **Recording:** the command log keeps every non-empty turn. At the end the result and replay are written to
   `RELAY_SPOOL_DIR`, then `POST /v1/matches/{id}/result` and `PUT /v1/replays/{id}` are retried with backoff until
   2xx or 409. The replay is gzipped FLR2 (`application/x-faultline-replay`, ADR-0027).
-- **Tickets (ADR-0028):** a ticket seats one account in one slot, once, and carries the match descriptor. Spectators
+- **Tickets (ADR-0028):** a ticket seats one account in one slot and carries the match descriptor. It can claim
+  that slot again (new resume token, old connection closed) until the client holding it has spoken: its first message
+  after `hello`, or a resume (ADR-0037). After that it gets `slot_claimed`. Spectators
   need a `spectate` ticket and are 30 s delayed. Without keys (`FAULTLINE_DEV_INSECURE=1`) anyone may join and the
   first joiner's `hello.descriptor` is used, or `/ws?match=ID&players=2|4|6` sizes a stand-in.
 - **Metrics:** `GET /metrics` exposes rooms by state, endings by reason, sockets, turns, desyncs, rejected hashes,
