@@ -1,7 +1,7 @@
 import { type FromWorker, SNAPSHOT_HEADER, SNAPSHOT_STRIDE, TICK_MS, type ToWorker } from "@faultline/sim";
 import { type HostEnv, SimHost } from "@faultline/sim/worker";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SimClient } from "../src/sim-client.ts";
+import { SimClient, TURN_BATCH } from "../src/sim-client.ts";
 
 interface Timer {
   id: number;
@@ -169,5 +169,44 @@ describe("SimClient render bridge (FL-024)", () => {
     expect(client.cur[0]).toBeGreaterThan(tickBefore);
     expect(client.pollShared()).toBe(false);
     client.dispose();
+  });
+});
+
+describe("SimClient turn batching", () => {
+  function recording() {
+    const posted: ToWorker[] = [];
+    const worker = { postMessage: (msg: ToWorker) => posted.push(msg), terminate() {}, onmessage: null };
+    const client = new SimClient({} as never, 0, { mode: "lockstep", worker: worker as unknown as Worker });
+    posted.length = 0;
+    return { client, posted };
+  }
+  /** Every turn tick in the order the worker would receive it, with the other messages in between. */
+  const order = (posted: ToWorker[]): (number | string)[] =>
+    posted.flatMap<number | string>((m) =>
+      m.type === "turns" ? m.turns.map((t) => t.tick) : m.type === "turn" ? [m.tick] : [m.type],
+    );
+  const range = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => from + i);
+
+  it("batches a resume's history, without reordering or holding back its last turn", () => {
+    const { client, posted } = recording();
+    client.rebuild(TURN_BATCH + 10);
+    for (const tick of range(0, TURN_BATCH + 9)) client.turn(tick, []);
+    expect(posted.map((m) => m.type)).toEqual(["restoreState", "turns"]);
+    client.turn(TURN_BATCH + 9, []);
+    // From the target on, each turn goes at once: it is live.
+    client.turn(TURN_BATCH + 10, []);
+    expect(posted.map((m) => m.type)).toEqual(["restoreState", "turns", "turns", "turn"]);
+    expect(order(posted)).toEqual(["restoreState", ...range(0, TURN_BATCH + 11)]);
+  });
+
+  it("sends waiting turns before anything else", () => {
+    const { client, posted } = recording();
+    client.rebuild(1000);
+    client.turn(0, []);
+    client.turn(1, []);
+    client.botHost(2, "easy");
+    client.turn(2, []);
+    client.rebuild(1200);
+    expect(order(posted)).toEqual(["restoreState", 0, 1, "botHost", 2, "restoreState"]);
   });
 });

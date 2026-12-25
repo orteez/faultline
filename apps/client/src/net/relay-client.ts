@@ -108,6 +108,8 @@ export interface ActiveMatchRecord {
   resumeToken: string;
   /** From an API grant, until the relay seats us. A development relay takes it as `hello.descriptor`. */
   descriptor?: MatchDescriptor;
+  /** The match's map, from the last `welcome`: a reload loads it before it asks for the turns. */
+  mapId?: string;
 }
 
 export interface DesyncReportTurn {
@@ -171,6 +173,11 @@ export interface RelayClientOptions {
   /** Sent on a first join; only an unverified development relay reads it (ADR-0026). */
   descriptor?: MatchDescriptor;
   autoReconnect?: boolean;
+  /**
+   * The open socket sends no `hello` before this settles. A resume's whole history follows `hello` at once, so whatever
+   * the game has yet to load is loaded first (the relay waits 15 s).
+   */
+  helloAfter?: Promise<unknown>;
   /** A new spectate ticket, asked for before each spectator reconnect: tickets expire in seconds (ADR-0028). */
   refreshTicket?: () => Promise<string>;
   createSocket?: (url: string) => SocketLike;
@@ -318,6 +325,7 @@ export function loadActiveMatch(storage?: StorageLike | null): ActiveMatchRecord
       contentVersion: rec.contentVersion >>> 0,
       resumeToken: rec.resumeToken,
       ...(rec.descriptor === undefined ? {} : { descriptor: validateDescriptor(rec.descriptor) }),
+      ...(typeof rec.mapId === "string" ? { mapId: rec.mapId } : {}),
     };
   } catch {
     return null;
@@ -575,7 +583,11 @@ export class RelayClient {
         playerId: playerId !== undefined && playerId !== null ? playerId : undefined,
         role: this.opts.role,
       });
-      ws.send(JSON.stringify(hello));
+      const send = () => {
+        if (this.socket === ws && ws.readyState === READY_STATE_OPEN) ws.send(JSON.stringify(hello));
+      };
+      if (this.opts.helloAfter) void this.opts.helloAfter.then(send, send);
+      else send();
     };
 
     ws.onmessage = (event) => {
@@ -704,6 +716,7 @@ export class RelayClient {
               simVersion: this.opts.simVersion,
               contentVersion: this.opts.contentVersion >>> 0,
               resumeToken: welcome.resumeToken,
+              mapId: welcome.descriptor.map.id,
             },
             this.storage,
           );

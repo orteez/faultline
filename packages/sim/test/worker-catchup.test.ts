@@ -352,6 +352,15 @@ describe("SimHost catch-up mode (ADR-0034 §6)", () => {
     expect(w.env.of("matchState").at(-1)).toMatchObject({ outcome: { reason: "timeout" }, catchingUp: true });
   });
 
+  it("says once that history is over, with the tick it ended at", () => {
+    const w = start();
+    w.flood(0, 400);
+    w.env.drain();
+    expect(w.env.of("historyEnd")).toEqual([{ type: "historyEnd", tick: 400 }]);
+    w.live(400, 420);
+    expect(w.env.of("historyEnd")).toHaveLength(1);
+  });
+
   it("starts over when a resume is resent in the middle of a catch-up", () => {
     const w = start();
     w.flood(0, 400);

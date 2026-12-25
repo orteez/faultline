@@ -157,3 +157,19 @@ describe("EntityInterpolator", () => {
     expect(it.x[0]).toBeCloseTo(6);
   });
 });
+
+describe("after a jump", () => {
+  it("forgets the old snapshots and schedule", () => {
+    const history = new SnapshotHistory();
+    const clock = new TickClock();
+    const snapshot = (tick: number) => Int32Array.of(tick, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    history.push(snapshot(10));
+    clock.onSnapshot(10, 1000);
+    history.reset();
+    clock.reset();
+    history.push(snapshot(5000));
+    clock.onSnapshot(5000, 2000);
+    const pair = history.sample(clock.renderTick(2000));
+    expect([pair.from[0], pair.to[0]]).toEqual([5000, 5000]);
+  });
+});

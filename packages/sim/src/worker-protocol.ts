@@ -194,6 +194,8 @@ export type ToWorker =
   | { type: "commands"; commands: Command[] }
   /** Lockstep mode: a server-ordered turn (may be empty). */
   | { type: "turn"; tick: number; commands: Command[] }
+  /** Lockstep mode: several turns at once, the same as that many `turn` messages (a resume's history). */
+  | { type: "turns"; turns: RecordedTurn[] }
   /** Input delay changed (relay hint, or a setting in single-player). */
   | { type: "inputDelay"; ticks: number }
   /**
@@ -299,6 +301,8 @@ export type FromWorker =
   | { type: "restored"; tick: number; hash: number; fastForwardTicks: number }
   /** The sim reached `catchUpTick`; `tick`/`hash` are the newest checkpoint at or before it. */
   | { type: "caughtUp"; tick: number; hash: number }
+  /** Catch-up mode (`catchingUp` match states) is over, at `tick`. Posted even when the match has ended. */
+  | { type: "historyEnd"; tick: number }
   | {
       type: "desyncDump";
       desyncTick: number;

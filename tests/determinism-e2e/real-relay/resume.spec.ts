@@ -1,6 +1,6 @@
 /** ADR-0034: every resume rebuilds tick 0 from the descriptor and runs the relay's turns. */
 import { expect, test } from "@playwright/test";
-import { Client, type ClientHook, expectInControl, launchLobby, metric, TICK_MS } from "./harness.ts";
+import { Client, type ClientHook, expectInControl, expectWorldShown, launchLobby, metric, TICK_MS } from "./harness.ts";
 
 /** Lets the test drop the page's relay socket without leaving the page. */
 function recordSockets(): void {
@@ -32,6 +32,7 @@ test("a rejoin rebuilds from tick 0: after F5, an AI takeover, a dropped socket 
       .toBe(false);
     await guest.waitForMatchTick(await host.tick());
     info.annotations.push({ type: "resume", description: `${label}: ${Date.now() - startedAt} ms` });
+    await expectWorldShown(host, guest, label);
     await expectInControl(host, guest, offset, label);
     expect(
       guest.resumeStates.map((s) => [s.tick, s.data]),

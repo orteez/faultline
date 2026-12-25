@@ -56,6 +56,16 @@ export class FreshDirtField {
     }
   }
 
+  /** Ends every fade at once. */
+  clear(): void {
+    for (const c of this.active) {
+      this.data[c] = 0;
+      this.activeFlag[c] = 0;
+    }
+    this.marked ||= this.active.length > 0;
+    this.active = [];
+  }
+
   /** Advance fades to `nowMs`. Returns true if any texel changed (re-upload needed). */
   update(nowMs: number): boolean {
     let changed = this.marked;

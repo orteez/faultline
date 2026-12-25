@@ -17,7 +17,8 @@ pnpm --filter @faultline/determinism-e2e measure:rejoin --browsers chromium --gr
 ```
 
 `--groups` is a comma-separated list of `<turns>:<samples>:<cpu>[:norender]`. The default is
-`30000:5:full,14400:3:full,14400:3:2core,14400:3:1core`. Matches run in real time (20 turns a second), so a group of
+`30000:5:full,14400:3:full,14400:3:2core,14400:3:1core`. `--max-outside-cpu 1` makes each sample wait until other processes use at most one CPU. A sample more than 10% past
+its target turn count is discarded, along with the rest of its group. Matches run in real time (20 turns a second), so a group of
 30,000 turns takes at least 25 minutes. `norender` draws no frames, to show what drawing costs.
 
 | `cpu`   | Browser process tree           |
@@ -31,7 +32,8 @@ single-threaded loop takes under each, so that a run can be compared with anothe
 
 ## Output
 
-A table on stdout and `../test-results/rejoin-budget/results-<time>.json` (not committed), with one record per sample.
+A table on stdout and `results/results-<time>.json` (not committed), with one record per sample. Keep the machine idle
+and check `load1` in each record: a sample taken under other load is not comparable.
 All times are milliseconds after socket open:
 
 | Field            | Moment                                                        |
@@ -40,6 +42,7 @@ All times are milliseconds after socket open:
 | `turnsDelivered` | The last turn of the history reaches the main thread          |
 | `caughtUp`       | The worker has run the history                                |
 | `control`        | The sim shows the player in control again (the budgeted time) |
+| `shown`          | The first frame of the world after `control` is drawn         |
 
 `turns` is how long the match was when the sample started. A group whose earlier groups overran samples later than its
 target, so check it. `bareRebuildMsNode` is the step loop alone, in Node.

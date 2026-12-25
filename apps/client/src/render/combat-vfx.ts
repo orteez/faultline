@@ -619,6 +619,13 @@ export class CombatVfx {
     }
   }
 
+  /** Drops the tracers in flight. */
+  clearTracers(): void {
+    this.tracers.clear();
+    this.tracerMesh.count = 0;
+    this.tracerMesh.visible = false;
+  }
+
   dispose(): void {
     this.tracerMesh.removeFromParent();
     this.tracerMesh.dispose();

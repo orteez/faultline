@@ -110,6 +110,11 @@ export class TerraformParticleSim {
     }
   }
 
+  clear(): void {
+    this.dust.length = 0;
+    this.debris.length = 0;
+  }
+
   /** Advance particles by `dt` seconds. `groundAt(x, z)` returns ground Y for debris bounce. */
   update(dt: number, groundAt: (x: number, z: number) => number): void {
     const drag = Math.exp(-3.2 * dt);
@@ -245,6 +250,18 @@ export class TerraformJuice {
         f.mat.dispose();
         this.flashes.splice(i, 1);
       }
+    }
+  }
+
+  /** Drops every particle and flash. */
+  clear(): void {
+    this.sim.clear();
+    this.uploadDust();
+    this.uploadDebris();
+    for (const f of this.flashes.splice(0)) {
+      this.scene.remove(f.mesh);
+      f.mesh.geometry.dispose();
+      f.mat.dispose();
     }
   }
 

@@ -30,9 +30,12 @@ import {
   type ToWorker,
   type WorkerMode,
 } from "@faultline/sim";
+import { CatchUpTracker } from "./catch-up.ts";
 import { FogView } from "./render/fog-view.ts";
 
 const DEFAULT_INPUT_DELAY_TICKS = 3;
+/** A resume's history goes to the worker this many turns a message. */
+export const TURN_BATCH = 256;
 
 export interface DesyncDump {
   desyncTick: number;
@@ -87,6 +90,11 @@ export interface ReplayMismatch {
   actual: number;
 }
 
+/** Separate from `SimClient` so that a match can fetch the worker script before it has a config. */
+export function createSimWorker(): Worker {
+  return new Worker(new URL("./sim.worker.ts", import.meta.url), { type: "module", name: "faultline-sim" });
+}
+
 export class SimClient {
   readonly worker: Worker;
   info: WorldInfo | null = null;
@@ -116,6 +124,10 @@ export class SimClient {
   lastBridgeMs = 0;
   maxBridgeMs = 0;
   bridgeSamples = 0;
+  /** While `active`, the sim is running history and the world is not to be drawn. */
+  readonly catchUp = new CatchUpTracker();
+  /** The worker reported an error. */
+  onError: (message: string) => void = () => {};
   /** Latest structured match state (resources, sockets, control points, powers, outcome). */
   matchState: MatchStatePayload | null = null;
 
@@ -144,6 +156,10 @@ export class SimClient {
   onMatchResult: (result: { tick: number; winnerTeam: number; reason: MatchEndReason; hash: number }) => void =
     () => {};
 
+  /** Turns below this tick are a resume's history: all of them are on the way, so they can wait for each other. */
+  private historyUntil = 0;
+  private batch: RecordedTurn[] = [];
+
   private readonly sab: SharedArrayBuffer | undefined;
   private prevBuf: ArrayBuffer | null = null;
   private curBuf: ArrayBuffer | null = null;
@@ -153,13 +169,13 @@ export class SimClient {
   private readonly restoreResolvers: ((res: { tick: number; hash: number; fastForwardTicks: number }) => void)[] = [];
 
   constructor(config: SimConfig, localPlayer: number, opts: SimClientOptions = {}) {
-    this.worker =
-      opts.worker ?? new Worker(new URL("./sim.worker.ts", import.meta.url), { type: "module", name: "faultline-sim" });
+    this.worker = opts.worker ?? createSimWorker();
     const useSab = !opts.forceTransfer && Boolean(globalThis.crossOriginIsolated);
     this.sab = useSab ? new SharedArrayBuffer(SHARED_SNAPSHOT_BYTES) : undefined;
     if (this.sab) initShared(this.sab);
     this.inputDelayTicks = opts.inputDelayTicks ?? DEFAULT_INPUT_DELAY_TICKS;
     this.worker.onmessage = (ev: MessageEvent<FromWorker>) => this.handle(ev.data);
+    this.worker.onerror = (ev) => this.onError(ev.message || "The simulation stopped.");
     this.post({
       type: "init",
       config,
@@ -209,7 +225,12 @@ export class SimClient {
 
   /** Lockstep mode: hand a relay TURN to the worker. */
   turn(tick: number, commands: Command[]): void {
-    this.post({ type: "turn", tick, commands });
+    if (tick >= this.historyUntil) {
+      this.post({ type: "turn", tick, commands });
+      return;
+    }
+    this.batch.push({ tick, commands });
+    if (this.batch.length >= TURN_BATCH || tick === this.historyUntil - 1) this.flushTurns();
   }
 
   /** Explicit pause (menu). Hiding the tab does NOT pause: the sim keeps running (FL-035). */
@@ -264,7 +285,9 @@ export class SimClient {
    * loaded (ADR-0034).
    */
   rebuild(catchUpTick?: number): void {
+    this.catchUp.begin(catchUpTick ?? 0);
     this.post({ type: "restoreState", snapshot: null, catchUpTick });
+    this.historyUntil = catchUpTick ?? 0;
   }
 
   /** Asks for desync diagnostics (answered via `onDesyncDump`). */
@@ -283,6 +306,7 @@ export class SimClient {
     if (!claimed) return false;
     const words = SNAPSHOT_HEADER + (claimed.view[1] ?? 0) * SNAPSHOT_STRIDE;
     this.pushSnapshot((into) => into.set(claimed.view.subarray(0, words)));
+    this.catchUp.snapshot(this.cur[0] ?? 0);
     this.recordBridgeCost(performance.now() - t0);
     return true;
   }
@@ -300,7 +324,14 @@ export class SimClient {
     this.bridgeSamples++;
   }
 
+  private flushTurns(): void {
+    if (this.batch.length === 0) return;
+    this.worker.postMessage({ type: "turns", turns: this.batch.splice(0) } satisfies ToWorker);
+  }
+
   private post(msg: ToWorker, transfer: Transferable[] = []): void {
+    // Nothing overtakes a turn still waiting for its batch.
+    this.flushTurns();
     this.worker.postMessage(msg, transfer);
   }
 
@@ -366,6 +397,7 @@ export class SimClient {
             if (toRelease) this.post({ type: "release", buffer: toRelease }, [toRelease]);
           }
           this.recordBridgeCost(performance.now() - t0);
+          this.catchUp.snapshot(view[0] ?? 0);
         } else if (this.sab) {
           this.pollShared();
         }
@@ -401,6 +433,7 @@ export class SimClient {
       case "matchState": {
         const { type: _type, ...state } = msg;
         this.matchState = state;
+        if (state.catchingUp) this.catchUp.history(state.tick, this.behindTicks);
         this.onMatchState(state);
         return;
       }
@@ -424,7 +457,11 @@ export class SimClient {
         }
         return;
       }
+      case "historyEnd":
+        this.catchUp.historyEnd(msg.tick);
+        return;
       case "caughtUp":
+        this.catchUp.caughtUp();
         this.onCaughtUp({ tick: msg.tick, hash: msg.hash });
         return;
       case "desyncDump": {
@@ -442,6 +479,7 @@ export class SimClient {
         return;
       }
       case "restored": {
+        this.catchUp.restored(msg.tick);
         this.onRestored({ tick: msg.tick, hash: msg.hash });
         for (const resolve of this.restoreResolvers.splice(0)) {
           resolve({ tick: msg.tick, hash: msg.hash, fastForwardTicks: msg.fastForwardTicks });
@@ -456,6 +494,7 @@ export class SimClient {
         return;
       case "error":
         console.error("[sim worker]", msg.message);
+        this.onError(msg.message);
         return;
     }
   }
