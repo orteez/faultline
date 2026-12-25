@@ -1,8 +1,10 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { MatchDescriptor, Replay } from "@faultline/protocol";
-import { CommandKind, PlayerControlMode, SYSTEM_PLAYER } from "@faultline/protocol";
+import { Rng } from "@faultline/fixed";
+import type { Command, MatchDescriptor, Replay } from "@faultline/protocol";
+import { CommandKind, PlayerControlMode, ReplayResult, SYSTEM_PLAYER } from "@faultline/protocol";
+import { HASH_INTERVAL_TICKS, TICK_HZ } from "@faultline/sim";
 import { afterAll, describe, expect, it } from "vitest";
 import { main } from "../src/cli.ts";
 import { paths } from "../src/paths.ts";
@@ -51,6 +53,50 @@ function record(id: string, hash: number, ticks = 400, embed?: Uint8Array): Repl
 
 const canyon = index.maps[0];
 const canyonHash = Number.parseInt(canyon.hash, 16);
+
+describe("FLR2 size", () => {
+  // Roadmap v0.3 gate. Bots give too few orders to test it (about 60 a minute between them), so this is a busy
+  // human match: 3 orders a second from each player for 15 minutes, 40 units each on average. Picking the units
+  // at random is pessimistic: real players order the same groups again, which compresses better.
+  it("keeps a busy 15-minute 1v1 within 500 KB", () => {
+    const endTick = 15 * 60 * TICK_HZ;
+    const rng = new Rng(7);
+    const turns: Replay["turns"] = [];
+    let orders = 0;
+    for (let tick = 0; tick < endTick; tick++) {
+      const commands: Command[] = [];
+      for (let player = 0; player < 2; player++) {
+        if (rng.nextRange(0, TICK_HZ) >= 3) continue;
+        const units = new Set<number>();
+        const count = rng.nextRange(1, 80);
+        while (units.size < count) units.add(rng.nextRange(0, 400) * 2 + player);
+        const [x, y] = [rng.nextRange(0, 256 << 16), rng.nextRange(0, 256 << 16)];
+        commands.push({ kind: CommandKind.Move, player, flags: 0, units: [...units], x, y });
+      }
+      orders += commands.length;
+      if (commands.length > 0) turns.push({ tick, commands });
+    }
+    expect(orders).toBeGreaterThan(5000);
+    const checkpoints: Replay["checkpoints"] = [];
+    for (let tick = 0; tick <= endTick; tick += HASH_INTERVAL_TICKS) {
+      checkpoints.push({ tick, hash: rng.nextRange(1, 0x7fffffff) });
+    }
+    const finalHash = checkpoints[checkpoints.length - 1].hash;
+    const { descriptor, names } = record(canyon.id, canyonHash, 1);
+    const file = writeFlr({
+      descriptor,
+      names,
+      startedAtUnixMs: 1,
+      turns,
+      checkpoints,
+      endTick,
+      result: ReplayResult.Timeout,
+      winnerTeam: -1,
+      finalHash,
+    });
+    expect(file.length).toBeLessThanOrEqual(500_000);
+  });
+});
 
 describe("FLR2 playback", () => {
   it.each(index.maps)("records and verifies $id", ({ id, hash }) => {
