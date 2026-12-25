@@ -214,7 +214,7 @@ describe("formatNetworkStatus", () => {
     expect(view.rttText).toBe("33 ms");
     expect(view.dotLabel).toBe("Spectating");
     expect(panel.networkStatus.visible).toBe(true);
-    panel.showQuickPingToast({ playerId: 0, kind: "attack", x: 10, y: 20 });
+    panel.showToast({ playerId: 0, kind: "attack", x: 10, y: 20 });
     panel.dispose();
   });
 });

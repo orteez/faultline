@@ -69,6 +69,7 @@ import { Minimap } from "./ui/minimap.ts";
 import { MultiplayerPanel } from "./ui/multiplayer-panel.ts";
 import { PlaytestBadge, resolveBuildMeta } from "./ui/playtest-badge.ts";
 import { loadClientSettings, SettingsPanel, saveClientSettings } from "./ui/settings-panel.ts";
+import { TakeoverNotice } from "./ui/takeover-notice.ts";
 import { TutorialGuide } from "./ui/tutorial.ts";
 
 const BRUSH_RADIUS = 1;
@@ -452,8 +453,11 @@ export async function startGame(
   // ---------------------------------------------------------------- audio state change tracking
   const prevBuildingState = new Map<number, number>();
   const prevCpOwner: number[] = [];
+  const takeoverNotice = new TakeoverNotice(isSpectator ? -1 : localPlayer);
   sim.onMatchState = (state) => {
     syncPlayerTeams(state);
+    const back = relay ? takeoverNotice.update(state) : null;
+    if (back !== null) multiplayerPanelRef?.showToast(back);
     if (aiHoldsOurSlot()) commandNotice.held();
     // While catching up, only remember the state: these builds and captures happened long ago.
     const play = (cue: "buildStart" | "buildComplete" | "cpCapture") => {
@@ -713,7 +717,7 @@ export async function startGame(
   }
 
   session?.listenQuickPings((msg) => {
-    multiplayerPanel.showQuickPingToast({ playerId: msg.playerId, kind: msg.kind, x: msg.x, y: msg.y });
+    multiplayerPanel.showToast({ playerId: msg.playerId, kind: msg.kind, x: msg.x, y: msg.y });
   });
 
   const settingsPanel = new SettingsPanel({

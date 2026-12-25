@@ -74,6 +74,8 @@ test("state in a resumeState is refused, even a valid snapshot, and the match is
   await expect
     .poll(async () => (await host.state())?.players[1].aiControlled, { message: "slot handed back" })
     .toBe(false);
+  // Counted, not seen: the notice hides itself after a few seconds.
+  await expect(host.page.getByText("Player 2 is back")).toHaveCount(1);
   await expectInControl(host, guest, 7, "after the refused state");
   // Checkpoints from before the planted tick exist only in a sim that ran every turn from 0.
   expect(await guest.hashes(0, state.tick)).toEqual(await host.hashes(0, state.tick));

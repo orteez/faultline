@@ -981,7 +981,7 @@ export class MultiplayerPanel {
     return view;
   }
 
-  showQuickPingToast(ping: QuickPingToastInput | string, durationMs = DEFAULT_TOAST_MS): void {
+  showToast(ping: QuickPingToastInput | string, durationMs = DEFAULT_TOAST_MS): void {
     if (this.toastTimer !== null) {
       globalThis.clearTimeout(this.toastTimer);
       this.toastTimer = null;
