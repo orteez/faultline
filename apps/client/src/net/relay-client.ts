@@ -12,11 +12,13 @@ import {
   decodeMessage,
   encodeMessage,
   type InputDelayControlMessage,
+  MAX_SLOTS,
   type MatchDescriptor,
   type MatchEndControlMessage,
   type MatchResultControlMessage,
   MsgType,
   makeHello,
+  type PlayerQuietControlMessage,
   PROTOCOL_VERSION,
   parseControlMessage,
   parseHandshake,
@@ -30,6 +32,7 @@ import {
   validateDescriptor,
   type WelcomeMessage,
 } from "@faultline/protocol";
+import { MAX_DISPLAY_NAME_RUNES, sanitizePlayerName } from "./player-name.ts";
 import { workerTimer } from "./queue.ts";
 
 export const ACTIVE_MATCH_STORAGE_KEY = "faultline.activeMatch";
@@ -125,6 +128,8 @@ export interface ActiveMatchRecord {
   descriptor?: MatchDescriptor;
   /** The match's map, from the last `welcome`: a reload loads it before it asks for the turns. */
   mapId?: string;
+  /** Player names by slot, from the lobby or queue ("" when unknown). The relay knows none. */
+  names?: string[];
 }
 
 export interface DesyncReportTurn {
@@ -210,6 +215,8 @@ export interface RelayClientOptions {
   onInputDelay?: (msg: InputDelayControlMessage) => void;
   onDesync?: (msg: DesyncControlMessage) => void;
   onQuickPing?: (msg: QuickPingControlMessage) => void;
+  /** `msg.slot` has been silent (ADR-0038). Display only. */
+  onPlayerQuiet?: (msg: PlayerQuietControlMessage) => void;
   /**
    * A `resumeState` that means rebuilding from tick 0 (ADR-0034): any `data` is another client's state and is never
    * decoded or loaded. The turns follow through `onTurn`.
@@ -315,6 +322,16 @@ export function saveActiveMatch(record: ActiveMatchRecord, storage?: StorageLike
   }
 }
 
+/** At most one name per slot, each within the length limit. */
+function isNameList(value: unknown, descriptor: unknown): value is string[] {
+  if (!Array.isArray(value)) return false;
+  const slots = (descriptor as Partial<MatchDescriptor> | undefined)?.slots?.length ?? MAX_SLOTS;
+  return (
+    value.length <= slots &&
+    value.every((name) => typeof name === "string" && [...name].length <= MAX_DISPLAY_NAME_RUNES)
+  );
+}
+
 export function loadActiveMatch(storage?: StorageLike | null): ActiveMatchRecord | null {
   const target = storage === undefined ? defaultSessionStorage() : storage;
   if (!target) return null;
@@ -347,6 +364,7 @@ export function loadActiveMatch(storage?: StorageLike | null): ActiveMatchRecord
       resumeToken: rec.resumeToken,
       ...(rec.descriptor === undefined ? {} : { descriptor: validateDescriptor(rec.descriptor) }),
       ...(typeof rec.mapId === "string" ? { mapId: rec.mapId } : {}),
+      ...(isNameList(rec.names, rec.descriptor) ? { names: rec.names.map(sanitizePlayerName) } : {}),
     };
   } catch {
     return null;
@@ -390,6 +408,7 @@ export type RelayClientHandlers = Pick<
   | "onInputDelay"
   | "onDesync"
   | "onQuickPing"
+  | "onPlayerQuiet"
   | "onResume"
   | "onKeep"
   | "onMatchEnd"
@@ -983,6 +1002,8 @@ export class RelayClient {
         this.cancelAttemptTimer();
         if (!this.ended) this.watch();
         if (this.opts.role !== "spectator") {
+          const known = loadActiveMatch(this.storage);
+          const names = known?.matchId === this.opts.matchId ? known.names : undefined;
           saveActiveMatch(
             {
               matchId: this.opts.matchId,
@@ -993,6 +1014,7 @@ export class RelayClient {
               contentVersion: this.opts.contentVersion >>> 0,
               resumeToken: welcome.resumeToken,
               mapId: welcome.descriptor.map.id,
+              ...(names ? { names } : {}),
             },
             this.storage,
           );
@@ -1076,6 +1098,14 @@ export class RelayClient {
           else if (host.type === "botHostEnd") this.opts.onBotHostEnd?.(host.slot);
         } catch (err) {
           this.opts.onError?.(err instanceof Error ? err : new Error("Invalid botHost from relay"));
+        }
+        break;
+      }
+      case "playerQuiet": {
+        try {
+          this.opts.onPlayerQuiet?.(parseControlMessage(text) as PlayerQuietControlMessage);
+        } catch (err) {
+          this.opts.onError?.(err instanceof Error ? err : new Error("Invalid playerQuiet from relay"));
         }
         break;
       }

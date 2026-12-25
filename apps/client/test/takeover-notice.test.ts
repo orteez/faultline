@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createPlayerLabel } from "../src/net/player-name.ts";
 import { TakeoverNotice } from "../src/ui/takeover-notice.ts";
 
 /** Four players; `held` are the slots the AI has. */
@@ -21,6 +22,12 @@ describe("TakeoverNotice", () => {
       "Player 2 is back",
       null,
     ]);
+  });
+
+  it("uses the player's name when it has one", () => {
+    const notice = new TakeoverNotice(0, createPlayerLabel(["Ada", "Grace"]));
+    notice.update(state([1]));
+    expect(notice.update(state([]))).toBe("Grace is back");
   });
 
   it("names everyone who came back together, but not us", () => {

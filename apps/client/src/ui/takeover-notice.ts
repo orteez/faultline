@@ -1,4 +1,5 @@
 import type { MatchStatePayload } from "@faultline/sim";
+import { fallbackPlayerLabel, type PlayerLabel } from "../net/player-name.ts";
 
 type State = Pick<MatchStatePayload, "catchingUp"> & {
   players: readonly Pick<MatchStatePayload["players"][number], "slot" | "aiControlled" | "eliminated">[];
@@ -13,9 +14,12 @@ export class TakeoverNotice {
   private held: Set<number> | null = null;
   private readonly localPlayer: number;
 
+  private readonly label: PlayerLabel;
+
   /** `localPlayer`: our slot, or -1 for a spectator. */
-  constructor(localPlayer: number) {
+  constructor(localPlayer: number, label: PlayerLabel = fallbackPlayerLabel) {
     this.localPlayer = localPlayer;
+    this.label = label;
   }
 
   /** The text to show for this state, or null. */
@@ -31,6 +35,6 @@ export class TakeoverNotice {
       (p) => before?.has(p.slot) && !p.aiControlled && !p.eliminated && p.slot !== this.localPlayer,
     );
     if (back.length === 0) return null;
-    return `${back.map((p) => `Player ${p.slot + 1}`).join(" and ")} ${back.length === 1 ? "is" : "are"} back`;
+    return `${back.map((p) => this.label(p.slot)).join(" and ")} ${back.length === 1 ? "is" : "are"} back`;
   }
 }

@@ -8,6 +8,7 @@ function setup(enter: Reply[], poll: Reply[]) {
   const statuses: (string | null)[] = [];
   const matched: string[] = [];
   const errors: string[] = [];
+  const names: (string | undefined)[] = [];
   let due: { fn: () => void; ms: number } | null = null;
   const next = (list: Reply[]) => {
     const reply = list.shift();
@@ -16,6 +17,10 @@ function setup(enter: Reply[], poll: Reply[]) {
   };
   const queue = new QueueController({
     api: {
+      ensureGuest: async (name) => {
+        names.push(name);
+        return { accountId: "a", token: "t" };
+      },
       enterQueue: () => {
         calls.push("enter");
         return next(enter);
@@ -44,8 +49,9 @@ function setup(enter: Reply[], poll: Reply[]) {
     statuses,
     matched,
     errors,
-    async start() {
-      queue.start({ simVersion: 1, contentVersion: 1 });
+    names,
+    async start(displayName?: string) {
+      queue.start({ simVersion: 1, contentVersion: 1, displayName });
       await settle();
     },
     async tick() {
@@ -69,6 +75,22 @@ const found: QueueTicket = {
 };
 
 describe("QueueController", () => {
+  it("queues as the typed name, also when it has to join again", async () => {
+    const t = setup([queued("q1"), queued("q2")], [new ApiError(404, "queue_not_found")]);
+    await t.start("Ada");
+    await t.tick();
+    await t.tick();
+    expect(t.names).toEqual(["Ada", "Ada"]);
+  });
+
+  it("does not queue when cancelled before the guest is there", async () => {
+    const t = setup([], []);
+    const started = t.start("Ada");
+    t.queue.cancel();
+    await started;
+    expect(t.calls).toEqual([]);
+  });
+
   it("re-queues when the entry is gone", async () => {
     const t = setup([queued("q1"), queued("q2")], [new ApiError(404, "queue_not_found"), found]);
     await t.start();

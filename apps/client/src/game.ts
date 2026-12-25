@@ -24,7 +24,6 @@ import { loadKeybinds, saveKeybinds } from "./input/keybinds.ts";
 import { TerraformPreviewer } from "./input/terraform-preview.ts";
 import {
   ApiClient,
-  apiErrorMessage,
   type CommandGate,
   CommandNotice,
   canCommand,
@@ -38,12 +37,15 @@ import {
   type RelayClient,
   saveActiveMatch,
 } from "./net/index.ts";
+import { createPlayerLabel, lobbySlotNames, queueSlotNames } from "./net/player-name.ts";
 import { FrameStats } from "./perf/frame-stats.ts";
 import { PerfHud } from "./perf/perf-hud.ts";
 import { CombatVfx } from "./render/combat-vfx.ts";
 import { HealthBars } from "./render/health-bars.ts";
 import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpolation.ts";
 import { SceneLighting } from "./render/lighting.ts";
+import { ModelLibrary } from "./render/model-library.ts";
+import { loadModel } from "./render/model-loader.ts";
 import { TerraformGhost } from "./render/terraform-ghost.ts";
 import { TerraformJuice } from "./render/terraform-juice.ts";
 import { TerrainRenderer } from "./render/terrain-renderer.ts";
@@ -91,6 +93,8 @@ export interface StartGameOptions {
   replay?: ReplayMatch & { id?: string };
   /** The match setup; needed to record it. */
   descriptor?: MatchDescriptor;
+  /** Player names by slot, for an online match that has them. */
+  playerNames?: string[];
   /** FMAP bytes to store with recordings of a map that does not ship with the game. */
   embedMap?: Uint8Array;
   isBench?: boolean;
@@ -98,7 +102,7 @@ export interface StartGameOptions {
   /** Set with `relay`: owns the relay ↔ sim traffic for the online match. */
   session?: OnlineSession;
   apiUrl?: string;
-  /** `?join=CODE`: open the lobby panel and join. */
+  /** `?join=CODE`: open the lobby panel, and join or invite the player to. */
   joinCode?: string;
   /** The world has been drawn for the first time. */
   onFirstFrame?: () => void;
@@ -125,6 +129,15 @@ async function createRenderer(canvas: HTMLCanvasElement): Promise<{ renderer: We
   }
   const isWebGPU = (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend === true;
   return { renderer, backend: isWebGPU ? "WebGPU" : "WebGL2" };
+}
+
+/** sessionStorage, or null where the browser refuses it. */
+function tabStorage(): Storage | null {
+  try {
+    return globalThis.sessionStorage;
+  } catch {
+    return null;
+  }
 }
 
 export async function startGame(
@@ -278,7 +291,16 @@ export async function startGame(
     anchor: sim.anchor,
     dozerCost: info.dozerCost,
   });
-  const units = new UnitsRenderer(scene, settings.teamPalette, lighting.light);
+  const models = new ModelLibrary(scene, {
+    load: loadModel,
+    light: lighting.light,
+    compile: (mesh) => renderer.compileAsync(mesh, camera, scene),
+  });
+  const units = new UnitsRenderer(scene, settings.teamPalette, lighting.light, {
+    library: models,
+    factionOf: (player) => sim.matchState?.players.find((p) => p.slot === player)?.faction ?? -1,
+    centre: [worldW / 2, worldH / 2],
+  });
   const healthBars = new HealthBars(scene);
   const combatVfx = new CombatVfx(scene);
   const tickClock = new TickClock();
@@ -453,7 +475,8 @@ export async function startGame(
   // ---------------------------------------------------------------- audio state change tracking
   const prevBuildingState = new Map<number, number>();
   const prevCpOwner: number[] = [];
-  const takeoverNotice = new TakeoverNotice(isSpectator ? -1 : localPlayer);
+  const playerLabel = createPlayerLabel(opts.playerNames, opts.descriptor?.slots);
+  const takeoverNotice = new TakeoverNotice(isSpectator ? -1 : localPlayer, playerLabel);
   sim.onMatchState = (state) => {
     syncPlayerTeams(state);
     const back = relay ? takeoverNotice.update(state) : null;
@@ -499,6 +522,7 @@ export async function startGame(
     overrideMapId?: string,
     overrideMode?: string,
     descriptor?: MatchDescriptor,
+    names?: string[],
   ) => {
     const nextUrl = new URL(location.href);
     nextUrl.searchParams.delete("join");
@@ -520,6 +544,7 @@ export async function startGame(
         contentVersion: info.contentVersion,
         resumeToken: "",
         ...(descriptor ? { descriptor } : {}),
+        ...(names?.length ? { names } : {}),
       });
     }
     nextUrl.searchParams.set("api", opts.apiUrl ?? "http://localhost:8081");
@@ -532,9 +557,9 @@ export async function startGame(
     location.href = nextUrl.toString();
   };
 
-  const connectWithGrant = (matchId: string, grant: Grant): void => {
+  const connectWithGrant = (matchId: string, grant: Grant, names: string[]): void => {
     const { descriptor, relayUrl, ticket } = grant;
-    navigateToOnlineMatch(matchId, relayUrl, ticket, descriptor.map.id, descriptor.mode, descriptor);
+    navigateToOnlineMatch(matchId, relayUrl, ticket, descriptor.map.id, descriptor.mode, descriptor, names);
   };
 
   /** Keep `?join=CODE` in the URL while in a lobby, so that a reload comes back to the same seat. */
@@ -548,19 +573,26 @@ export async function startGame(
 
   const closeLobby = (): void => {
     setJoinParam(null);
-    multiplayerPanel.setLobbyState({ joinCode: null, shareUrl: null, lobby: null });
+    multiplayerPanel.setLobbyState({ joinCode: null, shareUrl: null, lobby: null, entering: false });
   };
 
   const lobby = new LobbyController({
     api: apiClient,
+    seatStore: tabStorage(),
     onLobby: (view) => {
       const share = new URL(`${location.origin}${location.pathname}`);
       share.searchParams.set("join", view.joinCode);
       if (params.has("api")) share.searchParams.set("api", params.get("api") ?? "");
       setJoinParam(view.joinCode);
-      multiplayerPanel.setLobbyState({ joinCode: view.joinCode, shareUrl: share.toString(), lobby: view, message: "" });
+      multiplayerPanel.setLobbyState({
+        entering: false,
+        joinCode: view.joinCode,
+        shareUrl: share.toString(),
+        lobby: view,
+        message: "",
+      });
     },
-    onGrant: (view, grant) => connectWithGrant(view.matchId, grant),
+    onGrant: (view, grant) => connectWithGrant(view.matchId, grant, lobbySlotNames(view.slots)),
     onError: (message, closed) => {
       if (closed) closeLobby();
       multiplayerPanel.setLobbyState({ message, messageIsError: true });
@@ -569,12 +601,17 @@ export async function startGame(
 
   const joinLobby = (code: string): void => {
     queue.cancel();
-    multiplayerPanel.setLobbyState({ queuing: false, message: "Joining lobby…", messageIsError: false });
-    void lobby.join(code.toUpperCase(), {
-      leader: multiplayerPanel.selectedLeader,
-      simVersion: info.simVersion,
-      contentVersion: info.contentVersion,
+    multiplayerPanel.setLobbyState({
+      entering: true,
+      queuing: false,
+      message: "Joining lobby…",
+      messageIsError: false,
     });
+    void lobby.join(
+      code.toUpperCase(),
+      { leader: multiplayerPanel.selectedLeader, simVersion: info.simVersion, contentVersion: info.contentVersion },
+      multiplayerPanel.displayName,
+    );
   };
 
   /** Forget the stored match: the player is leaving it on purpose. */
@@ -590,7 +627,8 @@ export async function startGame(
     onStatus: ({ busy }) => {
       multiplayerPanel.setLobbyState({ queuing: true, queueText: busy ?? "Searching for a match…" });
     },
-    onMatched: (ticket) => connectWithGrant(ticket.matchId, ticket),
+    onMatched: (ticket) =>
+      connectWithGrant(ticket.matchId, ticket, queueSlotNames(ticket, apiClient.currentGuest()?.displayName ?? "")),
     onError: (message) => {
       multiplayerPanel.setLobbyState({ queuing: false, message, messageIsError: true });
     },
@@ -599,6 +637,7 @@ export async function startGame(
   const disasterBanner = new DisasterBanner();
   const multiplayerPanel = new MultiplayerPanel({
     defaultRelayUrl: "ws://localhost:8080/ws",
+    inMatch: Boolean(relay),
     onUiClick: () => gameSfx.play("uiClick"),
     defaultLeader: leaderId,
     onPickLeader: (leader) => void lobby.pick({ leader }),
@@ -613,42 +652,43 @@ export async function startGame(
     defaultFog: fogRule,
     onCreateMatch: (mode) => {
       queue.cancel();
-      multiplayerPanel.setLobbyState({ queuing: false, message: "Creating lobby…", messageIsError: false });
-      void lobby.create({
-        mapId: resolveOnlineMap(mode),
+      // A link we were invited by no longer says where we are.
+      setJoinParam(null);
+      multiplayerPanel.setLobbyState({
+        entering: true,
+        queuing: false,
+        message: "Creating lobby…",
+        messageIsError: false,
+      });
+      void lobby.create(
+        {
+          mapId: resolveOnlineMap(mode),
+          mode,
+          maxPlayers: mode === "1v1" ? 2 : 4,
+          disasters: disastersMode,
+          fog: multiplayerPanel.selectedFog,
+          leader: multiplayerPanel.selectedLeader,
+          simVersion: info.simVersion,
+          contentVersion: info.contentVersion,
+        },
+        multiplayerPanel.displayName,
+      );
+    },
+    onJoinMatch: joinLobby,
+    onDismissInvite: () => setJoinParam(null),
+    onQuickPlay: (mode) => {
+      queue.cancel();
+      lobby.leave();
+      closeLobby();
+      multiplayerPanel.setLobbyState({ queuing: true, queueText: `Searching for ${mode} match…` });
+      queue.start({
         mode,
-        maxPlayers: mode === "1v1" ? 2 : 4,
-        disasters: disastersMode,
-        fog: multiplayerPanel.selectedFog,
+        mapId: resolveOnlineMap(mode),
         leader: multiplayerPanel.selectedLeader,
+        displayName: multiplayerPanel.displayName,
         simVersion: info.simVersion,
         contentVersion: info.contentVersion,
       });
-    },
-    onJoinMatch: joinLobby,
-    onQuickPlay: (mode) => {
-      void (async () => {
-        try {
-          queue.cancel();
-          lobby.leave();
-          closeLobby();
-          await apiClient.ensureGuest();
-          multiplayerPanel.setLobbyState({ queuing: true, queueText: `Searching for ${mode} match…` });
-          queue.start({
-            mode,
-            mapId: resolveOnlineMap(mode),
-            leader: multiplayerPanel.selectedLeader,
-            simVersion: info.simVersion,
-            contentVersion: info.contentVersion,
-          });
-        } catch (err) {
-          multiplayerPanel.setLobbyState({
-            queuing: false,
-            message: apiErrorMessage(err, "queue"),
-            messageIsError: true,
-          });
-        }
-      })();
     },
     onCancelQuickPlay: () => {
       queue.cancel();
@@ -712,12 +752,18 @@ export async function startGame(
   multiplayerPanelRef = multiplayerPanel;
   refreshRecentReplays();
   if (opts.joinCode) {
-    multiplayerPanel.show();
-    joinLobby(opts.joinCode);
+    if (lobby.joinsAtOnce(opts.joinCode, multiplayerPanel.displayName)) {
+      multiplayerPanel.show();
+      joinLobby(opts.joinCode);
+    } else {
+      multiplayerPanel.invite(opts.joinCode.toUpperCase());
+    }
   }
 
   session?.listenQuickPings((msg) => {
-    multiplayerPanel.showToast({ playerId: msg.playerId, kind: msg.kind, x: msg.x, y: msg.y });
+    // The relay stamps every ping with its sender, and leaves a 0 out of the JSON (`omitempty`).
+    const sender = playerLabel(msg.playerId ?? 0);
+    multiplayerPanel.showToast({ sender, kind: msg.kind, x: msg.x, y: msg.y });
   });
 
   const settingsPanel = new SettingsPanel({
@@ -1084,8 +1130,9 @@ export async function startGame(
     interp.update(pair.from, shown, pair.alpha);
     units.setBlobShadows(lighting.level === "off");
     terrain.setDetail(lighting.level === "high");
-    units.update(shown, interp, groundAt);
-    healthBars.update(shown, interp, groundAt, input.selection, camera.quaternion);
+    units.viewDistance = rts.distance;
+    units.update(shown, interp, groundAt, dt);
+    healthBars.update(shown, interp, groundAt, input.selection, camera.quaternion, units.tops);
     combatVfx.update(dt, shown, interp, groundAt, shownState, settings.teamPalette);
     terrain.update(now, rts.settings.reducedMotion);
 
@@ -1121,6 +1168,8 @@ export async function startGame(
         inputDelayTicks: sim.inputDelayTicks,
         stalled: relay.checkStall(now),
         aiTakeoverPlayers,
+        quietPlayers: session?.quiet.shown(sim.matchState?.players, isSpectator ? -1 : localPlayer),
+        playerLabel,
         syncing: !isSpectator && (commandGate.resuming || !commandGate.level),
         command: commandNotice.update(now, commandGate),
         desyncTick: session?.desyncTick ?? null,
@@ -1137,6 +1186,8 @@ export async function startGame(
     if (firstFrame) {
       firstFrame = false;
       opts.onFirstFrame?.();
+      // Models are fetched only now: the match is already on screen and playable with the placeholder shapes.
+      setTimeout(() => models.start(), 0);
     }
     const cpuMs = performance.now() - t0;
     frameMs = frameMs * 0.9 + cpuMs * 0.1;

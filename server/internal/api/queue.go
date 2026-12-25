@@ -30,6 +30,7 @@ type queueEntry struct {
 	descriptor *protocol.MatchDescriptor
 	slot       int
 	opponent   string
+	slotNames  []string // display names by slot
 	expiresAt  time.Time
 }
 
@@ -46,14 +47,15 @@ type queueRequest struct {
 }
 
 type matchedView struct {
-	Status       string `json:"status"`            // "matched"
-	QueueID      string `json:"queueId,omitempty"` // polls only
-	MatchID      string `json:"matchId"`
-	Slot         int    `json:"slot"`
-	OpponentName string `json:"opponentName"`
-	MapID        string `json:"mapId"`
-	Mode         string `json:"mode"`
-	MaxPlayers   int    `json:"maxPlayers"`
+	Status       string   `json:"status"`            // "matched"
+	QueueID      string   `json:"queueId,omitempty"` // polls only
+	MatchID      string   `json:"matchId"`
+	Slot         int      `json:"slot"`
+	OpponentName string   `json:"opponentName"`
+	SlotNames    []string `json:"slotNames"`
+	MapID        string   `json:"mapId"`
+	Mode         string   `json:"mode"`
+	MaxPlayers   int      `json:"maxPlayers"`
 	*grant
 }
 
@@ -65,7 +67,8 @@ type queuedView struct {
 func (e *queueEntry) matchedView() matchedView {
 	return matchedView{
 		Status: "matched", QueueID: e.queueID, MatchID: e.matchID, Slot: e.slot, OpponentName: e.opponent,
-		MapID: e.descriptor.Map.ID, Mode: e.mode, MaxPlayers: e.players,
+		SlotNames: e.slotNames,
+		MapID:     e.descriptor.Map.ID, Mode: e.mode, MaxPlayers: e.players,
 	}
 }
 
@@ -164,7 +167,12 @@ func (s *Server) handleEnqueue(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, err)
 		return
 	}
+	names := make([]string, len(group))
 	for i, e := range group {
+		names[i] = e.displayName
+	}
+	for i, e := range group {
+		e.slotNames = names
 		e.matching = false
 		e.matchID, e.descriptor, e.slot = matchID, d, i
 		e.expiresAt = s.now().Add(matchedTTL)
