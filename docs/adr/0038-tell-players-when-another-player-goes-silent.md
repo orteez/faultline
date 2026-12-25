@@ -1,269 +1,213 @@
 # ADR-0038: Tell players when another player goes silent, without a protocol bump
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-25
-- **Deciders:** WS-NET
+- **Deciders:** WS-NET, project owner
 - **Related:** Amends [ADR-0010](0010-netcode-transport-relay.md) §4 and [ADR-0013](0013-versioning-and-release.md) §2;
-  [ADR-0014](0014-replays-snapshots-reconnect.md) §5, [ADR-0026](0026-authoritative-match-descriptor.md),
-  [ADR-0028](0028-match-tickets-and-session-identity.md), [ADR-0032](0032-ai-execution-tiers.md),
-  [ADR-0036](0036-keep-the-running-sim-across-a-socket-drop.md) §9,
-  [ADR-0037](0037-retry-a-first-connection-until-the-client-speaks.md), [EXPERIENCE.md](../plan/EXPERIENCE.md) §6
+  [ADR-0036](0036-keep-the-running-sim-across-a-socket-drop.md), [EXPERIENCE.md](../plan/EXPERIENCE.md) §6
 
 ## Context
 
-When a player's connection dies, their army gets no new orders for 10 s, until the AI takes over. The others see nothing
-in that time and cannot tell why. `EXPERIENCE.md` §6 promises a banner from 3 to 10 s, "Alex lost connection — AI takes
-over in 7 s". ADR-0010 §4 promises a "connection unstable" badge at 3 s. Neither exists.
+When a player's connection dies, their army gets no new orders for 10 s, until the AI takes over. The other players are
+told nothing in that time. `EXPERIENCE.md` §6 promises them a countdown from 3 s on, and ADR-0010 §4 promises a
+"connection unstable" badge. Neither exists.
 
-This ADR is about information only. The match does not pause or slow down, and no game rule changes.
+What the code does (`dda8f3d`; `relay/`, `wsserver/` and `protocol/` are under `server/internal/`, `net/` and `ui/` under
+`apps/client/src/`):
 
-### What the code does (`b795f3b`)
+- Any message from a slot's current connection updates its `lastSeen` (`Touch`, `relay/room.go:599`). The relay pings every
+  player once a second (`wsserver/server.go:1042`), so an idle player with a working link is never silent.
+- `Room.Tick` gives a slot to the AI when `lastSeen` is more than 10 s old, whether or not the socket is closed
+  (`relay/room.go:782`). Later in the same tick, the checkpoint loop can give a slot to the AI for a desync, or end the
+  match (`relay/room.go:812-824`).
+- Turns go out on time whoever is silent, so a client cannot see silence for itself.
+- A client that sees its socket close retries after 0.2–1.2 s. On a dead network nothing closes the socket, and the client
+  needs about 5 s to notice (`SILENCE_LIMIT_MS`, `net/relay-client.ts:38`).
+- Every version 4 client ignores a JSON message whose type it does not know (`net/relay-client.ts:1081`).
 
-Paths: `net/`, `ui/` and `replay/` are under `apps/client/src/`, `relay/` and `wsserver/` under `server/internal/`.
+**The version rules contradict each other.** `WIRE.md` §5 said that a new JSON message which old peers can ignore needs no
+bump. ADR-0013 §2 said that message types always need one. The guard, `fl versions check`, follows ADR-0013 for Go's
+`control.go`, but does not look at its TypeScript mirror `control.ts`.
 
-| Fact | Where |
-| --- | --- |
-| Each slot has `lastSeen` and `connected`. Any message from the slot's current connection updates `lastSeen` | `relay/room.go:599`, `wsserver/server.go` (`reader`) |
-| The relay pings every player once a second, so an idle player with a working link still answers | `wsserver/server.go:1015` |
-| The AI takes over when `lastSeen` is more than 10 s old, whether or not the socket is closed. It can also take over at once, after a desync | `relay/room.go` (`Tick`), `relay/checkpoint.go` (`divergeLocked`) |
-| The relay sends every turn on time, empty or not | `relay/room.go` (`Tick`) |
-| A client that notices a drop retries after 0.2–1.2 s | `net/relay-client.ts` (`retryDelayMs`) |
-| The client ignores a JSON message whose type it does not know. Every version 4 client has done so | `net/relay-client.ts:1081` |
-| Broadcasts go to players only. Spectators get turns 600 ticks (30 s) late | `wsserver/server.go:874`, `:31` |
-| The relay does not know who is eliminated | — |
-
-**The rules contradict each other.** `WIRE.md` §5 has said since the first version that a new JSON control message "ignorable by
-old peers" needs no bump. ADR-0013 §2, as amended on 2026-12-24, says that message types always need one. The guard
-(`fl versions check`) follows ADR-0013 for Go's `control.go`, but does not look at `control.ts` at all.
-
-### What a bump from 4 to 5 costs today
-
-- **Every stored replay stops playing.** The bytes stay valid, but the client (`replay/flr.ts:81`) and devkit
-  (`packages/devkit/src/replay/flr.ts:116`) require the exact version. A replay already stops at the next change of
-  `SIM_VERSION` or content, since old sims are not kept (ADR-0013 §5 is not built). So a bump shortens lives that are
-  short anyway. Accepting a range of protocol versions would avoid it.
-- **A page reloaded during the deployment loses its match.** The new page sends version 5, the draining version 4 relay
-  answers `protocol_mismatch`, and the client deletes its stored session (`net/relay-client.ts:1003`). The AI keeps the
-  slot.
-- **Pages already open** can finish, and reconnect, on the draining relay for up to 25 minutes. This assumes that their
-  address still leads to that relay, which we have not checked for any hosting setup.
-- **Old pages in the menu** get `version_mismatch` from the new api and must be refreshed. Nothing prompts them earlier,
-  because the update manifest of ADR-0013 §4 is not built.
+**What a bump would cost.** Stored replays stop playing, because replays require the exact version. A page reloaded during
+the deployment loses its match. Pages in the menu must be refreshed. All this applies only once the game is deployed. From
+then on it is too much to pay for a line of text that old clients can safely miss.
 
 ## Decision
 
-**The relay will send players a small message, `playerQuiet`, when a slot has been silent for 3 s and again when it is heard from.
-`PROTOCOL_VERSION` stays 4, under a new and narrow exception in ADR-0013 §2.**
+**While a player is silent for 3 s or more, the relay repeats a small message, `playerQuiet`, once a second. Clients show
+the time left until the AI takes over. `PROTOCOL_VERSION` stays 4, under one restated rule in ADR-0013 §2.**
+
+The match does not pause, and no game rule changes.
 
 ### 1. The message
 
-Relay → client, a JSON text frame like the others in `WIRE.md` §2.3:
+Relay → client, a JSON text frame:
 
 ```json
 { "type": "playerQuiet", "slot": 1, "takeoverInMs": 6980 }
-{ "type": "playerQuiet", "slot": 1, "takeoverInMs": null }
 ```
 
-- `slot` is 0..7. `takeoverInMs` is a u32, the time left until the AI takes over, or `null` when the slot has been heard from.
-- It is only a notice. The takeover itself remains the `playerControl` command inside a turn (ADR-0010 §4).
+`slot` is 0..7. `takeoverInMs` is a u32: the time left until the AI takes over, never below 0. The takeover itself remains
+the `playerControl` command inside a turn.
 
-### 2. When the relay sends it
+### 2. The relay
 
-`Room.Tick` decides, on the relay's clock, while the match runs. Each slot gets one flag, `quiet`.
+`Room.Tick` sends the notice for each claimed slot that the AI does not hold, that has been silent for 3 s or more, and
+that had no notice in the last second. This needs one timestamp per slot.
 
-| Situation | Relay |
-| --- | --- |
-| A human slot, not held by the AI, silent for 3 s or more, flag clear | Sets the flag, sends the time left |
-| Flag set, and the slot was heard from again, by any message or a resume | Clears the flag, sends `null` |
-| The AI takes over, for any reason | Clears the flag, sends nothing: the turn says it |
-| The match ends | Sends nothing: `matchEnd` says it |
+- **It does so after the checkpoint loop,** so that a slot which the AI got in this tick, for silence or a desync, gets no
+  notice, and neither does a match that has just ended.
+- **There is no "back" message.** The notices stop when the slot is heard from, when the AI takes over, or when the match
+  ends. A player who resumes gets the next notice within a second.
+- **A closed socket makes no difference.** Most clients that see the close are back within about a second, and a line for
+  each would only flicker.
+- **Delivery** is by `broadcastDroppable`, like pings, so notices can never get a slow client disconnected.
+- **Spectators get none.** Their picture is 30 s old, and a live notice would give away what the delay hides.
 
-- **A closed socket changes nothing.** The relay knows of it at once, but most dropped clients are back in about a
-  second, and a banner for each would only flicker. One rule covers a closed socket and a dead network.
-- **Order.** In one tick, takeovers come first, then notices, then the turn. An order sets `lastSeen` when it arrives. So
-  the `null` always goes out before the turn that carries a returned player's first order.
-- **Flapping.** Setting the flag takes 3 s of silence, so a slot causes at most two messages in 3 s. No other limit
-  is needed.
-- **Delivery.** The frames are sent like pings, with `broadcastDroppable`. They can never fill a slow client's queue
-  and get it disconnected. Losing one is harmless (§3).
-- **Resume or reload during someone's silence.** The relay adds one `playerQuiet` for each *other* quiet slot, right after
-  `resumeState` and before the history, so that the time left is not stale. This happens under the `dispatchMu` that
-  covers the resume, so no change falls between.
-- **First joins** need nothing: silence does not count before the match runs.
-- **Spectators get nothing.** The notice is live and their picture is 30 s old. It would show a drop before it happens
-  on their screen, and tell a player's friend something that the delay exists to hide. They still see the AI badge, and
-  the return, from the turns. Delaying the notice by the same ticks is possible later.
+### 3. The client
 
-### 3. What the client shows
+**The client shows a slot's line while its last notice is under 2 s old and the sim does not show the AI holding the slot.**
+The age is measured on the client's own monotonic clock.
 
-The banner reads "Player 2 lost connection — AI takes over in 7 s", with one line per quiet slot.
+- The line is "Player 2 lost connection — AI takes over in 7 s", with the last notice's time rounded up to whole seconds.
+  At 0 it is "Player 2 lost connection — AI is taking over".
+- It appears in the per-slot badge list, next to today's "AI commanding Player 2" (`takeoverBadges`,
+  `ui/multiplayer-panel.ts:216`), not in the single `role="status"` banner. Several players can be silent at once, and the
+  banner is needed for the client's own connection.
+- While the AI holds the slot, the notice is hidden, not deleted. A client that has just resumed may show an old state in
+  which the AI still holds a slot. When its sim catches up, the line appears.
+- The client shows no line for its own slot or for an eliminated player.
+- The name comes from the shared helper that turns a slot into a display name, once that is merged. Until then it is
+  "Player 2".
 
-- **Countdown.** The client adds `takeoverInMs` to its own monotonic clock on arrival and shows whole seconds, rounded up. No clocks are
-  compared. The display runs late by the message's travel time, which does not matter.
-- **At zero** the text becomes "AI is taking over…". The client never announces a takeover by its own clock.
-- **The banner goes** on `null`, when the sim shows that the AI holds the slot (then today's badge appears), when the
-  match ends, when this client's own connection drops, and in any case 2 s after zero. That last rule covers a lost
-  `null`.
-- **Return at 9.9 s.** The relay decides. If it reads a message before the tick in which 10 s have passed, it sends
-  `null` and there is no takeover. The banner may have said "taking over" for a moment, then goes. Otherwise the AI
-  takes over, and "Player 2 is back" follows later, as today.
-- **Return before a takeover** shows no toast. "Is back" stays reserved for control returning from the AI.
-- **Early takeover** (a desync): the badge replaces the banner at once, whatever the countdown said.
-- **Ignored:** the client's own slot, which has its own banner, and eliminated players, who may close the page without
-  anyone needing to know. The relay cannot filter those, but the sim knows them. While the client catches up, the banner stays hidden.
+### 4. One rule for `PROTOCOL_VERSION`
 
-This replaces both the banner of `EXPERIENCE.md` and the badge of ADR-0010 §4. Two displays for one fact are not needed.
+ADR-0013 §2 now has one rule in place of a rule with exceptions:
 
-### 4. Why no bump, and the rule that allows it
+> `PROTOCOL_VERSION` separates peers that cannot work together. Every wire change bumps it, unless every mix of old and new
+> peers still works as before. Only these qualify, each with its own proof: (a) an optional URL parameter; (b) a codec fix
+> that changes no byte; (c) a new relay→client JSON type that every client of this version ignores, and whose loss changes
+> only what is displayed.
 
-A bump separates peers that would misread each other. Here none can:
+`playerQuiet` is (c). With an old relay, a new client gets no notice. With a new relay, an old client ignores it. Both work
+as they do today. `botHost` was not (c): an old client chosen as host would have left the bots idle, so its bump was right.
 
-| Client | Relay | Result |
-| --- | --- | --- |
-| New | New | The banner shows |
-| New | Old | No message arrives. As today |
-| Old | New | The message is ignored. As today |
+**The guard checks what it can.** It starts to watch `control.ts`. Without a bump, each commit that touches a wire file must
+carry one of two trailers:
 
-ADR-0013 §2 gets one more exception. **A new relay → client JSON message needs no bump if all of these hold:**
+| Trailer | Files | Vectors and tests |
+|---|---|---|
+| `Wire-Format: unchanged` (b) | `protocol.go`, and now also `control.go` and `control.ts` | `testdata/`, `golden_test.go` and both contract tests (`contract_test.go`, `contract.test.ts`) are untouched |
+| `Wire-Format: ignorable-message` (c) | `control.go` and `control.ts` only | `control.json` keeps every vector as it is, and each added one has a `type` that no valid vector had before. The other vector files are untouched. `contract_test.go`, which generates them, may change |
 
-1. Ignoring or losing it changes only what is displayed: no turn, order, hash, vote, hand-back or reply depends on it.
-2. Every client released with the current `PROTOCOL_VERSION` ignores unknown JSON types, and a test holds that in place.
-3. A client that never receives it works as before.
+- **Harmless edits to `control.ts`:** comments and formatting pass without a trailer, as in every watched file. A rename or a
+  refactoring uses `unchanged`.
+- **A new field in an existing message fails.** The Go contract test builds the vectors from the structs, so a new field
+  changes an old vector. An `omitempty` field would not, so that test must also refuse `omitempty` in control structs.
+- **Still the reviewer's job:** that the message goes only from relay to client, that losing it changes only the display, and
+  that `control.ts` reads no undocumented field from an old message.
 
-Client → relay messages, new fields in existing messages, and binary frames still need a bump. `botHost` fails rule 1, so its bump was
-right: an old client chosen as host would have left the bots idle. `WIRE.md` §5 will state this rule instead of its own wider one.
+### 5. Accepted consequences
 
-**The guard must check this, not trust it.** `fl versions check` accepts the change without a bump only if:
+The project owner approved both on 2026-12-25.
 
-- every commit that touches a wire file has the trailer `Wire-Format: ignorable-message`;
-- the only wire files changed are `control.go` and `control.ts`, which the guard starts to watch;
-- `control.json` keeps every existing vector unchanged and only gains some, and all other vectors are untouched. Their Go generator,
-  `contract_test.go`, may change with it.
+- **Opponents see the notice too,** and so learn up to 7 s earlier than now that an army has no commander. In a 1v1 the
+  opponent is the only one there to tell. The line gives no position and nothing that fog hides.
+- **Display-only relay → client messages that older clients ignore need no new `PROTOCOL_VERSION`.**
 
-Whether rule 1 holds remains the reviewer's judgement.
+A changed client can fake silence. It gains a bluff of at most 7 s at a time, any order it sends ends the silence, and
+after 10 s the AI has its army.
 
-### 5. Names: not here
+### 6. Build plan
 
-The banner says "Player 2", like today's badge and toast. Names are worth having, but this message must not wait for them or carry them.
+1. **Protocol:** `playerQuiet` in `control.go` and `control.ts`, with vectors.
+2. **Guard** (`packages/devkit/src/versions.ts`): the rules of §4. `isWireSource` also names
+   `packages/protocol/test/golden.json`, which does not exist: remove that line. The Go vectors are covered by
+   `isWireProof`, which gains `contract.test.ts`.
+3. **Relay:** §2. **Client:** §3.
+4. **Docs, with the code:** the `playerQuiet` row in `WIRE.md` §2.3; `EXPERIENCE.md` §6, the 3–10 s row (a line per player,
+   not a banner); the `fl versions check` row in `DEV-TOOLS.md`.
 
-- **Not in the descriptor.** It accepts no unknown key, so names need a new descriptor version. They would change the
-  descriptor hash that relay and tickets compare, and stay in every replay as part of the match setup.
-- **Not in `welcome`.** That is a new field, so a bump. The relay knows no names today and would need them in the ticket.
-- **Recommended later: the api's grant.** The api already knows the names, and lobbies already show them. It can return
-  them beside the descriptor, and the client can keep them in `sessionStorage` for the match page. No relay, ticket or
-  `PROTOCOL_VERSION` is involved. That needs its own small decision on spectators, on filling the replay's existing `names`
-  block, and on anonymising (ADR-0018).
-- **Names are untrusted text.** The api removes unprintable characters and limits the length, but does not stop
-  look-alike or offensive names. They must be shown with `textContent` only.
-
-### 6. What to batch
-
-Nothing, since there is no bump. When one comes for another reason, take these together:
-
-| Change | From | Why not now |
-| --- | --- | --- |
-| Remove `snapshotRequest`, `snapshotUpload`, `snapshotRejected`; reduce `resumeState` to `currentTurn` | ADR-0034 | Dead code that costs players nothing |
-| `hello.resumeFrom` instead of the `from` parameter | ADR-0036, alternative 1 | A gain in form only |
-| First resume token chosen by the client | ADR-0037, alternative 2 | Closes a very small gap |
-| History in batches | ADR-0035, a shelved draft | Needs its own measurement first |
-
-**Before that bump,** replays should accept a range of protocol versions as long as the command encoding is unchanged.
-It needs no bump, and removes the largest cost.
-
-### 7. Abuse
-
-- **Faking a drop is possible.** A changed client can stop answering while it still receives turns. The others then see
-  the banner. The price is real: any order ends the silence, and after 10 s the AI has the army. The gain is a bluff of at
-  most 7 s at a time. Units go on with orders given before, so an army may still move under the banner. The relay
-  schedules orders at most 2 s ahead, so none given before the silence can *start* under it.
-- **An opponent learns that the army is not being commanded,** up to 7 s earlier than now. That is a real, small
-  advantage. We accept it because the opponent sees the AI badge at 10 s anyway, and because in a 1v1 the opponent is
-  the only one there to tell. The banner names no place and reveals nothing hidden by fog.
-- **No new input.** Clients send nothing new, and the relay ignores a `playerQuiet` from a client like any unknown type.
-
-### 8. Versions and deployment
-
-`SIM_VERSION`, `CONTENT_VERSION` and `PROTOCOL_VERSION` do not change. Nothing enters a turn, the sim or a replay. Relay
-and client can be deployed in either order.
-
-**Text amended when this is accepted:** ADR-0010 §4 (the 3 s row) and ADR-0013 §2. With the code: `WIRE.md` §2.3 and §5,
-`EXPERIENCE.md` §6 (3–10 s, and "Player 2" until names exist), and the `fl versions check` row in `DEV-TOOLS.md`.
+`SIM_VERSION` and `CONTENT_VERSION` do not change. Relay and client can be deployed in either order.
 
 ## Alternatives considered
 
-1. **The same message with `PROTOCOL_VERSION` 5.** Follows ADR-0013 as written. *Rejected because* it separates peers
-   that work together, at the cost listed above, for a banner.
-2. **The client infers silence from the turns.** *Rejected because* it cannot. Turns arrive on time whoever is silent, and hold only orders. A player who
-   watches a battle for 5 s looks exactly like one whose cable is out. The signs that differ, `PONG` and `HASH`, reach only
-   the relay.
-3. **Hide the status in something that exists:** a new `quickPing` kind, an extra field in `inputDelay`, or a special
-   `PING` nonce. *Rejected because* old clients would show or answer nonsense in some of these, and all give a documented message
-   a second meaning only to avoid a check.
-4. **A system command inside a turn.** *Rejected because* it would enter the sim and every replay, and change
-   `SIM_VERSION`.
-5. **Wait for the next bump.** *Rejected because* none is planned, and the message does not need it.
-6. **Tell teammates only.** *Rejected because* a 1v1 would show nothing, which is where the silence is most puzzling.
-7. **Send on a closed socket at once.** *Rejected because* of the flicker (§2).
+1. **The same message with `PROTOCOL_VERSION` 5.** *Rejected because* it separates peers that work together.
+2. **One message at the start of the silence and one at its end.** *Rejected because* it needs a flag per slot, a special
+   case for every resume, and a rule for a lost end message. Repeating needs none of these.
+3. **Reuse something that exists,** such as a `quickPing` kind or a field in `inputDelay`. *Rejected because* old clients
+   would show nonsense, or a documented message would get a second meaning only to avoid a check.
+4. **A command inside a turn.** *Rejected because* it would enter the sim and every replay.
+5. **Tell teammates only.** *Rejected because* a 1v1 would show nothing, and the silence is most puzzling there.
 
 ## Consequences
 
 **Positive**
 
-- The others learn within about 3 s why an army stands still, and when that ends.
-- Two contradicting version rules become one, and `control.ts` is no longer outside the guard.
+- Players learn within about 3 s why an army gets no orders.
+- One version rule replaces two that disagreed, and the guard covers `control.ts`.
 
 **Negative / costs**
 
-- ADR-0013 §2 has a third exception. Each makes "does this need a bump?" harder to answer.
-- Two players in one match may see different things until both pages are new.
-- **The banner can go too early.** A player who reloads is heard from at once, but gives no orders until the sim has
-  caught up. The army then stands still without a banner.
-- If the silent player hosts the bots, those stand still too, and the banner does not say so.
-- "Lost connection" is a guess. A frozen page or a faked silence looks the same to the relay.
+- The line can stay for up to 2 s after the player is back, or longer if a slow link delivers old notices late.
+- A player who reloads is heard from at once, but gives no orders until their sim has caught up. The army then stands still
+  without a line.
+- "Lost connection" is a guess. A frozen page looks the same to the relay.
 
 ## Verification
 
-**Relay unit tests (Go, fake clock)**
+**False alarms.** In the reviewer's simulation of packet loss, gaps of 3 s or more in what the relay hears were rare except
+on very bad links:
 
-- No notice at 2.9 s. At 3 s exactly one, with about 7,000 ms. The same with the socket closed and open.
-- Heard from at 9.9 s: `null` and no takeover. Not heard from: takeover after 10 s and no `null`.
-- An order from a quiet slot: `null` comes before the turn that holds the order.
-- A desync takeover during silence clears the flag without a message. A later hand-back sends none either.
-- Never for bot slots, AI-held slots, or a room that has not started. A slot that flaps for 60 s stays within two messages per 3 s.
-- A silence limit of 3 s or less gives no notice.
+| Packet loss | Gaps of 3 s or more in 7.2 client-hours |
+|---|---:|
+| 2%, random | 0 |
+| about 5%, in bursts | 4 |
+| 10% | 75 |
 
-**Relay transport tests (`-race`)**
+How often real players go silent is not measured.
 
-- Every player gets the frame, spectators never do.
-- A resume during another player's silence gets `welcome`, `resumeState`, `playerQuiet`, then turns. It never names the resumer.
-- A client that stops reading is not disconnected because of these frames.
+**Relay tests (Go, fake clock)**
 
-**Golden vectors.** `control.json` gains valid messages with a number and with `null`, and invalid ones: slot 8, a
-negative, a fractional and a missing `takeoverInMs`. Go generates them and TypeScript must agree. The existing vectors do
-not change.
+- No notice at 2.9 s. From 3 s on, one per second with a falling `takeoverInMs`, never below 0. The same with the socket open
+  and closed.
+- Heard from at 9.9 s: no more notices and no takeover. Not heard from: a takeover after 10 s, and no notice in that tick.
+- A desync takeover inside `Tick` while the slot is quiet: no notice in that tick or later.
+- A resume just before a late tick, one that runs more than 10 s after the slot was last heard from: neither notice nor
+  takeover.
+- No notice for a bot slot, for a slot that the AI holds, or before the match starts.
+- Over real sockets, with `-race`: every player gets the frame and no spectator does. A client that stops reading is not
+  disconnected because of it.
 
-**Guard tests.** The trailer with an added vector passes. A changed or removed old vector, another wire file, a missing trailer, or an uncommitted
-edit fails. A change to `control.ts` alone, without the trailer, fails.
+**Vectors.** Valid: a normal notice, and one with 0. Invalid: slot 8, and a negative, fractional or missing `takeoverInMs`.
 
-**Client unit tests (fake clock)**
+**Guard tests**
 
-- An unknown JSON type causes no error, reply or reconnect. This is rule 2 of §4.
-- The countdown text at 7, 0.1 and 0 s; each way the banner goes, including 2 s after zero with no `null`.
-- Own slot, eliminated player, two quiet slots, catching up, own connection lost.
+- Pass: a new type with its trailer; a refactoring of `control.ts` with `unchanged`; a comment there without a trailer.
+- Fail: a new field in an existing message, both as a changed vector and as an added vector of an old type; a removed
+  vector; another wire file; a missing trailer; an uncommitted edit.
 
-**Real-relay browser test (CI, three browsers).** Two players in a 1v1. `routeWebSocket` holds back everything the guest
-sends, while its socket stays open. The host shows the banner for Player 2. The guest's frames are released before 10 s: the banner goes, no
-badge appears, and both reach the same checkpoint hash. They are held again, past 10 s: the banner gives way to the AI badge, and
-"Player 2 is back" follows the release. The test asserts order, not exact times.
+**Client tests (fake clock)**
 
-`pnpm fl golden check` passes without an update, and `pnpm fl versions check --base origin/main` passes without a bump.
+- **Old client:** an unknown type causes no error, reply or reconnect. Between `resumeState` and the first turn it also
+  leaves open whether the client keeps its sim or rebuilds (`undecided`, `net/relay-client.ts`). These tests need no new
+  code, so they prove it for the clients of today.
+- The line goes 2 s after the last notice, and while the sim shows the AI holding the slot.
+- A resume whose last state shows AI control: a notice that arrives then is hidden, and shown when the sim shows the human
+  back within 2 s.
+- Own slot, an eliminated player, two silent players, and the text at 7000, 6980 and 0 ms.
 
-**Not measured:** how often players go silent for 3 s or more, and how often they return before 10 s. The 3 s come from
-`EXPERIENCE.md` and ADR-0010, and the 2 s after zero are chosen.
+**Real-relay browser test (three browsers).** Hold back all that the guest of a 1v1 sends, with its socket open. The host
+shows the line. Release before 10 s: the line goes, no AI badge appears, and both reach the same checkpoint hash. Hold again
+past 10 s: the AI badge replaces the line. The test asserts order, not exact times.
 
 ## Revisit when
 
-- `PROTOCOL_VERSION` is bumped for another reason: take the list in §6.
-- Players report banners that come and go on poor links, or use the banner to bluff. Then raise the 3 s, or tell teammates only.
-- A second message wants the exception in §4 and rule 1 is hard to judge for it. Then replace it with negotiated features.
-- Names reach the match page.
+- Players report lines that come and go, or use silence to bluff. Then raise the 3 s, or tell teammates only.
+- A new message wants rule (c) and it is hard to say whether losing it changes only the display.
+
+**Later.** When `PROTOCOL_VERSION` is bumped for another reason, take these along: remove `snapshotRequest`,
+`snapshotUpload` and `snapshotRejected`, and reduce `resumeState` to `currentTurn` (ADR-0034); move the `from` parameter
+into `hello` (ADR-0036); let the client choose its first resume token (ADR-0037). Before that bump, let replays accept
+several protocol versions as long as the command encoding is the same.

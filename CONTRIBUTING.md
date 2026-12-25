@@ -48,6 +48,9 @@ All the tools are listed in [docs/plan/DEV-TOOLS.md](docs/plan/DEV-TOOLS.md).
 Bump `PROTOCOL_VERSION` in **both** `packages/protocol/src/version.ts` and the Go mirror in `server/internal/protocol`.
 Then regenerate the protocol golden vectors and run `go test ./...`.
 
+A change needs no bump only if every mix of old and new peers still works as before.
+[ADR-0013](docs/adr/0013-versioning-and-release.md) §2 lists the three cases and the proof that each one needs.
+
 ### Changing content
 
 Content is data (ADR-0012). `CONTENT_VERSION` is a hash and updates itself. Use `pnpm fl new …` to scaffold entries,

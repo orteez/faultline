@@ -76,7 +76,7 @@ D = clamp(ceil(rtt_steady_max / 50 ms) + 1, 3, 12)   // default 3 (floor = brief
 | Situation | Behaviour |
 |---|---|
 | Client missing `TURN(T)` | Client sim waits; render keeps interpolating; after 250 ms show "Waiting for server…" |
-| A player sends nothing (no commands, no `PING`) for 3 s | Relay keeps issuing turns (an empty bucket is a valid turn). Others see a "connection unstable" badge on that player |
+| A player sends nothing (no commands, no `PING`) for 3 s | Relay keeps issuing turns (an empty bucket is a valid turn). Others see that the player lost connection, and the time left until the AI takes over. *Amended 2026-12-25 by [ADR-0038](0038-tell-players-when-another-player-goes-silent.md); it was a "connection unstable" badge* |
 | Silence for 10 s | Relay emits `PLAYER_CONTROL{slot, mode: AI}` as a command inside a turn. Every sim switches that slot to the built-in AI on the same tick, deterministically |
 | Player returns | Reconnect flow (ADR-0014); on catch-up, relay emits `PLAYER_CONTROL{slot, mode: HUMAN}` |
 | Silence for 120 s (ranked) | Player forfeits; match continues for remaining players/AI |

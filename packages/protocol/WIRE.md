@@ -2,9 +2,8 @@
 
 This file is the single source of truth for the network wire format. The TypeScript
 implementation lives in `packages/protocol/src/` and the Go mirror in
-`server/internal/protocol`. Any change to the bytes below **must** bump
-`PROTOCOL_VERSION` in both places. The only exception is an optional relay URL
-parameter that either side may leave out or ignore (ADR-0013 §2, ADR-0036).
+`server/internal/protocol`. Any change to the format below **must** bump
+`PROTOCOL_VERSION` in both places, except in the few cases listed in §5.
 
 All integers are **little-endian**. `u8/u16/u32` are unsigned, `i8/i16/i32` are
 two's-complement signed. There are no floats on the wire. Fixed-point values are
@@ -284,6 +283,11 @@ ff ff 0a 00 14 00 01 01   unit=0xFFFF cx=10 cy=20 radius=1 delta=+1
 
 ## 5. Versioning rules
 
-- Changing any byte layout above → bump `PROTOCOL_VERSION`.
-- Adding a new command kind is also a bump (old clients cannot simulate it).
-- New JSON control messages that are ignorable by old peers do **not** require a bump.
+`PROTOCOL_VERSION` separates peers that cannot work together (ADR-0013 §2). Every wire change bumps it, unless every mix
+of old and new peers still works as before. A new command kind always needs a bump: old clients cannot simulate it.
+
+Only these need no bump, each with the proof that ADR-0013 §2 asks for:
+
+- an optional URL parameter (§1);
+- a codec fix that changes no byte;
+- a new relay → client JSON type that every client of this version ignores, and whose loss changes only what is displayed.
