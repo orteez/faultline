@@ -16,6 +16,7 @@ import {
   sanitizePlayerName,
   savePlayerName,
 } from "../net/player-name.ts";
+import type { QuietPlayer } from "../net/quiet-players.ts";
 import type { RelayConnectionState } from "../net/relay-client.ts";
 import { formatTickTime } from "../replay/client-replay.ts";
 import type { StoredReplayMeta } from "../replay/replay-store.ts";
@@ -36,6 +37,8 @@ export interface NetworkStatusInput {
   /** What to say about the AI holding, or having held, our slot. */
   command?: CommandNoticeKind | null;
   aiTakeoverPlayers?: readonly number[];
+  /** Silent players to show a line for (ADR-0038). */
+  quietPlayers?: readonly QuietPlayer[];
   desyncTick?: number | null;
   spectating?: boolean;
   /** Set once the relay ends the match. */
@@ -238,7 +241,18 @@ export function formatNetworkStatus(status: NetworkStatusInput): NetworkStatusVi
 
   const uniquePlayers = Array.from(new Set(status.aiTakeoverPlayers ?? [])).sort((a, b) => a - b);
   const label = status.playerLabel ?? fallbackPlayerLabel;
-  const takeoverBadges = uniquePlayers.map((id) => `AI commanding ${label(id)}`);
+  // One line per slot, in slot order.
+  const takeoverBadges = [
+    ...uniquePlayers.map((slot) => ({ slot, text: `AI commanding ${label(slot)}` })),
+    ...(status.quietPlayers ?? []).map(({ slot, takeoverInMs }) => ({
+      slot,
+      text: `${label(slot)} lost connection — ${
+        takeoverInMs > 0 ? `AI takes over in ${Math.ceil(takeoverInMs / 1000)} s` : "AI is taking over"
+      }`,
+    })),
+  ]
+    .sort((a, b) => a.slot - b.slot)
+    .map((line) => line.text);
 
   if (status.matchEndText) {
     return {
@@ -876,6 +890,7 @@ export class MultiplayerPanel {
     bannerEl.append(bannerTextEl, downloadReportBtn);
 
     const takeoverWrap = document.createElement("div");
+    takeoverWrap.id = "network-slot-badges";
     Object.assign(takeoverWrap.style, {
       display: "flex",
       flexDirection: "column",
@@ -1081,12 +1096,12 @@ export class MultiplayerPanel {
         badge.title = badgeText;
         Object.assign(badge.style, {
           maxWidth: NOTICE_MAX_WIDTH,
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap",
+          // Wraps rather than cuts: a countdown is at the end of its line.
+          overflowWrap: "anywhere",
+          textAlign: "right",
           padding: "4px 9px",
-          borderRadius: "999px",
-          background: "rgb(255 176 32 / 16%)",
+          borderRadius: "12px",
+          background: "rgb(15 20 32 / 92%)",
           border: `1px solid ${UI.accent}`,
           color: UI.accent,
           fontWeight: "600",

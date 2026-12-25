@@ -210,6 +210,15 @@ function setup(opts: { resume?: boolean; role?: "player" | "spectator" } = {}) {
 }
 
 describe("OnlineSession", () => {
+  it("remembers who the relay says is silent (ADR-0038)", () => {
+    let now = 0;
+    const session = new OnlineSession({ now: () => now });
+    session.handlers().onPlayerQuiet?.({ type: "playerQuiet", slot: 1, takeoverInMs: 6000 });
+    expect(session.quiet.shown(undefined, 0)).toEqual([{ slot: 1, takeoverInMs: 6000 }]);
+    now = 2000;
+    expect(session.quiet.shown(undefined, 0)).toEqual([]);
+  });
+
   beforeEach(() => {
     decoded.calls = 0;
   });

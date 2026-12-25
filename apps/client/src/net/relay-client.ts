@@ -18,6 +18,7 @@ import {
   type MatchResultControlMessage,
   MsgType,
   makeHello,
+  type PlayerQuietControlMessage,
   PROTOCOL_VERSION,
   parseControlMessage,
   parseHandshake,
@@ -214,6 +215,8 @@ export interface RelayClientOptions {
   onInputDelay?: (msg: InputDelayControlMessage) => void;
   onDesync?: (msg: DesyncControlMessage) => void;
   onQuickPing?: (msg: QuickPingControlMessage) => void;
+  /** `msg.slot` has been silent (ADR-0038). Display only. */
+  onPlayerQuiet?: (msg: PlayerQuietControlMessage) => void;
   /**
    * A `resumeState` that means rebuilding from tick 0 (ADR-0034): any `data` is another client's state and is never
    * decoded or loaded. The turns follow through `onTurn`.
@@ -400,6 +403,7 @@ export type RelayClientHandlers = Pick<
   | "onInputDelay"
   | "onDesync"
   | "onQuickPing"
+  | "onPlayerQuiet"
   | "onResume"
   | "onKeep"
   | "onMatchEnd"
@@ -1075,6 +1079,14 @@ export class RelayClient {
           else if (host.type === "botHostEnd") this.opts.onBotHostEnd?.(host.slot);
         } catch (err) {
           this.opts.onError?.(err instanceof Error ? err : new Error("Invalid botHost from relay"));
+        }
+        break;
+      }
+      case "playerQuiet": {
+        try {
+          this.opts.onPlayerQuiet?.(parseControlMessage(text) as PlayerQuietControlMessage);
+        } catch (err) {
+          this.opts.onError?.(err instanceof Error ? err : new Error("Invalid playerQuiet from relay"));
         }
         break;
       }

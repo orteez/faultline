@@ -86,7 +86,7 @@ Principles: one new concept per 30–45 s; teach by doing, max 12 words per hint
 | Normal | Nothing; ping in corner (optional) | Adaptive input delay 3–8 ticks; local acks hide delay |
 | RTT spike | Subtle "connection" icon; input delay grows smoothly | Server-stamped delay change |
 | Peer stall 0.5–3 s | Game keeps rendering (interpolation, ambient), units ease to halt; small "waiting for Alex…" | Lockstep stall; no frozen frame |
-| Peer silent 3–10 s | Banner with countdown "Alex lost connection — AI takes over in 7 s" | |
+| Peer silent 3–10 s | A line for that player, next to the AI badges and not a banner: "Alex lost connection — AI takes over in 7 s" | Relay repeats `playerQuiet` ([ADR-0038](../adr/0038-tell-players-when-another-player-goes-silent.md)) |
 | Peer silent ≥ 10 s | "AI is commanding Alex's army" badge on that player; match resumes | AI takeover (hold & defend profile, review R33) |
 | Peer returns | "Alex is back" toast; control returns at next turn | Rebuild from the turn log ([ADR-0034](../adr/0034-rebuild-online-resumes-from-tick-0.md)) |
 | Your first connection drops | "Could not reach the match server yet. Trying again…" with "Back to the game"; retried for up to 60 s, then "Could not reach the match server." | The same ticket claims the seat again ([ADR-0037](../adr/0037-retry-a-first-connection-until-the-client-speaks.md)) |
