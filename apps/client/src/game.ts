@@ -14,6 +14,7 @@ import {
   SNAPSHOT_STRIDE,
   SnapEntityFlag,
   SnapField,
+  TerrainType,
 } from "@faultline/sim";
 import { PerspectiveCamera, Raycaster, Scene, Vector2, WebGPURenderer } from "three/webgpu";
 import { GameSfx } from "./audio/game-sfx.ts";
@@ -40,6 +41,7 @@ import {
 import { createPlayerLabel, lobbySlotNames, queueSlotNames } from "./net/player-name.ts";
 import { FrameStats } from "./perf/frame-stats.ts";
 import { PerfHud } from "./perf/perf-hud.ts";
+import { CombatFx } from "./render/combat-fx.ts";
 import { CombatVfx } from "./render/combat-vfx.ts";
 import { HealthBars } from "./render/health-bars.ts";
 import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpolation.ts";
@@ -116,7 +118,14 @@ async function createRenderer(canvas: HTMLCanvasElement): Promise<{ renderer: We
   const params = new URLSearchParams(location.search);
   const wantWebGL = params.has("webgl") || !("gpu" in navigator);
   const make = async (forceWebGL: boolean) => {
-    const r = new WebGPURenderer({ canvas, antialias: true, forceWebGL, powerPreference: "high-performance" });
+    const r = new WebGPURenderer({
+      canvas,
+      antialias: true,
+      forceWebGL,
+      powerPreference: "high-performance",
+      // The combat smoke uses it to stay one layer deep.
+      stencil: true,
+    });
     await r.init();
     return r;
   };
@@ -311,6 +320,17 @@ export async function startGame(
     const cz = Math.min(info.height - 1, Math.max(0, Math.floor(z / CELL_SIZE)));
     return (sim.heights[cz * info.width + cx] as number) * LEVEL_HEIGHT;
   };
+
+  const combatFx = new CombatFx(scene, {
+    biome: biomeId,
+    factionOf: (player) => sim.matchState?.players.find((p) => p.slot === player)?.faction ?? -1,
+    onWater: (x, z) => {
+      const cx = Math.min(info.width - 1, Math.max(0, Math.floor(x / CELL_SIZE)));
+      const cz = Math.min(info.height - 1, Math.max(0, Math.floor(z / CELL_SIZE)));
+      return sim.terrain[cz * info.width + cx] === TerrainType.Water;
+    },
+  });
+  combatVfx.onShot = combatFx.shot;
 
   // ---------------------------------------------------------------- input + minimap
   const input = new InputController({
@@ -1048,6 +1068,7 @@ export async function startGame(
       healthBars,
       lighting,
       combatVfx,
+      combatFx,
       matchHud,
       minimap,
       settingsPanel,
@@ -1081,6 +1102,7 @@ export async function startGame(
     terrain.settle(now);
     minimap.refreshTerrain(sim.heights, sim.terrain, sim.flags);
     combatVfx.clearTracers();
+    combatFx.clear();
     juice.clear();
   };
   renderer.setAnimationLoop(() => {
@@ -1134,6 +1156,16 @@ export async function startGame(
     units.update(shown, interp, groundAt, dt);
     healthBars.update(shown, interp, groundAt, input.selection, camera.quaternion, units.tops);
     combatVfx.update(dt, shown, interp, groundAt, shownState, settings.teamPalette);
+    combatFx.update({
+      dt,
+      all: pair.to,
+      shown,
+      interp,
+      ground: groundAt,
+      fog,
+      camera,
+      reducedMotion: rts.settings.reducedMotion,
+    });
     terrain.update(now, rts.settings.reducedMotion);
 
     // Throttled combat audio cue when any unit is actively firing.
