@@ -16,11 +16,11 @@ import {
   ACTIVE_MATCH_STORAGE_KEY,
   ApiClient,
   ApiError,
+  ATTEMPT_LIMITS_MS,
   buildDesyncReport,
   bytesToBase64,
   GUEST_TOKEN_STORAGE_KEY,
   loadActiveMatch,
-  RECONNECT_BACKOFF_MS,
   RelayClient,
   type RelayClientOptions,
   rejectReasonMessage,
@@ -438,6 +438,7 @@ describe("RelayClient", () => {
       sessionStorage: createMemoryStorage(),
       setTimer: timers.setTimer,
       clearTimer: timers.clearTimer,
+      random: () => 0.5,
       createSocket: (url) => {
         const s = new FakeSocket(url);
         sockets.push(s);
@@ -454,14 +455,14 @@ describe("RelayClient", () => {
     sockets[0].emitBinary(encodeMessage({ type: MsgType.Turn, tick: 0, commands: [] }));
     expect(directTurns).toHaveLength(1);
 
-    // Drop connection -> first reconnect attempt uses RECONNECT_BACKOFF_MS[0]
+    // The first retry comes soon.
     sockets[0].emitClose();
     expect(client.state).toBe("reconnecting");
     const delay1 = timers.runNext();
-    expect(delay1).toBe(RECONNECT_BACKOFF_MS[0]);
+    expect(delay1).toBe(700);
     expect(sockets).toHaveLength(2);
 
-    // Drop again before resumeState -> backoff advances to RECONNECT_BACKOFF_MS[1]
+    // Dropped again before resumeState: the next wait is longer.
     sockets[1].emitOpen();
     const resumeHello1 = JSON.parse(sockets[1].sent[0] as string) as HelloMessage;
     expect(resumeHello1.resume).toBe(true);
@@ -469,7 +470,7 @@ describe("RelayClient", () => {
     sockets[1].emitJson(WELCOME_MSG);
     sockets[1].emitClose();
     const delay2 = timers.runNext();
-    expect(delay2).toBe(RECONNECT_BACKOFF_MS[1]);
+    expect(delay2).toBe(1000);
     expect(sockets).toHaveLength(3);
 
     sockets[2].emitOpen();
@@ -503,7 +504,6 @@ describe("RelayClient", () => {
     expect(timers.scheduled.size).toBe(1);
     client.close();
     expect(timers.scheduled.size).toBe(0);
-    expect(timers.cancelled).toHaveLength(1);
     expect(client.state).toBe("closed");
   });
 
@@ -619,7 +619,8 @@ describe("RelayClient failures (ADR-0036 §3)", () => {
     expect(t.sockets).toHaveLength(2);
     expect(t.sockets[0].closeCalls).toHaveLength(1);
     expect(t.client.state).toBe("reconnecting");
-    expect(t.timers.scheduled.size).toBe(0);
+    // No retry is waiting: what runs is the limit on the attempt.
+    expect([...t.timers.scheduled.values()].map((e) => e.ms)).toEqual([ATTEMPT_LIMITS_MS[0]]);
 
     t.welcome();
     expect(t.hello()).toMatchObject({ resume: true });
@@ -649,7 +650,7 @@ describe("RelayClient failures (ADR-0036 §3)", () => {
     t.socket().emitClose();
     expect(t.timers.scheduled.size).toBe(1);
     t.client.reportFailure();
-    expect(t.timers.scheduled.size).toBe(0);
+    expect([...t.timers.scheduled.values()].map((e) => e.ms)).toEqual([ATTEMPT_LIMITS_MS[0]]);
     expect(t.sockets).toHaveLength(2);
     t.client.reportFailure();
     expect(t.client.gaveUp).toBe(true);
@@ -833,6 +834,196 @@ describe("RelayClient keeps the sim (ADR-0036 §1)", () => {
     expect(t.kept).toEqual([]);
     expect(t.resumed).toHaveLength(2);
     expect(t.client.gaveUp).toBe(false);
+  });
+});
+
+/** Timers that fire in order as the clock passes them. */
+function createClock() {
+  let now = 1000;
+  let nextId = 1;
+  const due = new Map<number, { fn: () => void; at: number }>();
+  return {
+    now: () => now,
+    setTimer: (fn: () => void, ms: number): number => {
+      const id = nextId++;
+      due.set(id, { fn, at: now + ms });
+      return id;
+    },
+    clearTimer: (handle: unknown): void => {
+      due.delete(handle as number);
+    },
+    advance(ms: number): void {
+      const end = now + ms;
+      for (;;) {
+        const [next] = [...due].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0]);
+        if (!next) break;
+        due.delete(next[0]);
+        now = next[1].at;
+        next[1].fn();
+      }
+      now = end;
+    },
+    /** The page sleeps: every timer is overdue when it wakes. */
+    freeze(ms: number): void {
+      now += ms;
+      const overdue = [...due].filter(([, t]) => t.at <= now);
+      for (const [id, t] of overdue) {
+        due.delete(id);
+        t.fn();
+      }
+    },
+  };
+}
+
+describe("RelayClient dead links and retries (ADR-0036 §4)", () => {
+  function linked(opts: Partial<RelayClientOptions> = {}) {
+    const clock = createClock();
+    let botsStopped = 0;
+    const t = seated({
+      now: clock.now,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+      random: () => 0.5,
+      onBotHostEnd: () => botsStopped++,
+      ...opts,
+    });
+    const pings = () =>
+      t.socket().sent.filter((f) => typeof f !== "string" && (f as Uint8Array)[0] === MsgType.Ping).length;
+    /** Advances until the next socket is opened and says how long that took. */
+    const untilNextSocket = () => {
+      const count = t.sockets.length;
+      let ms = 0;
+      for (; t.sockets.length === count && ms < 60_000; ms += 50) clock.advance(50);
+      return ms;
+    };
+    return { ...t, clock, pings, untilNextSocket, botsStopped: () => botsStopped };
+  }
+
+  it.each([
+    ["a running match", true],
+    ["a room that has not started", false],
+  ])("abandons a socket silent for 5 s in %s, without waiting for onclose", (_name, started) => {
+    const t = linked();
+    if (started) {
+      t.socket().emitJson({ type: "start", startTick: 0, players: [0, 1] });
+      t.turn(0);
+    }
+    t.clock.advance(4000);
+    // Any frame counts.
+    t.socket().emitBinary(encodeMessage({ type: MsgType.Ping, nonce: 1 }));
+    t.clock.advance(4999);
+    expect(t.client.state).toBe("connected");
+    t.clock.advance(1);
+    expect(t.client.state).toBe("reconnecting");
+    expect(t.sockets[0]?.closeCalls).toHaveLength(1);
+    expect(t.sockets[0]?.onclose).toBeNull();
+    expect(t.botsStopped()).toBe(1);
+    // A player sends no ping of its own to ask for a frame.
+    expect(t.sockets[0]?.sent.filter((f) => typeof f !== "string")).toHaveLength(1);
+    t.untilNextSocket();
+    expect(t.sockets).toHaveLength(2);
+  });
+
+  it("asks for a frame after 2 s of silence as a spectator, and abandons after 5 s", () => {
+    const t = linked({ role: "spectator" });
+    t.clock.advance(1000);
+    expect(t.pings()).toBe(0);
+    t.clock.advance(1000);
+    expect(t.pings()).toBe(1);
+    t.clock.advance(3000);
+    expect(t.client.state).toBe("reconnecting");
+  });
+
+  it("starts the count again, with a PING, when a check runs late", () => {
+    const t = linked();
+    t.clock.advance(3000);
+    t.clock.freeze(60_000);
+    expect(t.client.state).toBe("connected");
+    expect(t.pings()).toBe(1);
+    t.clock.advance(4000);
+    expect(t.client.state).toBe("connected");
+    t.clock.advance(1000);
+    expect(t.client.state).toBe("reconnecting");
+  });
+
+  it("stops watching once the match ends", () => {
+    const t = linked();
+    t.socket().emitJson({ type: "matchEnd", reason: "time_limit", winnerTeam: -1, tick: 9 });
+    t.clock.advance(60_000);
+    expect(t.socket().closeCalls).toEqual([]);
+  });
+
+  it("drops a hung reconnect after 5, 10, then 15 s", () => {
+    const t = linked();
+    t.socket().emitClose();
+    t.untilNextSocket();
+    for (const limit of [5000, 10_000, 15_000, 15_000]) {
+      const hung = t.socket();
+      t.clock.advance(limit - 1);
+      expect(hung.closeCalls).toEqual([]);
+      t.clock.advance(1);
+      expect(hung.closeCalls).toHaveLength(1);
+      expect(hung.onclose).toBeNull();
+      t.untilNextSocket();
+    }
+    // A welcome ends the row.
+    t.welcome();
+    t.socket().emitClose();
+    t.untilNextSocket();
+    t.clock.advance(5000);
+    expect(t.socket().closeCalls).toHaveLength(1);
+  });
+
+  it("does not count its own wait before hello against the attempt", async () => {
+    let loaded: (v: unknown) => void = () => {};
+    const helloAfter = new Promise((resolve) => {
+      loaded = resolve;
+    });
+    const t = linked({ resume: true, helloAfter });
+    // `seated` has already answered; drop before the page finished loading.
+    t.socket().emitClose();
+    t.untilNextSocket();
+    const waiting = t.socket();
+    waiting.emitOpen();
+    t.clock.advance(30_000);
+    expect(waiting.closeCalls).toEqual([]);
+    loaded(null);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    t.clock.advance(5000);
+    expect(waiting.closeCalls).toHaveLength(1);
+  });
+
+  it.each([
+    [0, [200, 750, 1500, 1500], 4000],
+    [0.999999, [1200, 1250, 2500, 2500], 5000],
+  ])("retries at once-ish, then 1 s, then 2 s, and 4-5 s after 30 s (random %f)", (r, first, late) => {
+    const t = linked({ random: () => r });
+    t.socket().emitClose();
+    const waits: number[] = [];
+    const started = t.clock.now();
+    while (t.clock.now() - started < 45_000) {
+      waits.push(t.untilNextSocket());
+      t.socket().emitClose();
+    }
+    const near = (ms: number) => Math.ceil(ms / 50) * 50;
+    expect(waits.slice(0, 4)).toEqual(first.map(near));
+    expect(waits.at(-1)).toBe(near(late));
+  });
+
+  it("tries at once when the browser is online again", () => {
+    const t = linked();
+    t.client.networkBackOnline();
+    expect(t.sockets).toHaveLength(1);
+    t.socket().emitClose();
+    t.client.networkBackOnline();
+    expect(t.sockets).toHaveLength(2);
+    // Also in place of an attempt that hangs.
+    t.client.networkBackOnline();
+    expect(t.sockets).toHaveLength(3);
+    expect(t.sockets[1]?.closeCalls).toHaveLength(1);
+    t.client.close();
+    t.client.networkBackOnline();
+    expect(t.sockets).toHaveLength(3);
   });
 });
 

@@ -278,6 +278,7 @@ async function resolveOnline(matchParamOrJoined: {
       if (state === "closed") refused(new Error("Could not reach the match server."));
     },
   });
+  window.addEventListener("online", () => relay.networkBackOnline());
   relay.connect();
   const welcome = await welcomePromise.catch((err: unknown) => {
     worker.terminate();

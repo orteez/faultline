@@ -30,10 +30,20 @@ import {
   validateDescriptor,
   type WelcomeMessage,
 } from "@faultline/protocol";
+import { workerTimer } from "./queue.ts";
 
 export const ACTIVE_MATCH_STORAGE_KEY = "faultline.activeMatch";
 export const STALL_THRESHOLD_MS = 250;
-export const RECONNECT_BACKOFF_MS: readonly number[] = [500, 1000, 2000, 4000, 4000];
+/** A link with no frame for this long is dead (ADR-0036 §4). The relay pings players every second. */
+export const SILENCE_LIMIT_MS = 5000;
+const SILENCE_CHECK_MS = 1000;
+/** A check this late means the page was frozen or busy, and frames may be waiting unread. */
+const LATE_CHECK_MS = 1000;
+/** Spectators get no pings, and no turns for up to 30 s, so they ask for a frame themselves. */
+const SPECTATOR_PING_AFTER_MS = 2000;
+/** How long a reconnect may take to reach `welcome`: the first, second and later attempt in a row to hang. */
+export const ATTEMPT_LIMITS_MS: readonly number[] = [5000, 10_000, 15_000];
+const SLOW_RETRY_AFTER_MS = 30_000;
 /** After this many failed ticket refreshes in a row, reconnect anyway and let the relay answer. */
 const MAX_TICKET_REFRESH_FAILURES = 10;
 
@@ -182,8 +192,11 @@ export interface RelayClientOptions {
   refreshTicket?: () => Promise<string>;
   createSocket?: (url: string) => SocketLike;
   now?: () => number;
+  /** Defaults to the timer worker, which hidden tabs do not throttle. */
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
+  /** Spreads retries, so that players dropped together do not return together. */
+  random?: () => number;
   sessionStorage?: StorageLike | null;
   onWelcome?: (msg: WelcomeMessage) => void;
   onReject?: (msg: RejectMessage, friendlyMessage: string) => void;
@@ -382,6 +395,7 @@ export class RelayClient {
   private opts: RelayClientOptions;
   private readonly createSocket: (url: string) => SocketLike;
   private readonly now: () => number;
+  private readonly random: () => number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
   private readonly storage: StorageLike | null;
@@ -418,6 +432,14 @@ export class RelayClient {
   private closedByUser = false;
   private rejected = false;
   private reconnectTimer: unknown = null;
+  private disconnectedAtMs = 0;
+  private watchTimer: unknown = null;
+  private lastFrameAtMs = 0;
+  private lastCheckAtMs = 0;
+  private attemptTimer: unknown = null;
+  /** Reconnect attempts in a row that reached no `welcome` in time. */
+  private hungAttempts = 0;
+  private helloReady = false;
   private refreshFailures = 0;
   private pingNonce = 0;
   private readonly pendingPings = new Map<number, number>();
@@ -431,12 +453,20 @@ export class RelayClient {
     this.opts = opts;
     this.createSocket = opts.createSocket ?? ((url) => new WebSocket(url) as unknown as SocketLike);
     this.now = opts.now ?? (() => Date.now());
-    this.setTimer = opts.setTimer ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
+    this.random = opts.random ?? Math.random;
+    // The handle of the default timer is its own cancel function.
+    this.setTimer = opts.setTimer ?? workerTimer();
     this.clearTimer =
       opts.clearTimer ??
       ((handle) => {
-        globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>);
+        if (typeof handle === "function") handle();
+        else globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>);
       });
+    const ready = () => {
+      this.helloReady = true;
+    };
+    void opts.helloAfter?.then(ready, ready);
+    this.helloReady = !opts.helloAfter;
     this.storage = opts.sessionStorage === undefined ? defaultSessionStorage() : opts.sessionStorage;
     this.autoReconnect = opts.autoReconnect ?? true;
     this._playerId = opts.playerId ?? null;
@@ -494,6 +524,14 @@ export class RelayClient {
 
   get gaveUp(): boolean {
     return this._gaveUp;
+  }
+
+  /** The browser is online again: try now, also in place of an attempt that may be hanging. */
+  networkBackOnline(): void {
+    if (this.closedByUser || this.rejected || this.ended || !this.isReconnecting) return;
+    this.cancelReconnectTimer();
+    this.dropSocket("network back");
+    this.attemptReconnect();
   }
 
   connect(): void {
@@ -606,6 +644,8 @@ export class RelayClient {
 
   /** Detaches and closes the socket, without waiting for `onclose`. */
   private dropSocket(reason: string): void {
+    this.stopWatching();
+    this.cancelAttemptTimer();
     this.pendingPings.clear();
     const ws = this.socket;
     this.socket = null;
@@ -660,8 +700,13 @@ export class RelayClient {
         playerId: playerId !== undefined && playerId !== null ? playerId : undefined,
         role: this.opts.role,
       });
+      // Our own wait does not count against the attempt.
+      const waits = !this.helloReady;
+      if (waits) this.cancelAttemptTimer();
       const send = () => {
-        if (this.socket === ws && ws.readyState === READY_STATE_OPEN) ws.send(JSON.stringify(hello));
+        if (this.socket !== ws || ws.readyState !== READY_STATE_OPEN) return;
+        ws.send(JSON.stringify(hello));
+        if (waits) this.startAttemptTimer();
       };
       if (this.opts.helloAfter) void this.opts.helloAfter.then(send, send);
       else send();
@@ -669,23 +714,88 @@ export class RelayClient {
 
     ws.onmessage = (event) => {
       if (this.socket !== ws) return;
+      this.lastFrameAtMs = this.now();
       this.handleMessage(event.data);
     };
 
     ws.onclose = () => {
       if (this.socket !== ws) return;
-      this.detachSocket(ws);
-      this.socket = null;
-      this.pendingPings.clear();
-      // The relay picks another host; it tells us again if it picks us.
-      this.opts.onBotHostEnd?.(null);
-      this.handleUnexpectedClose();
+      this.hungAttempts = 0;
+      this.lost(ws);
     };
 
     ws.onerror = () => {
       if (this.socket !== ws) return;
       this.opts.onError?.(new Error("Relay socket error"));
     };
+    this.startAttemptTimer();
+  }
+
+  private lost(ws: SocketLike): void {
+    this.detachSocket(ws);
+    this.socket = null;
+    this.stopWatching();
+    this.cancelAttemptTimer();
+    this.pendingPings.clear();
+    // The relay picks another host; it tells us again if it picks us.
+    this.opts.onBotHostEnd?.(null);
+    this.handleUnexpectedClose();
+  }
+
+  /** Counts as closed at once: a dead network delays `onclose`. The relay replaces the old connection on resume. */
+  private abandon(reason: string): void {
+    const ws = this.socket;
+    if (!ws) return;
+    this.lost(ws);
+    ws.close(1000, reason);
+  }
+
+  private startAttemptTimer(): void {
+    this.cancelAttemptTimer();
+    // A first join has nothing to lose by waiting.
+    if (!this.hasWelcomed) return;
+    const limit = ATTEMPT_LIMITS_MS[Math.min(this.hungAttempts, ATTEMPT_LIMITS_MS.length - 1)] as number;
+    this.attemptTimer = this.setTimer(() => {
+      this.attemptTimer = null;
+      this.hungAttempts++;
+      this.abandon("no answer");
+    }, limit);
+  }
+
+  private cancelAttemptTimer(): void {
+    if (this.attemptTimer === null) return;
+    this.clearTimer(this.attemptTimer);
+    this.attemptTimer = null;
+  }
+
+  private watch(): void {
+    this.stopWatching();
+    this.lastCheckAtMs = this.now();
+    this.watchTimer = this.setTimer(() => {
+      this.watchTimer = null;
+      this.checkSilence();
+    }, SILENCE_CHECK_MS);
+  }
+
+  private checkSilence(): void {
+    const now = this.now();
+    // Only observed silence counts.
+    if (now - this.lastCheckAtMs > SILENCE_CHECK_MS + LATE_CHECK_MS) {
+      this.lastFrameAtMs = now;
+      this.sendHeartbeat();
+    } else if (now - this.lastFrameAtMs >= SILENCE_LIMIT_MS) {
+      this.abandon("silent link");
+      return;
+    } else if (this.opts.role === "spectator" && now - this.lastFrameAtMs >= SPECTATOR_PING_AFTER_MS) {
+      this.sendHeartbeat();
+    }
+    this.watch();
+  }
+
+  private stopWatching(): void {
+    if (this.watchTimer === null) return;
+    this.clearTimer(this.watchTimer);
+    this.watchTimer = null;
   }
 
   private detachSocket(ws: SocketLike): void {
@@ -702,14 +812,22 @@ export class RelayClient {
       }
       return;
     }
-    const idx = Math.min(this._reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1);
-    const delayMs = RECONNECT_BACKOFF_MS[idx] ?? 4000;
+    if (this._reconnectAttempt === 0) this.disconnectedAtMs = this.now();
+    const delayMs = this.retryDelayMs();
     this._reconnectAttempt += 1;
     this.expectResume();
     this.reconnectTimer = this.setTimer(() => {
       this.reconnectTimer = null;
       this.attemptReconnect();
     }, delayMs);
+  }
+
+  /** 0.2–1.2 s, then 1 s, then 2 s, each ±25%, and 4–5 s once it has been failing for 30 s. */
+  private retryDelayMs(): number {
+    const r = this.random();
+    if (this._reconnectAttempt === 0) return 200 + 1000 * r;
+    if (this.now() - this.disconnectedAtMs >= SLOW_RETRY_AFTER_MS) return 4000 + 1000 * r;
+    return (this._reconnectAttempt === 1 ? 1000 : 2000) * (0.75 + r / 2);
   }
 
   private attemptReconnect(): void {
@@ -786,6 +904,9 @@ export class RelayClient {
           this._reconnectAttempt = 0;
         }
         this.isReconnecting = false;
+        this.hungAttempts = 0;
+        this.cancelAttemptTimer();
+        if (!this.ended) this.watch();
         if (this.opts.role !== "spectator") {
           saveActiveMatch(
             {
@@ -814,6 +935,8 @@ export class RelayClient {
         this.rejected = true;
         this.closedByUser = true;
         this.cancelReconnectTimer();
+        this.cancelAttemptTimer();
+        this.stopWatching();
         // A draining relay still resumes running rooms, so keep the session for that case.
         if (reject.reason !== "server_draining") clearActiveMatch(this.storage);
         this.setState("rejected");
@@ -888,6 +1011,7 @@ export class RelayClient {
         this.ended = true;
         this.result = null;
         this.cancelReconnectTimer();
+        this.stopWatching();
         clearActiveMatch(this.storage);
         this.opts.onMatchEnd?.(end);
         break;
