@@ -71,6 +71,10 @@ func AppendCommand(dst []byte, c Command) ([]byte, error) {
 // decodeCommands parses count commands from b and returns the remainder.
 // Bodies alias b; callers that retain them beyond the frame must copy.
 func decodeCommands(b []byte, count int) ([]Command, []byte, error) {
+	// count comes from the peer: check it against the bytes present before allocating for it.
+	if len(b) < count*CommandHeaderSize {
+		return nil, nil, fmt.Errorf("%d commands: %w", count, ErrShortBuffer)
+	}
 	cmds := make([]Command, 0, count)
 	for i := 0; i < count; i++ {
 		if len(b) < CommandHeaderSize {
