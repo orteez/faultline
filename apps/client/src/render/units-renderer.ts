@@ -36,11 +36,17 @@ import { Facing, yawTowards } from "./facing.ts";
 import { InstanceBuckets } from "./instance-buckets.ts";
 import type { EntityInterpolator } from "./interpolation.ts";
 import type { ModelLibrary, ModelMesh } from "./model-library.ts";
-import { lodFor, modelFor } from "./model-table.ts";
+import { type Lod, lodFor, modelFor } from "./model-table.ts";
 import { biomeLight, type ToonLight, toonMaterial } from "./toon-material.ts";
+import { motionClass, type Pose, TURN_BY_CLASS, UnitMotion } from "./unit-motion.ts";
+import { type Wreck, type WreckPose, Wrecks } from "./wrecks.ts";
 
 const CONSTRUCTION_SCALE_Y = 0.55;
 const AIR_HOVER_HEIGHT = 3.2;
+/** How much white a hit adds, and under reduced motion. A building is large, so it takes a fraction. */
+const FLASH_STRENGTH = 0.3;
+const FLASH_STRENGTH_CALM = 0.15;
+const FLASH_STRUCTURE = 0.3;
 
 const Archetype = {
   Hub: 0,
@@ -195,6 +201,13 @@ export class UnitsRenderer {
   private teamRgb: Float32Array;
   private readonly models: UnitModels | undefined;
   private readonly facing = new Facing();
+  /** Bob, tilt, recoil and hit flash. */
+  readonly motion = new UnitMotion();
+  /** The dying. */
+  private readonly wrecks = new Wrecks();
+  private readonly pose: Pose = { x: 0, y: 0, z: 0, pitch: 0, roll: 0, flash: 0 };
+  private readonly wreckPose: WreckPose = { drop: 0, pitch: 0, roll: 0, shade: 1 };
+  private flashStrength = FLASH_STRENGTH;
   /** Camera distance (m), which picks the LOD. */
   viewDistance = 95;
   /** By snapshot record: the top of the model drawn there above its ground (m), 0 for a procedural shape. */
@@ -203,6 +216,7 @@ export class UnitsRenderer {
   private readonly rowOfId = new Int32Array(MAX_ENTITIES).fill(-1);
   /** Snapshot records per model mesh this frame. */
   private readonly modelRecords = new Map<ModelMesh, number[]>();
+  private readonly wreckMeshes: (ModelMesh | null)[] = [];
 
   constructor(
     parent: Object3D,
@@ -251,6 +265,28 @@ export class UnitsRenderer {
     }
   }
 
+  setReducedMotion(on: boolean): void {
+    this.motion.reducedMotion = on;
+    this.wrecks.reducedMotion = on;
+    this.flashStrength = on ? FLASH_STRENGTH_CALM : FLASH_STRENGTH;
+  }
+
+  /** Entity `id` fired: it kicks back. */
+  fire(id: number): void {
+    this.motion.fire(id);
+  }
+
+  /** The player watched entity `id` die at (x, z): it topples where it stood. */
+  collapse(id: number, type: number, def: number, owner: number, x: number, z: number, expired: boolean): void {
+    this.wrecks.add(motionClass(type, def), type, def, owner, x, z, this.facing.last(id), expired);
+  }
+
+  /** Forgets motion and wrecks: for a catch-up, resync or rejoin. */
+  reset(): void {
+    this.motion.reset();
+    this.wrecks.clear();
+  }
+
   setBlobShadows(on: boolean): void {
     this.blobsOn = on;
     if (!on) this.blobs.visible = false;
@@ -263,7 +299,7 @@ export class UnitsRenderer {
   /** Instanced draws issued for units this frame (non-empty buckets and model meshes). */
   get drawCalls(): number {
     let n = this.buckets.drawCount;
-    for (const list of this.modelRecords.values()) if (list.length > 0) n++;
+    for (const model of this.modelRecords.keys()) if (model.mesh.count > 0) n++;
     return n;
   }
 
@@ -284,18 +320,19 @@ export class UnitsRenderer {
     const models = this.models;
     for (const list of this.modelRecords.values()) list.length = 0;
     const lod = lodFor(this.viewDistance, entityCount);
-    if (models) this.indexIds(cur, entityCount);
+    this.indexIds(cur, entityCount);
+    this.wrecks.advance(dt);
     for (let i = 0; i < entityCount; i++) {
       const o = SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE;
       this.tops[i] = 0;
+      // Followed even before a model arrives, so that it appears already facing the right way.
+      this.headings[i] = this.heading(cur, interp, i, models?.centre, dt);
       if (models) {
         const type = cur[o + SnapField.Type] as number;
         const def = cur[o + SnapField.Def] as number;
         const owner = cur[o + SnapField.Owner] as number;
         const spec = modelFor(type, def, models.factionOf(owner));
         if (spec) {
-          // Followed even before the model arrives, so that it appears already facing the right way.
-          this.headings[i] = this.heading(cur, interp, i, models.centre, dt);
           const model = models.library.ready(spec, lod);
           if (model) {
             let list = this.modelRecords.get(model);
@@ -339,35 +376,30 @@ export class UnitsRenderer {
       for (let k = 0; k < count; k++) {
         const i = records[k] as number;
         const o = SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE;
-        const x = interp.x[i] as number;
-        const z = interp.z[i] as number;
         const flags = cur[o + SnapField.Flags] as number;
         const scaleY = (flags & SnapEntityFlag.Building) !== 0 ? CONSTRUCTION_SCALE_Y : 1;
-        const m = k * 16;
-        // Identity X/Z rotation, optional under-construction Y scale + translation (column-major).
-        mat[m] = 1;
-        mat[m + 1] = 0;
-        mat[m + 2] = 0;
-        mat[m + 3] = 0;
-        mat[m + 4] = 0;
-        mat[m + 5] = scaleY;
-        mat[m + 6] = 0;
-        mat[m + 7] = 0;
-        mat[m + 8] = 0;
-        mat[m + 9] = 0;
-        mat[m + 10] = 1;
-        mat[m + 11] = 0;
-        mat[m + 12] = x;
-        mat[m + 13] = ground(x, z) + half * scaleY + hover;
-        mat[m + 14] = z;
-        mat[m + 15] = 1;
+        const p = this.posed(cur, interp, i, ground, dt);
+        writePoseMatrix(
+          mat,
+          k,
+          this.headings[i] as number,
+          p.pitch,
+          p.roll,
+          1,
+          scaleY,
+          p.x,
+          p.y + half * scaleY + hover,
+          p.z,
+        );
         if (this.blobsOn && blobs < MAX_ENTITIES)
-          writeBlob(blob, blobs++, this.blobRadii[b] as number, x, ground(x, z), z);
+          writeBlob(blob, blobs++, this.blobRadii[b] as number, p.x, ground(p.x, p.z), p.z);
         const owner = cur[o + SnapField.Owner] as number;
         const t = colorSlot(owner, team);
-        col[k * 3] = team[t * 3] as number;
-        col[k * 3 + 1] = team[t * 3 + 1] as number;
-        col[k * 3 + 2] = team[t * 3 + 2] as number;
+        const white = p.flash * this.flashOn(cur[o + SnapField.Type] as number);
+        for (let c = 0; c < 3; c++) {
+          const base = team[t * 3 + c] as number;
+          col[k * 3 + c] = base + (1 - base) * white;
+        }
       }
       mesh.count = count;
       mesh.visible = count > 0;
@@ -376,23 +408,35 @@ export class UnitsRenderer {
         markPrefix(mesh.instanceColor as InstancedBufferAttribute, count * 3);
       }
     }
+    const wreckModels = this.wreckModels(lod);
     for (const [model, list] of this.modelRecords) {
-      const { mesh, spec, team: teamAttr } = model;
+      const { mesh, spec, team: teamAttr, flash } = model;
       const mat = mesh.instanceMatrix.array as Float32Array;
       const col = teamAttr.array as Float32Array;
+      const white = flash.array as Float32Array;
       for (let k = 0; k < list.length; k++) {
         const i = list[k] as number;
         const o = SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE;
-        const x = interp.x[i] as number;
-        const z = interp.z[i] as number;
-        const y = ground(x, z);
         const flags = cur[o + SnapField.Flags] as number;
         const scaleY = (flags & SnapEntityFlag.Building) !== 0 ? CONSTRUCTION_SCALE_Y : 1;
-        writeModelMatrix(mat, k, this.headings[i] as number, spec.scale, scaleY, x, y + spec.hover, z);
+        const p = this.posed(cur, interp, i, ground, dt);
+        writePoseMatrix(
+          mat,
+          k,
+          this.headings[i] as number,
+          p.pitch,
+          p.roll,
+          spec.scale,
+          scaleY,
+          p.x,
+          p.y + spec.hover,
+          p.z,
+        );
         this.tops[i] = spec.hover + (model.top - spec.hover) * scaleY;
+        white[k] = p.flash * this.flashOn(cur[o + SnapField.Type] as number);
         if (this.blobsOn && blobs < MAX_ENTITIES) {
           const b = resolveArchetype(cur[o + SnapField.Type] as number, cur[o + SnapField.Def] as number);
-          writeBlob(blob, blobs++, this.blobRadii[b] as number, x, y, z);
+          writeBlob(blob, blobs++, this.blobRadii[b] as number, p.x, ground(p.x, p.z), p.z);
         }
         const owner = cur[o + SnapField.Owner] as number;
         const t = colorSlot(owner, team);
@@ -400,16 +444,70 @@ export class UnitsRenderer {
         col[k * 3 + 1] = team[t * 3 + 1] as number;
         col[k * 3 + 2] = team[t * 3 + 2] as number;
       }
-      mesh.count = list.length;
-      mesh.visible = list.length > 0;
-      if (list.length > 0) {
-        markPrefix(mesh.instanceMatrix, list.length * 16);
-        markPrefix(teamAttr, list.length * 3);
+      let k = list.length;
+      for (let n = 0; n < this.wrecks.list.length; n++) {
+        const w = this.wrecks.list[n] as Wreck;
+        if (!w.active || wreckModels[n] !== model || k >= mesh.instanceMatrix.count) continue;
+        const p = this.wrecks.pose(this.wreckPose, w, model.top - spec.hover, spec.hover);
+        const y = ground(w.x, w.z) + spec.hover + p.drop;
+        writePoseMatrix(mat, k, w.yaw, p.pitch, p.roll, spec.scale, 1, w.x, y, w.z);
+        const t = colorSlot(w.owner, team);
+        col[k * 3] = (team[t * 3] as number) * p.shade;
+        col[k * 3 + 1] = (team[t * 3 + 1] as number) * p.shade;
+        col[k * 3 + 2] = (team[t * 3 + 2] as number) * p.shade;
+        white[k] = 0;
+        k++;
+      }
+      mesh.count = k;
+      mesh.visible = k > 0;
+      if (k > 0) {
+        markPrefix(mesh.instanceMatrix, k * 16);
+        markPrefix(teamAttr, k * 3);
+        markPrefix(flash, k);
       }
     }
     this.blobs.count = blobs;
     this.blobs.visible = blobs > 0;
     if (blobs > 0) markPrefix(this.blobs.instanceMatrix, blobs * 16);
+  }
+
+  private flashOn(type: number): number {
+    const structure = type === EntityType.Building || type === EntityType.Hub;
+    return this.flashStrength * (structure ? FLASH_STRUCTURE : 1);
+  }
+
+  /** How record `i` stands this frame (the object is reused). */
+  private posed(cur: Int32Array, interp: EntityInterpolator, i: number, ground: GroundSampler, dt: number): Pose {
+    const o = SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE;
+    const type = cur[o + SnapField.Type] as number;
+    const def = cur[o + SnapField.Def] as number;
+    return this.motion.pose(
+      this.pose,
+      cur[o + SnapField.Id] as number,
+      (type << 24) | (def << 8) | (cur[o + SnapField.Owner] as number),
+      motionClass(type, def),
+      interp.x[i] as number,
+      interp.z[i] as number,
+      this.headings[i] as number,
+      cur[o + SnapField.Hp] as number,
+      ground,
+      dt,
+    );
+  }
+
+  /** The model each wreck is drawn with, by wreck slot; a wreck without one is not drawn. */
+  private wreckModels(lod: Lod): readonly (ModelMesh | null)[] {
+    const out = this.wreckMeshes;
+    const models = this.models;
+    for (let n = 0; n < this.wrecks.list.length; n++) {
+      const w = this.wrecks.list[n] as Wreck;
+      const spec = models && w.active ? modelFor(w.type, w.def, models.factionOf(w.owner)) : null;
+      const model = spec && models ? models.library.ready(spec, lod) : null;
+      out[n] = model;
+      // Its mesh is visited even when nothing alive uses it.
+      if (model && !this.modelRecords.has(model)) this.modelRecords.set(model, []);
+    }
+    return out;
   }
 
   private indexIds(cur: Int32Array, count: number): void {
@@ -425,7 +523,7 @@ export class UnitsRenderer {
     cur: Int32Array,
     interp: EntityInterpolator,
     i: number,
-    centre: readonly [number, number],
+    centre: readonly [number, number] | undefined,
     dt: number,
   ): number {
     const o = SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE;
@@ -443,8 +541,9 @@ export class UnitsRenderer {
       row >= 0 ? (interp.x[row] as number) : Number.NaN,
       row >= 0 ? (interp.z[row] as number) : Number.NaN,
       // Structures show their front to the default camera.
-      mobile ? yawTowards(centre[0] - x, centre[1] - z) : 0,
+      mobile && centre ? yawTowards(centre[0] - x, centre[1] - z) : 0,
       dt,
+      TURN_BY_CLASS[motionClass(type, cur[o + SnapField.Def] as number)],
     );
   }
 
@@ -489,6 +588,45 @@ export function writeModelMatrix(
   out[m + 8] = s;
   out[m + 9] = 0;
   out[m + 10] = c;
+  out[m + 11] = 0;
+  out[m + 12] = x;
+  out[m + 13] = y;
+  out[m + 14] = z;
+  out[m + 15] = 1;
+}
+
+/** Like `writeModelMatrix`, also pitched about the model's X and rolled about its Z. */
+export function writePoseMatrix(
+  out: Float32Array,
+  k: number,
+  yaw: number,
+  pitch: number,
+  roll: number,
+  scale: number,
+  scaleY: number,
+  x: number,
+  y: number,
+  z: number,
+): void {
+  const c = Math.cos(yaw);
+  const s = Math.sin(yaw);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+  const cr = Math.cos(roll);
+  const sr = Math.sin(roll);
+  const up = scale * scaleY;
+  const m = k * 16;
+  out[m] = (c * cr + s * sp * sr) * scale;
+  out[m + 1] = cp * sr * scale;
+  out[m + 2] = (-s * cr + c * sp * sr) * scale;
+  out[m + 3] = 0;
+  out[m + 4] = (-c * sr + s * sp * cr) * up;
+  out[m + 5] = cp * cr * up;
+  out[m + 6] = (s * sr + c * sp * cr) * up;
+  out[m + 7] = 0;
+  out[m + 8] = s * cp * scale;
+  out[m + 9] = -sp * scale;
+  out[m + 10] = c * cp * scale;
   out[m + 11] = 0;
   out[m + 12] = x;
   out[m + 13] = y;

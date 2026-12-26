@@ -44,6 +44,7 @@ export function damageTypeOf(type: number, def: number): DamageType {
 }
 
 export interface Death {
+  id: number;
   x: number;
   z: number;
   type: number;
@@ -70,7 +71,7 @@ export class DeathWatcher {
   private count = 0;
   private serial = 0;
   private tick = -1;
-  private readonly death: Death = { x: 0, z: 0, type: 0, def: 0, owner: 0, expired: false };
+  private readonly death: Death = { id: 0, x: 0, z: 0, type: 0, def: 0, owner: 0, expired: false };
 
   /** Forget everything: nothing missing from the next snapshot counts as a death. */
   reset(): void {
@@ -138,6 +139,7 @@ export class DeathWatcher {
   private report(id: number, tick: number, onDeath: (death: Readonly<Death>) => void): void {
     if (this.seen[id] === 0) return;
     const d = this.death;
+    d.id = id;
     d.x = this.x[id] as number;
     d.z = this.z[id] as number;
     d.type = this.type[id] as number;

@@ -100,7 +100,7 @@ describe("real deaths", () => {
     const tank = unit("vg_dozer");
     expect(deaths(watcher, snapshot(1, [{ id: 3, def: tank, x: 20, z: 30 }, { id: 4 }]))).toEqual([]);
     const gone = deaths(watcher, snapshot(2, [{ id: 4 }]));
-    expect(gone).toEqual([{ x: 20, z: 30, type: EntityType.Unit, def: tank, owner: 0, expired: false }]);
+    expect(gone).toEqual([{ id: 3, x: 20, z: 30, type: EntityType.Unit, def: tank, owner: 0, expired: false }]);
     expect(deaths(watcher, snapshot(3, [{ id: 4 }]))).toEqual([]);
   });
 
@@ -337,7 +337,9 @@ describe("shots", () => {
   it("announces a shot the player can see, from the attacker to the target", () => {
     const shots = fire(engaged());
     expect(shots).toHaveLength(1);
-    expect([shots[0]?.[2], shots[0]?.[5]]).toEqual([10, 24]);
+    // The muzzle is a little way towards the target.
+    expect(shots[0]?.[2]).toBeCloseTo(10.6);
+    expect(shots[0]?.[5]).toBe(24);
   });
 
   it("announces nothing when fog hides the target or the attacker", () => {

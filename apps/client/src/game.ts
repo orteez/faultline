@@ -51,6 +51,7 @@ import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpo
 import { gpuInfo, SceneLighting } from "./render/lighting.ts";
 import { ModelLibrary } from "./render/model-library.ts";
 import { loadModel } from "./render/model-loader.ts";
+import { projectileFor } from "./render/projectiles.ts";
 import {
   applyQuality,
   type Drawn,
@@ -371,13 +372,24 @@ export async function startGame(
   const combatFx = new CombatFx(scene, {
     biome: biomeId,
     factionOf: (player) => sim.matchState?.players.find((p) => p.slot === player)?.faction ?? -1,
+    // The dying topple where they stood; big ones near the view kick the camera (nothing under reduced motion).
+    onDeath: (d) => units.collapse(d.id, d.type, d.def, d.owner, d.x, d.z, d.expired),
+    onShake: (intensity, x, z) => {
+      const near = 1 - Math.hypot(x - rts.targetX, z - rts.targetZ) / rts.distance;
+      if (near > 0) rts.nudge(intensity * near, x, z);
+    },
     onWater: (x, z) => {
       const cx = Math.min(info.width - 1, Math.max(0, Math.floor(x / CELL_SIZE)));
       const cz = Math.min(info.height - 1, Math.max(0, Math.floor(z / CELL_SIZE)));
       return sim.terrain[cz * info.width + cx] === TerrainType.Water;
     },
   });
-  combatVfx.onShot = combatFx.shot;
+  combatVfx.onShot = (type, def, x, y, z, _x1, _y1, _z1, id) => {
+    const shot = projectileFor(type, def);
+    combatFx.shot(shot.damage, shot.heavy, x, y, z);
+    units.fire(id);
+  };
+  combatVfx.onImpact = combatFx.hit;
 
   // ---------------------------------------------------------------- input + minimap
   const input = new InputController({
@@ -1210,6 +1222,7 @@ export async function startGame(
     minimap.refreshTerrain(sim.heights, sim.terrain, sim.flags);
     combatVfx.clearTracers();
     combatFx.clear();
+    units.reset();
     juice.clear();
   };
   renderer.setAnimationLoop((timestamp) => {
@@ -1260,6 +1273,7 @@ export async function startGame(
     }
     interp.update(pair.from, shown, pair.alpha);
     units.viewDistance = rts.distance;
+    units.setReducedMotion(rts.settings.reducedMotion);
     units.update(shown, interp, groundAt, dt);
     healthBars.update(shown, interp, groundAt, input.selection, camera.quaternion, units.tops);
     coverHint.update(unitsInCover(shown, new Set(input.selection.ids), sim.terrain, info.width));
