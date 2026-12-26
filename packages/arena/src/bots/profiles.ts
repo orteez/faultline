@@ -14,6 +14,8 @@ export interface Profile {
   turrets: number;
   /** Highest tech tier this bot upgrades to. */
   maxTier: number;
+  /** Earliest tick this bot starts upgrading to tier 3. */
+  tierThreeFrom: number;
   /** Holds control points between attacks, or waits at home and leaves them to the player. */
   takesPoints: boolean;
   /** Army value it wants in the field before it saves for another hub. */
@@ -22,7 +24,8 @@ export interface Profile {
   armyCap: number;
   /** Train units that counter what it has seen, rather than a fixed mix. */
   counters: boolean;
-  aircraft: boolean;
+  /** Share weight for aircraft once expanded and teched up (0: never). */
+  aircraft: number;
   /** How much it values artillery, the answer to massed armies and turrets. */
   artillery: number;
   dozers: number;
@@ -57,11 +60,12 @@ export const EASY: Profile = {
   maxHubs: 1,
   turrets: 0,
   maxTier: 1,
+  tierThreeFrom: 0,
   takesPoints: false,
   expandAt: 0,
   armyCap: 1600,
   counters: false,
-  aircraft: false,
+  aircraft: 0,
   artillery: 0,
   dozers: 0,
   cappers: 0,
@@ -92,12 +96,13 @@ export const NORMAL: Profile = {
   ],
   maxHubs: 2,
   turrets: 2,
-  maxTier: 2,
+  maxTier: 3,
+  tierThreeFrom: 20 * 60 * 7,
   takesPoints: true,
   expandAt: 1100,
   armyCap: 4200,
   counters: true,
-  aircraft: false,
+  aircraft: 0.75,
   artillery: 1,
   dozers: 1,
   cappers: 2,
@@ -119,11 +124,12 @@ export const HARD: Profile = {
   maxHubs: 2,
   turrets: 0,
   maxTier: 3,
+  tierThreeFrom: 20 * 60 * 7,
   takesPoints: true,
   expandAt: 1100,
   armyCap: Number.POSITIVE_INFINITY,
   counters: true,
-  aircraft: true,
+  aircraft: 1.5,
   artillery: 2.2,
   dozers: 2,
   cappers: 2,

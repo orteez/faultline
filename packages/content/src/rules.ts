@@ -11,8 +11,8 @@ export const RULES = {
   /** Pop caps per mode (GDD's single 80 cap would allow 480 pop in 3v3). */
   popCap: { "1v1": 80, "2v2": 60, "3v3": 50, coop: 60, blitz: 80 },
   /** Reactors needed for each tech tier (index = tier - 1). */
-  reactorsForTier: [0, 2, 4],
-  hubUpgradeTicks: { t2: 600, t3: 900 },
+  reactorsForTier: [0, 2, 3],
+  hubUpgradeTicks: { t2: 600, t3: 700 },
   resourceNodeLifetimeTicks: 7200,
   /** Leader points: ~1 per 40 s from time, plus kills and control points. */
   lpPerTicksFromTime: 800,

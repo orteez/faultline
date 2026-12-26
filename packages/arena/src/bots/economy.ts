@@ -55,7 +55,7 @@ export function armyMix(profile: Profile, intel: Intel, tierOne: boolean): Recor
   // A tier-1 Foundry without a Barracks can only offer the scout.
   if (tierOne) mix.scout = 0.5;
   // Gunships come over the terrain from wherever they like, unless the enemy has built for them.
-  if (profile.aircraft && intel.antiAir < 600) mix.aircraft = 1.5;
+  if (profile.aircraft > 0 && intel.antiAir < 600) mix.aircraft = profile.aircraft;
   return mix;
 }
 
@@ -150,14 +150,21 @@ export function economy(
   let saving = false;
 
   if (mainDone) {
-    if (view.tier < profile.maxTier) tryUpgrade(view, plan);
+    const t3Army = 1350;
+    const tierReady = view.tier === 1 || (view.tick >= profile.tierThreeFrom && armyValue >= t3Army);
+    if (view.tier < profile.maxTier && tierReady) tryUpgrade(view, plan);
     if (view.pop + 10 >= view.popCap && view.popCap < 80) tryBuild(view, plan, "reactor");
     if (profile.maxHubs > 1 && (view.tier >= 2 || view.upgrading)) {
       if (hubs >= 2) {
-        // The Airpad takes a socket on the new base before the build order fills them all.
+        // Hard and Brutal always field aircraft; Normal mixes in an Airpad on ~35% of matches once its 3rd reactor stands.
+        if (profile.aircraft > 0 && profile.aircraft < 1 && ctx.mem.wantsAir === undefined) {
+          ctx.mem.wantsAir = ctx.rng.nextRange(0, 100) < 35;
+        }
+        const wantsAir = profile.aircraft >= 1 || ctx.mem.wantsAir === true;
         const airpadDue =
-          profile.aircraft &&
+          wantsAir &&
           count(view, "extractor") >= 3 &&
+          (profile.aircraft >= 1 || count(view, "reactor") >= 3) &&
           count(view, "airpad") < 1 &&
           view.myHubs().some((h) => view.freeSlot(h, "socket") >= 0);
         // It holds the money for it: anything cheaper would take the socket first.
@@ -176,9 +183,10 @@ export function economy(
     if (
       !underAttack &&
       view.tier < profile.maxTier &&
+      tierReady &&
       !view.upgrading &&
       view.power >= view.reactorsForNextTier() &&
-      armyValue >= (view.tier === 1 ? 700 : 2200) &&
+      armyValue >= (view.tier === 1 ? 700 : t3Army) &&
       plan.supply < (view.sim.content.tuning.tierUpgradeCostSupply[view.tier - 1] ?? 0)
     )
       saving = true;
@@ -187,11 +195,23 @@ export function economy(
   ctx.mem.saving = saving;
   if (saving) return expander;
   const titan = view.unitForRole("super");
-  if (view.tier >= 3 && titan >= 0 && !underAttack && armyValue >= 2500) {
-    const alive = mine.some((t) => t.def === titan);
-    if (!alive && view.myBuildings(view.producerOf(titan), true).every((b) => view.queueLength(b) === 0)) {
-      if (tryTrain(view, plan, titan, 1)) return expander;
-      if (view.pop + view.sim.content.uPop[titan] <= view.popCap) return expander;
+  if (view.tier >= 3 && titan >= 0 && !underAttack && armyValue >= 1150) {
+    const e = view.sim.world.entities;
+    const producers = view.myBuildings(view.producerOf(titan), true);
+    const hasSuper =
+      mine.some((t) => t.def === titan) ||
+      producers.some((b) => {
+        for (let k = 0; k < view.queueLength(b); k++) if (e.prodQueue[b * PROD_QUEUE_MAX + k] === titan) return true;
+        return false;
+      });
+    if (!hasSuper && producers.length > 0) {
+      const superPop = view.sim.content.uPop[titan];
+      if (view.pop + superPop > view.popCap && view.popCap < 80) tryBuild(view, plan, "reactor");
+      if (tryTrain(view, plan, titan, 2)) {
+        // Super unit queued; spend any remaining supply normally.
+      } else if (producers.some((b) => view.queueLength(b) < 2)) {
+        return expander;
+      }
     }
   }
   // Before the producers it wants exist, a few cheap units are enough to hold the door.
