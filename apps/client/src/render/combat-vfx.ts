@@ -35,6 +35,7 @@ import {
   Vector3,
 } from "three/webgpu";
 import type { EntityInterpolator } from "./interpolation.ts";
+import { type Projectile, projectileFor } from "./projectiles.ts";
 import { colorSlot, type GroundSampler, teamColorsLinear } from "./units-renderer.ts";
 
 export const TRACER_FIRE_INTERVAL_S = 0.35;
@@ -86,6 +87,10 @@ export class TracerPool {
   readonly z1: Float32Array;
   readonly age: Float32Array;
   readonly owner: Uint8Array;
+  /** Seconds in flight, height of the arc (m), and what fired it. */
+  readonly life: Float32Array;
+  readonly arc: Float32Array;
+  readonly shot: (Projectile | null)[];
   activeCount = 0;
 
   private readonly lastFireAt: Float32Array;
@@ -107,20 +112,24 @@ export class TracerPool {
     this.z1 = new Float32Array(this.capacity);
     this.age = new Float32Array(this.capacity);
     this.owner = new Uint8Array(this.capacity);
+    this.life = new Float32Array(this.capacity);
+    this.arc = new Float32Array(this.capacity);
+    this.shot = new Array<Projectile | null>(this.capacity).fill(null);
     this.lastFireAt = new Float32Array(maxAttackerId).fill(Number.NEGATIVE_INFINITY);
   }
 
-  /** Advance tracer ages and expire finished bolts. */
-  advance(dt: number): void {
+  /** Advance tracer ages and expire finished ones, telling `onArrive` the slot of each. */
+  advance(dt: number, onArrive?: (slot: number) => void): void {
     const safeDt = dt > 0 && Number.isFinite(dt) ? dt : 0;
     this.clock += safeDt;
     let alive = 0;
     for (let i = 0; i < this.capacity; i++) {
       if (this.active[i] === 0) continue;
       const nextAge = (this.age[i] as number) + safeDt;
-      if (nextAge >= this.lifetimeSec) {
+      if (nextAge >= (this.life[i] as number)) {
         this.active[i] = 0;
         this.age[i] = 0;
+        onArrive?.(i);
       } else {
         this.age[i] = nextAge;
         alive++;
@@ -139,9 +148,11 @@ export class TracerPool {
     y1: number,
     z1: number,
     owner: number,
+    shot: Projectile | null = null,
   ): boolean {
     if (attackerId >= 0 && attackerId < this.lastFireAt.length) {
-      if (this.clock - (this.lastFireAt[attackerId] as number) < this.fireIntervalSec) {
+      const interval = shot?.intervalSec ?? this.fireIntervalSec;
+      if (this.clock - (this.lastFireAt[attackerId] as number) < interval - 1e-4) {
         return false;
       }
       this.lastFireAt[attackerId] = this.clock;
@@ -159,6 +170,12 @@ export class TracerPool {
     this.z1[slot] = z1;
     this.age[slot] = 0;
     this.owner[slot] = owner & 0xff;
+    const dist = Math.hypot(x1 - x0, y1 - y0, z1 - z0);
+    this.life[slot] = shot
+      ? Math.min(shot.maxSec, Math.max(shot.minSec, shot.minSec + dist / shot.speed))
+      : this.lifetimeSec;
+    this.arc[slot] = shot ? Math.min(14, dist * shot.arc) : 0;
+    this.shot[slot] = shot;
     return true;
   }
 
@@ -273,11 +290,16 @@ export type ShotListener = (
   x1: number,
   y1: number,
   z1: number,
+  attackerId: number,
 ) => void;
+
+/** A projectile reached (x, y, z). */
+export type ImpactListener = (shot: Projectile, x: number, y: number, z: number) => void;
 
 export class CombatVfx {
   /** Called for each tracer as it is fired, so for shots between entities in the snapshot only. */
   onShot: ShotListener | null = null;
+  onImpact: ImpactListener | null = null;
   readonly tracers = new TracerPool({ capacity: MAX_TRACERS });
   readonly tracerMesh: InstancedMesh;
   readonly padMesh: InstancedMesh;
@@ -448,7 +470,7 @@ export class CombatVfx {
   }
 
   private updateTracers(dt: number, snapshot: Int32Array, interp: EntityInterpolator, ground: GroundSampler): void {
-    this.tracers.advance(dt);
+    this.tracers.advance(dt, this.arrive);
 
     const n = snapshot[1] as number;
     const lookup = this.idToIndex;
@@ -478,9 +500,16 @@ export class CombatVfx {
       const ty =
         ground(tx, tz) + muzzleLift(snapshot[to + SnapField.Type] as number, snapshot[to + SnapField.Def] as number);
 
-      if (this.tracers.tryFire(id, ax, ay, az, tx, ty, tz, owner)) {
-        const type = snapshot[o + SnapField.Type] as number;
-        this.onShot?.(type, snapshot[o + SnapField.Def] as number, ax, ay, az, tx, ty, tz);
+      const type = snapshot[o + SnapField.Type] as number;
+      const def = snapshot[o + SnapField.Def] as number;
+      const shot = projectileFor(type, def);
+      // The shot leaves the end of the barrel, not the middle of the hull.
+      const flat = Math.hypot(tx - ax, tz - az);
+      const reach = flat > 0.01 ? Math.min(shot.reach, flat / 2) / flat : 0;
+      const mx = ax + (tx - ax) * reach;
+      const mz = az + (tz - az) * reach;
+      if (this.tracers.tryFire(id, mx, ay, mz, tx, ty, tz, owner, shot)) {
+        this.onShot?.(type, def, mx, ay, mz, tx, ty, tz, id);
       }
     }
 
@@ -494,7 +523,6 @@ export class CombatVfx {
     const matArr = this.tracerMesh.instanceMatrix.array as Float32Array;
     const colArr = this.tracerColorAttr.array as Float32Array;
     const team = this.teamRgb;
-    const invLife = pool.lifetimeSec > 0 ? 1 / pool.lifetimeSec : 1;
 
     let count = 0;
     for (let i = 0; i < pool.capacity; i++) {
@@ -508,17 +536,21 @@ export class CombatVfx {
       const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
       if (dist < 0.01) continue;
 
-      const invDist = 1 / dist;
-      this.dir.set(dx * invDist, dy * invDist, dz * invDist);
+      const shot = pool.shot[i] ?? null;
+      const arc = pool.arc[i] as number;
+      const t = Math.min(1, Math.max(0, (pool.age[i] as number) / (pool.life[i] as number)));
+      // Along the line, plus the parabola; the bolt lies along the direction of flight.
+      const rise = dy + arc * 4 * (1 - 2 * t);
+      this.dir.set(dx, rise, dz).normalize();
       this.quat.setFromUnitVectors(this.zAxis, this.dir);
 
-      const boltLen = Math.min(dist, Math.max(1.4, dist * 0.4));
-      const travel = Math.max(0, dist - boltLen);
-      const t = Math.min(1, Math.max(0, (pool.age[i] as number) * invLife));
-      const midDist = boltLen * 0.5 + travel * t;
-
-      this.pos.set(ax + this.dir.x * midDist, ay + this.dir.y * midDist, az + this.dir.z * midDist);
-      this.scale.set(1, 1, boltLen);
+      const boltLen = Math.min(dist, shot ? shot.length : Math.max(1.4, dist * 0.4));
+      // The bolt's ends stay between muzzle and target.
+      const along = boltLen * 0.5 + Math.max(0, dist - boltLen) * t;
+      const k = along / dist;
+      this.pos.set(ax + dx * k, ay + dy * k + arc * 4 * t * (1 - t), az + dz * k);
+      const width = shot?.width ?? 1;
+      this.scale.set(width, width, boltLen);
       this.mat.compose(this.pos, this.quat, this.scale);
       this.mat.toArray(matArr, count * 16);
 
@@ -668,6 +700,12 @@ export class CombatVfx {
       vis.fill.visible = true;
     }
   }
+
+  private readonly arrive = (slot: number): void => {
+    const pool = this.tracers;
+    const shot = pool.shot[slot];
+    if (shot) this.onImpact?.(shot, pool.x1[slot] as number, pool.y1[slot] as number, pool.z1[slot] as number);
+  };
 
   /** Drops the tracers in flight. */
   clearTracers(): void {
