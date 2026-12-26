@@ -154,7 +154,7 @@ function batchSpecs(a: Args): MatchSpec[] {
   const start = intFlag(a, "seed-start", 1);
   const base = common(a);
   const specs: MatchSpec[] = [];
-  for (const players of matchups(a, "terra,sylva", "boom"))
+  for (const players of matchups(a, "terra,sylva", "normal"))
     for (let s = 0; s < seeds; s++) specs.push({ ...base, seed: start + s, players });
   return specs;
 }
@@ -289,7 +289,7 @@ lists: one entry = mirror; several = every ordered pair (both sides); --mirrors 
 
 async function cmdMatch(a: Args, io: CliIO): Promise<number> {
   const [la, lb] = list(flag(a, "leaders"), LEADER_IDS, "terra,sylva");
-  const bots = (flag(a, "bots") ?? "boom,boom").split(",");
+  const bots = (flag(a, "bots") ?? "normal,normal").split(",");
   const spec: MatchSpec = {
     ...common(a),
     seed: intFlag(a, "seed", 1),
@@ -349,7 +349,7 @@ async function cmdSweep(a: Args, io: CliIO): Promise<number> {
   if (params.length === 0) throw new Error("sweep needs at least one --param path=lo..hi:step");
   const res = await sweep({
     params,
-    matchups: matchups(a, "terra,sylva", "boom"),
+    matchups: matchups(a, "terra,sylva", "normal"),
     seeds: intFlag(a, "seeds", 10),
     seedStart: intFlag(a, "seed-start", 1),
     base: common(a),
