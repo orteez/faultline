@@ -86,7 +86,7 @@ field holds the full command log. `replayMatch(replay)` from the library re-simu
 ### Starting-side bias
 
 Known result, 2026-12-25: 600 `hard` mirror matches per map (all six leaders, 20 seeds from 5000, about ±4 points).
-Slot 0 wins 52% on Sunlit Canyon and 43% on Crystal Marsh. The maps are exact mirror images; the starting squad is not
+Slot 0 wins 52% on Sunlit Canyon and 45% on Crystal Marsh. The maps are exact mirror images; the starting squad is not
 mirrored (`spawnSquad` in the sim). So do not read a result that has a leader or bot on one side only as a balance
 signal.
 
