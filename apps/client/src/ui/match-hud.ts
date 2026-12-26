@@ -1645,7 +1645,7 @@ export class MatchHud {
       ref.button.style.borderColor = armed ? UI.accent : canClick ? `${UI.commandEnergy}88` : UI.panelBorder;
       ref.button.style.background = armed ? `${UI.accent}28` : UI.panel;
       const blocker = powerBlocker(player, power, tick);
-      ref.badge.textContent = armed ? "CLICK MAP" : (blocker ?? "READY");
+      ref.badge.textContent = armed ? (power.targeting === "line" ? "DRAG MAP" : "CLICK MAP") : (blocker ?? "READY");
       ref.badge.style.color = armed ? UI.accent : blocker === null ? UI.ok : UI.danger;
       ref.meta.textContent = `${power.ceCost} CE`;
       ref.meta.style.color = avail.unlocked && !avail.afford ? UI.danger : UI.commandEnergy;

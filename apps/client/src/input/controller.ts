@@ -49,9 +49,12 @@ export interface InputDeps {
   keybinds?: Readonly<Record<string, Action>>;
   /** False while orders are dropped: then none is sent, marked or acknowledged. */
   canCommand?: () => boolean;
+  /** True while a leader power is armed or being dragged: suppresses selection and unit orders. */
+  isPowerActive?: () => boolean;
   onSelect?: (count: number) => void;
   onOrder?: (order: SmartOrder) => void;
   onTerraform?: (mode: "raise" | "lower" | "ramp") => void;
+  onTerraformModeChange?: (mode: "off" | "raise" | "lower" | "ramp") => void;
 }
 
 export class InputController {
@@ -276,9 +279,14 @@ export class InputController {
   // ---------------------------------------------------------------- pointer
 
   private onPointerDown(e: PointerEvent): void {
+    if (this.d.isPowerActive?.()) {
+      this.cancelDrag();
+      return;
+    }
     if (e.button === 2) {
       if (this.terraformActive) {
         this.terraformMode = "off";
+        this.d.onTerraformModeChange?.("off");
         return;
       }
       const [x, y] = this.local(e);
@@ -296,6 +304,10 @@ export class InputController {
   }
 
   private onPointerMove(e: PointerEvent): void {
+    if (this.d.isPowerActive?.()) {
+      this.cancelDrag();
+      return;
+    }
     const drag = this.drag;
     if (!drag) return;
     const [x, y] = this.local(e);
@@ -307,6 +319,10 @@ export class InputController {
   }
 
   private onPointerUp(e: PointerEvent): void {
+    if (this.d.isPowerActive?.()) {
+      this.cancelDrag();
+      return;
+    }
     if (e.button !== 0 || !this.drag) return;
     const drag = this.drag;
     this.cancelDrag();
@@ -320,7 +336,7 @@ export class InputController {
     this.clickSelect(x, y, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, double });
   }
 
-  private cancelDrag(): void {
+  cancelDrag(): void {
     this.drag = null;
     this.overlay.hideBox();
   }
@@ -388,10 +404,17 @@ export class InputController {
         if (e.ctrlKey || e.metaKey || e.altKey) return;
         this.terraformMode =
           action === Action.TerraformRaise ? "raise" : action === Action.TerraformLower ? "lower" : "ramp";
+        this.d.onTerraformModeChange?.(this.terraformMode);
         return;
       case Action.Cancel:
-        if (this.terraformActive) this.terraformMode = "off";
-        else this.selection.clear();
+        if (this.d.isPowerActive?.()) {
+          this.cancelDrag();
+          return;
+        }
+        if (this.terraformActive) {
+          this.terraformMode = "off";
+          this.d.onTerraformModeChange?.("off");
+        } else this.selection.clear();
         this.cancelDrag();
         return;
     }

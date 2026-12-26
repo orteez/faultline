@@ -53,6 +53,16 @@ import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpo
 import { gpuInfo, SceneLighting } from "./render/lighting.ts";
 import { ModelLibrary } from "./render/model-library.ts";
 import { loadModel } from "./render/model-loader.ts";
+import {
+  type CastPowerIntent,
+  isInstantPowerTargeting,
+  leaderPreviewColors,
+  PowerAimController,
+  PowerPreviewRenderer,
+  resolveInstantCastCell,
+  resolveLeaderPower,
+} from "./render/power-preview.ts";
+import { PowerVfx } from "./render/power-vfx.ts";
 import { projectileFor } from "./render/projectiles.ts";
 import {
   applyQuality,
@@ -407,6 +417,24 @@ export async function startGame(
     gameSfx.impact(event.attackerType, event.def, x, z, event.lobbed);
   };
 
+  const powerAim = new PowerAimController();
+  const powerPreview = new PowerPreviewRenderer(scene);
+  const powerVfx = new PowerVfx(scene, {
+    onShake: (intensity, x, z, isGlobal) => {
+      if (isGlobal) {
+        rts.nudge(intensity, rts.targetX, rts.targetZ);
+        return;
+      }
+      const near = 1 - Math.hypot(x - rts.targetX, z - rts.targetZ) / (rts.distance * 1.35);
+      if (near > 0) rts.nudge(intensity * Math.min(1, near * 1.15), x, z);
+    },
+  });
+  let matchHudRef: MatchHud | null = null;
+  const syncArmedHud = (): void => {
+    matchHudRef?.setActivePowerSlot(powerAim.armedSlot);
+    if (!powerAim.isArmed) canvas.style.cursor = "";
+  };
+
   // ---------------------------------------------------------------- input + minimap
   const input = new InputController({
     canvas,
@@ -418,6 +446,7 @@ export async function startGame(
     scene,
     keybinds,
     canCommand: commandable,
+    isPowerActive: () => powerAim.isArmed || powerAim.isDragging,
     onSelect: () => {
       gameSfx.play("select");
       tutorial.complete("select");
@@ -427,6 +456,12 @@ export async function startGame(
       tutorial.complete("move");
     },
     onTerraform: () => tutorial.complete("terraform"),
+    onTerraformModeChange: (mode) => {
+      if (mode !== "off" && powerAim.cancel()) {
+        syncArmedHud();
+        powerPreview.hide();
+      }
+    },
   });
   const minimap = new Minimap({
     width: info.width,
@@ -590,6 +625,17 @@ export async function startGame(
         // By team, not `fog.isAlly`, which counts everyone when fog is off.
         if (playerTeams[ev.player] === playerTeams[localPlayer]) gameSfx.play("powerCast");
         else if (fog.isAlly(ev.player) || fog.seesPoint(x, z)) gameSfx.play("telegraphWarning");
+        powerVfx.onPowerEvent(ev, tick, {
+          groundAt,
+          focusX: rts.targetX,
+          focusZ: rts.targetZ,
+          gridWidth: info.width,
+          gridHeight: info.height,
+          matchState: sim.matchState,
+          reducedMotion: rts.settings.reducedMotion,
+          canSee: (player, wx, wz, radiusM) =>
+            playerTeams[player] === playerTeams[localPlayer] || fog.isAlly(player) || fog.seesArea(wx, wz, radiusM),
+        });
         continue;
       }
       if (ev.type === "disaster") {
@@ -636,6 +682,12 @@ export async function startGame(
   const takeoverNotice = new TakeoverNotice(isSpectator ? -1 : localPlayer, playerLabel);
   sim.onMatchState = (state) => {
     syncPlayerTeams(state);
+    powerVfx.syncMatchState(state, info.width, info.height);
+    if (powerAim.isArmed && (state.outcome || aiHoldsOurSlot())) {
+      powerAim.cancel();
+      syncArmedHud();
+      powerPreview.hide();
+    }
     const back = relay ? takeoverNotice.update(state) : null;
     if (back !== null) multiplayerPanelRef?.showToast(back);
     if (aiHoldsOurSlot()) commandNotice.held();
@@ -663,8 +715,34 @@ export async function startGame(
   };
 
   // ---------------------------------------------------------------- settings, multiplayer, disaster banner, replay bar & match HUD
-  let armedPowerSlot: number | null = null;
-  let matchHudRef: MatchHud | null = null;
+  const currentLeaderId = (): string => sim.matchState?.players.find((p) => p.slot === localPlayer)?.leader || leaderId;
+
+  const sendPowerCast = (intent: CastPowerIntent): void => {
+    if (!commandable()) return;
+    if (intent.power.targeting === "line") {
+      powerVfx.recordLocalLineCast(
+        localPlayer,
+        intent.power.id,
+        intent.cx,
+        intent.cy,
+        intent.cx2,
+        intent.cy2,
+        sim.cur[0] ?? 0,
+      );
+    }
+    sim.send([
+      {
+        kind: CommandKind.CastPower,
+        player: localPlayer,
+        slot: intent.slot,
+        cx: intent.cx,
+        cy: intent.cy,
+        cx2: intent.cx2,
+        cy2: intent.cy2,
+      },
+    ]);
+    tutorial.complete("power");
+  };
 
   /** The API takes shipped maps only; anything else leaves the choice to it. */
   const resolveOnlineMap = (mode: "1v1" | "2v2" | "coop"): string | undefined => {
@@ -984,28 +1062,42 @@ export async function startGame(
     },
     onArmPower: (slot, targeting) => {
       if (isSpectator) return;
-      const instant = targeting === "global" || targeting === "self";
+      const power = resolveLeaderPower(currentLeaderId(), slot);
+      const instant = isInstantPowerTargeting(targeting);
       if (instant && !commandable()) return;
       gameSfx.play("uiClick");
       if (instant) {
+        powerAim.cancel();
+        syncArmedHud();
+        powerPreview.hide();
+        const target = resolveInstantCastCell(targeting, info.width, info.height, rts.targetX, rts.targetZ);
         sim.send([
           {
             kind: CommandKind.CastPower,
             player: localPlayer,
             slot,
-            cx: Math.floor(info.width / 2),
-            cy: Math.floor(info.height / 2),
+            cx: target.cx,
+            cy: target.cy,
             cx2: 0,
             cy2: 0,
           },
         ]);
         tutorial.complete("power");
-        armedPowerSlot = null;
-        matchHud.setActivePowerSlot(null);
-      } else {
-        armedPowerSlot = armedPowerSlot === slot ? null : slot;
-        matchHud.setActivePowerSlot(armedPowerSlot);
-        if (armedPowerSlot !== null) input.terraformMode = "off";
+        if (power) {
+          const { signature } = leaderPreviewColors(power.leader);
+          const label =
+            targeting === "enemyBase" ? `${power.name} → Targeting enemy base!` : `${power.name} unleashed!`;
+          powerPreview.flashNotice(label, signature, performance.now());
+        }
+      } else if (power) {
+        const next = powerAim.arm(slot, power);
+        if (next === "armed") {
+          input.terraformMode = "off";
+          input.cancelDrag();
+        } else {
+          powerPreview.hide();
+        }
+        syncArmedHud();
       }
     },
     isKeyBound: (code) => code in keybinds,
@@ -1018,8 +1110,9 @@ export async function startGame(
       gameSfx.play("uiClick");
       input.terraformMode = mode;
       if (mode !== "off") {
-        armedPowerSlot = null;
-        matchHud.setActivePowerSlot(null);
+        powerAim.cancel();
+        syncArmedHud();
+        powerPreview.hide();
       }
     },
     getTerraformMode: () => input.terraformMode,
@@ -1128,62 +1221,180 @@ export async function startGame(
   let hoverCell: [number, number] | null = null;
   let cursorX = 0;
   let cursorY = 0;
+
+  const inFriendlyRange = (wx: number, wz: number, rangeM: number): boolean => {
+    if (rangeM <= 0) return true;
+    const snap = sim.cur;
+    const count = snap[1] ?? 0;
+    const r2 = rangeM * rangeM;
+    let hasFriendly = false;
+    for (let i = 0; i < count; i++) {
+      const o = SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE;
+      if (snap[o + SnapField.Owner] !== localPlayer) continue;
+      hasFriendly = true;
+      const ex = (snap[o + SnapField.X] as number) / 65536;
+      const ez = (snap[o + SnapField.Y] as number) / 65536;
+      const dx = ex - wx;
+      const dz = ez - wz;
+      if (dx * dx + dz * dz <= r2) return true;
+    }
+    return !hasFriendly;
+  };
+
+  const aimEvalOptions = () => ({
+    width: info.width,
+    height: info.height,
+    fogActive: fog.active,
+    seesPoint: (wx: number, wz: number) => fog.seesPoint(wx, wz),
+    inRange: inFriendlyRange,
+    cameraYaw: rts.yaw,
+  });
+
   const pick = (clientX: number, clientY: number): [number, number] | null => {
     const r = canvas.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    const hit = input.groundUnder(clientX - r.left, clientY - r.top);
+    if (hit) return [hit.cx, hit.cy];
     ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
-    const hit = raycaster.intersectObjects(chunkMeshes, false)[0];
-    if (!hit?.face) return null;
-    const p = hit.point.clone().addScaledVector(hit.face.normal, -0.05);
+    const meshHit = raycaster.intersectObjects(chunkMeshes, false)[0];
+    if (!meshHit?.face) return null;
+    const p = meshHit.point.clone().addScaledVector(meshHit.face.normal, -0.05);
     const x = Math.floor(p.x / CELL_SIZE);
     const y = Math.floor(p.z / CELL_SIZE);
     if (x < 0 || y < 0 || x >= info.width || y >= info.height) return null;
     return [x, y];
   };
-  canvas.addEventListener("pointermove", (e) => {
-    cursorX = e.clientX;
-    cursorY = e.clientY;
-    hoverCell = pick(e.clientX, e.clientY);
-  });
+
+  const pickAim = (
+    clientX: number,
+    clientY: number,
+    fallbackPlaneY?: number,
+  ): { cell: [number, number] | null; wx: number | null; wz: number | null } => {
+    const r = canvas.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return { cell: null, wx: null, wz: null };
+    const px = clientX - r.left;
+    const py = clientY - r.top;
+    const hit = input.groundUnder(px, py);
+    if (hit) return { cell: [hit.cx, hit.cy], wx: hit.x, wz: hit.z };
+    const cell = pick(clientX, clientY);
+    if (cell) return { cell, wx: (cell[0] + 0.5) * CELL_SIZE, wz: (cell[1] + 0.5) * CELL_SIZE };
+    if (fallbackPlaneY !== undefined) {
+      ndc.set((px / r.width) * 2 - 1, -(py / r.height) * 2 + 1);
+      raycaster.setFromCamera(ndc, camera);
+      const dy = raycaster.ray.direction.y;
+      if (Math.abs(dy) > 1e-4) {
+        const t = (fallbackPlaneY - raycaster.ray.origin.y) / dy;
+        if (t > 0) {
+          return {
+            cell: null,
+            wx: raycaster.ray.origin.x + raycaster.ray.direction.x * t,
+            wz: raycaster.ray.origin.z + raycaster.ray.direction.z * t,
+          };
+        }
+      }
+    }
+    return { cell: null, wx: null, wz: null };
+  };
+
+  let dragAnchorPlaneY = 0;
+
+  canvas.addEventListener(
+    "pointermove",
+    (e) => {
+      cursorX = e.clientX;
+      cursorY = e.clientY;
+      if (!isSpectator && powerAim.isArmed) {
+        const picked = pickAim(e.clientX, e.clientY, powerAim.isDragging ? dragAnchorPlaneY : undefined);
+        hoverCell = picked.cell;
+        powerAim.hover(picked.cell, picked.wx, picked.wz);
+        if (powerAim.isDragging) e.stopPropagation();
+        return;
+      }
+      hoverCell = pick(e.clientX, e.clientY);
+    },
+    { capture: true },
+  );
   canvas.addEventListener("pointerleave", () => {
     hoverCell = null;
+    if (!powerAim.isDragging) powerAim.hover(null, null, null);
   });
   canvas.addEventListener(
     "pointerdown",
     (e) => {
-      if (isSpectator || armedPowerSlot === null) return;
+      if (isSpectator || !powerAim.isArmed) return;
+      e.stopPropagation();
       if (e.button === 2) {
-        armedPowerSlot = null;
-        matchHud.setActivePowerSlot(null);
+        e.preventDefault();
+        powerAim.cancel();
+        syncArmedHud();
+        powerPreview.hide();
         return;
       }
       if (e.button === 0) {
-        const cell = commandable() ? pick(e.clientX, e.clientY) : null;
-        if (cell) {
-          e.stopPropagation();
-          sim.send([
-            {
-              kind: CommandKind.CastPower,
-              player: localPlayer,
-              slot: armedPowerSlot,
-              cx: cell[0],
-              cy: cell[1],
-              cx2: Math.min(info.width - 1, cell[0] + 6),
-              cy2: cell[1],
-            },
-          ]);
-          tutorial.complete("power");
+        if (!commandable()) {
+          powerAim.cancel();
+          syncArmedHud();
+          powerPreview.hide();
+          return;
         }
-        armedPowerSlot = null;
-        matchHud.setActivePowerSlot(null);
+        const picked = pickAim(e.clientX, e.clientY);
+        hoverCell = picked.cell;
+        const res = powerAim.pointerDown(0, picked.cell, picked.wx, picked.wz, aimEvalOptions());
+        if (res.kind === "dragging") {
+          if (picked.cell) {
+            dragAnchorPlaneY = groundAt((picked.cell[0] + 0.5) * CELL_SIZE, (picked.cell[1] + 0.5) * CELL_SIZE);
+          }
+          try {
+            canvas.setPointerCapture(e.pointerId);
+          } catch {
+            // Synthetic pointer events without an active pointer id need no capture.
+          }
+          gameSfx.play("uiClick");
+        } else if (res.kind === "cast") {
+          sendPowerCast(res.intent);
+          syncArmedHud();
+          powerPreview.hide();
+        } else if (res.kind === "blocked") {
+          const wx = picked.wx ?? rts.targetX;
+          const wz = picked.wz ?? rts.targetZ;
+          gameSfx.terraform({ ok: false, reason: res.reason, delta: 0, x: wx, z: wz, mine: true });
+        }
       }
     },
     { capture: true },
   );
-  window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && armedPowerSlot !== null) {
-      armedPowerSlot = null;
-      matchHud.setActivePowerSlot(null);
+  window.addEventListener(
+    "pointerup",
+    (e) => {
+      if (isSpectator || !powerAim.isDragging || e.button !== 0) return;
+      e.stopPropagation();
+      const picked = pickAim(e.clientX, e.clientY, dragAnchorPlaneY);
+      const intent = powerAim.pointerUp(0, picked.wx, picked.wz, aimEvalOptions());
+      if (intent) sendPowerCast(intent);
+      syncArmedHud();
+      powerPreview.hide();
+    },
+    { capture: true },
+  );
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key === "Escape" && powerAim.isArmed) {
+        e.preventDefault();
+        e.stopPropagation();
+        powerAim.cancel();
+        syncArmedHud();
+        powerPreview.hide();
+      }
+    },
+    { capture: true },
+  );
+  window.addEventListener("blur", () => {
+    if (powerAim.isDragging) {
+      powerAim.cancel();
+      syncArmedHud();
+      powerPreview.hide();
     }
   });
 
@@ -1216,6 +1427,9 @@ export async function startGame(
       lighting,
       combatVfx,
       combatFx,
+      powerAim,
+      powerPreview,
+      powerVfx,
       matchHud,
       minimap,
       settingsPanel,
@@ -1260,6 +1474,7 @@ export async function startGame(
     shots.clear();
     combatVfx.clearTracers();
     combatFx.clear();
+    powerVfx.reset();
     units.reset();
     juice.clear();
     gameSfx.clear();
@@ -1358,6 +1573,23 @@ export async function startGame(
       ghost.hide();
     }
 
+    const powerDesc = !isSpectator && powerAim.isArmed ? powerAim.describePreview(aimEvalOptions()) : null;
+    if (!isSpectator && powerAim.isArmed) {
+      canvas.style.cursor = powerDesc && !powerDesc.valid ? "not-allowed" : "crosshair";
+    }
+    powerPreview.update(powerDesc, groundAt, dt, now, cursorX, cursorY, rts.settings.reducedMotion);
+    powerVfx.update({
+      dt,
+      drawnTick,
+      ground: groundAt,
+      camera,
+      focusX: rts.targetX,
+      focusZ: rts.targetZ,
+      reducedMotion: rts.settings.reducedMotion,
+      canSee: (player, wx, wz, radiusM) =>
+        playerTeams[player] === playerTeams[localPlayer] || fog.isAlly(player) || fog.seesArea(wx, wz, radiusM),
+    });
+
     juice.update(dt, groundAt);
     feedback.update({
       now,
@@ -1444,7 +1676,9 @@ export async function startGame(
         `draws ${renderer.info.render.drawCalls} (units ${units.drawCalls})  remesh ${terrain.stats.ms.toFixed(2)} ms\n` +
         `selected ${input.selection.size}  select ${input.lastSelectMs.toFixed(3)} ms  [F3 perf]` +
         (input.terraformActive ? `\nbrush: ${input.terraformMode}` : "") +
-        (armedPowerSlot !== null ? `\npower slot ${armedPowerSlot + 1}: click target` : "");
+        (powerAim.armedSlot !== null
+          ? `\npower slot ${powerAim.armedSlot + 1}: ${powerAim.isDragging ? "dragging line" : "aiming"}`
+          : "");
     }
   });
 
