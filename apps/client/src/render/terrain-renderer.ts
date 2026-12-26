@@ -64,6 +64,10 @@ export class TerrainRenderer {
   readonly dirty: DirtyChunks;
   readonly fresh: FreshDirtField;
   readonly stats: RemeshStats = { chunks: 0, ms: 0, maxMs: 0, total: 0 };
+  /** Heights as the meshes show them: a reported edit counts once its chunk is remeshed. */
+  readonly shownHeights: Uint8Array;
+  /** Called after a chunk's mesh is rebuilt. */
+  onRemesh: ((chunk: number) => void) | null = null;
   /** Land, then water: the two groups of every chunk. */
   readonly materials: MeshToonNodeMaterial[];
   private readonly landMaterials: { full: MeshToonNodeMaterial; lite: MeshToonNodeMaterial };
@@ -103,6 +107,7 @@ export class TerrainRenderer {
       view.terrain,
     );
     this.fresh = new FreshDirtField(view.width, view.height);
+    this.shownHeights = view.heights.slice();
 
     const { width, height } = view;
     const byteTex = (data: Uint8Array, filter: typeof NearestFilter | typeof LinearFilter, red = true) => {
@@ -229,6 +234,7 @@ export class TerrainRenderer {
 
   private buildChunk(ch: number): void {
     const { chunksX, chunk } = this.opts;
+    this.copyShownHeights(ch);
     const g = buildChunkGeometry(this.view, ch % chunksX, Math.floor(ch / chunksX), chunk, this.palette);
     const geo = new BufferGeometry();
     geo.setAttribute("position", new BufferAttribute(g.positions, 3));
@@ -251,6 +257,18 @@ export class TerrainRenderer {
       mesh.receiveShadow = true;
       this.meshes[ch] = mesh;
       this.parent.add(mesh);
+    }
+    this.onRemesh?.(ch);
+  }
+
+  private copyShownHeights(ch: number): void {
+    const { chunksX, chunk } = this.opts;
+    const { width, height, heights } = this.view;
+    const x0 = (ch % chunksX) * chunk;
+    const y0 = Math.floor(ch / chunksX) * chunk;
+    for (let y = y0; y < Math.min(height, y0 + chunk); y++) {
+      const row = y * width;
+      this.shownHeights.set(heights.subarray(row + x0, row + Math.min(width, x0 + chunk)), row + x0);
     }
   }
 

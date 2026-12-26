@@ -46,6 +46,7 @@ import { FrameStats } from "./perf/frame-stats.ts";
 import { PerfHud } from "./perf/perf-hud.ts";
 import { CombatFx } from "./render/combat-fx.ts";
 import { CombatVfx, impactLift } from "./render/combat-vfx.ts";
+import { DisasterOverlay } from "./render/disaster-overlay.ts";
 import { DisasterTracker } from "./render/disaster-zone.ts";
 import { HealthBars } from "./render/health-bars.ts";
 import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpolation.ts";
@@ -459,6 +460,12 @@ export async function startGame(
   });
 
   const disasters = new DisasterTracker(view);
+  const disasterOverlay = new DisasterOverlay(scene, {
+    width: info.width,
+    height: info.height,
+    heights: terrain.shownHeights,
+  });
+  terrain.onRemesh = (chunk) => disasterOverlay.remeshed(chunk);
   sim.onTerrain = (chunks) => {
     disasters.terrainChanged(chunks);
     terrain.onTerrain(chunks, performance.now());
@@ -1206,6 +1213,7 @@ export async function startGame(
       settingsPanel,
       multiplayerPanel,
       disasterBanner,
+      disasterOverlay,
       tutorial,
       replayBar,
     };
@@ -1357,6 +1365,7 @@ export async function startGame(
     const disasterState = session?.matchEnd ? null : sim.matchState;
     const disaster = disasters.update(disasterState, drawnTick, shown, now, rts.settings.reducedMotion);
     disasterBanner.update(disaster, rts.settings.reducedMotion);
+    disasterOverlay.update(disaster);
     bounties.update(now, camera, rts.settings.reducedMotion);
     combatVfx.updateBeams(
       session?.matchEnd ? [] : sim.matchState?.sweeps,
