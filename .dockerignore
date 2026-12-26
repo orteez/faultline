@@ -1,0 +1,7 @@
+# For apps/client/Dockerfile, which builds from the repository root.
+.git
+**/node_modules
+**/dist
+**/dist-types
+**/.env*
+artifacts

@@ -3,6 +3,7 @@
  * Matches the dark-slate / amber visual language of `settings-panel.ts`.
  * Pure view-model formatting is exported separately so unit tests stay DOM-free.
  */
+
 import { UI } from "@faultline/art-tokens";
 import { LEADERS } from "@faultline/content";
 import type { QuickPingKind } from "@faultline/protocol";
@@ -18,6 +19,7 @@ import {
 } from "../net/player-name.ts";
 import type { QuietPlayer } from "../net/quiet-players.ts";
 import type { RelayConnectionState } from "../net/relay-client.ts";
+import { DEFAULT_RELAY_URL } from "../net/server-urls.ts";
 import { formatTickTime } from "../replay/client-replay.ts";
 import type { StoredReplayMeta } from "../replay/replay-store.ts";
 
@@ -181,7 +183,6 @@ export interface MultiplayerPanelOptions {
 }
 
 const HIGH_RTT_WARN_MS = 180;
-const DEFAULT_RELAY_URL = "ws://localhost:8080/ws";
 const DEFAULT_DIRECT_MATCH_ID = "local-1";
 const DEFAULT_TOAST_MS = 3500;
 /** Keeps a notice with a long name in it on screen. */

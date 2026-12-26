@@ -2,6 +2,7 @@
  * Boot shell. Deliberately tiny: paints immediately, resolves map/leader/AI/replay/online options,
  * starts the sim worker (map generation runs in parallel), then lazy-loads three.js + HUD.
  */
+
 import type { BiomeId } from "@faultline/art-tokens";
 import { CONTENT_VERSION } from "@faultline/content";
 import { type MatchDescriptor, PROCEDURAL_MAP_ID, type WelcomeMessage } from "@faultline/protocol";
@@ -10,6 +11,7 @@ import { pickLoreTip } from "./lore-tips.ts";
 import type { OnlineSession } from "./net/online-session.ts";
 import { createPlayerLabel } from "./net/player-name.ts";
 import type { RelayClient } from "./net/relay-client.ts";
+import { DEFAULT_API_URL, DEFAULT_RELAY_URL } from "./net/server-urls.ts";
 import { parseTimeParam } from "./replay/client-replay.ts";
 import type { ReplayMatch } from "./replay/flr.ts";
 import { createSimWorker, SimClient, type WorldInfo } from "./sim-client.ts";
@@ -64,14 +66,14 @@ const timeParam = params.get("t");
 const joinParam = params.get("join");
 const matchParam = params.get("match");
 const isSpectatorParam = params.get("spectate") === "1";
-const relayUrlParam = params.get("relay") ?? "ws://localhost:8080/ws";
+const relayUrlParam = params.get("relay") ?? DEFAULT_RELAY_URL;
 // Tickets never travel in URLs (ADR-0028); scrub one left by an old link.
 if (params.has("token")) {
   const clean = new URL(location.href);
   clean.searchParams.delete("token");
   history.replaceState(history.state, "", clean);
 }
-const apiUrlParam = params.get("api") ?? "http://localhost:8081";
+const apiUrlParam = params.get("api") ?? DEFAULT_API_URL;
 
 const rawMode = (params.get("mode") ?? "1v1").toLowerCase();
 const initialMode: MatchMode = rawMode === "coop" || rawMode === "2v2" ? rawMode : "1v1";
