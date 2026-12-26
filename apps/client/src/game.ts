@@ -78,6 +78,7 @@ import type { SimClient, WorldInfo } from "./sim-client.ts";
 import { TelemetryLogger } from "./telemetry/telemetry.ts";
 import { CELL_SIZE, LEVEL_HEIGHT, makeTerrainPalette, type TerrainView } from "./terrain-mesh.ts";
 import { DisasterBanner } from "./ui/disaster-banner.ts";
+import { MatchFeedback } from "./ui/match-feedback.ts";
 import { MatchHud, type MatchMode } from "./ui/match-hud.ts";
 import { Minimap } from "./ui/minimap.ts";
 import { MultiplayerPanel } from "./ui/multiplayer-panel.ts";
@@ -494,7 +495,15 @@ export async function startGame(
       .catch(() => {});
   };
 
+  const feedback = new MatchFeedback({
+    localPlayer,
+    isSpectator: isSpectator || isReplay || isBench,
+    onJump: (wx, wz) => rts.centerOn(wx, wz),
+  });
+  const heightGrid = { width: info.width, height: info.height, heights: sim.heights };
+
   sim.onEvents = (events) => {
+    feedback.events(events);
     for (const ev of events) {
       if (ev.type === "power") {
         const x = (ev.cx + 0.5) * CELL_SIZE;
@@ -915,6 +924,11 @@ export async function startGame(
         if (armedPowerSlot !== null) input.terraformMode = "off";
       }
     },
+    isKeyBound: (code) => code in keybinds,
+    hotkeysBlocked: () =>
+      settingsPanel.isOpen || multiplayerPanel.isOpen || document.getElementById("start-card") !== null,
+    getMatchStats: () => feedback.stats,
+    onOutcome: () => tutorial.hide(),
     onSetTerraform: (mode) => {
       if (isSpectator) return;
       gameSfx.play("uiClick");
@@ -1247,6 +1261,15 @@ export async function startGame(
     }
 
     juice.update(dt, groundAt);
+    feedback.update({
+      now,
+      all: cur,
+      shown,
+      state: sim.matchState,
+      grid: heightGrid,
+      selected: input.selection.ids,
+      hover: hoverCell,
+    });
     matchHud.update(sim.matchState, now);
     const fromTick = pair.from[0] as number;
     const drawnTick = fromTick + pair.alpha * ((pair.to[0] as number) - fromTick);
