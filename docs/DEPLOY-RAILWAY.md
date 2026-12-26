@@ -63,6 +63,11 @@ RELAY_API_URL=http://${{api.RAILWAY_PRIVATE_DOMAIN}}:8081
 RELAY_ORIGINS=${{client.RAILWAY_PUBLIC_DOMAIN}}
 ```
 
+## Which version is running
+
+The corner badge in a match shows the version and commit, and `https://<client domain>/version.json` returns both.
+The number is `version` in `apps/client/package.json`; `pnpm version-packages` raises it from the changesets.
+
 ## Things to know
 
 - **Run one relay.** Matches live in its memory. Redeploying it can end matches in progress.

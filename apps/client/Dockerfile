@@ -7,6 +7,9 @@ ARG VITE_API_URL
 ARG VITE_RELAY_URL
 ARG VITE_BUILD_CHANNEL=playtest
 ARG VITE_BUILD_REF
+# Railway passes the commit it is building.
+ARG RAILWAY_GIT_COMMIT_SHA
+ENV VITE_BUILD_REF=${VITE_BUILD_REF:-$RAILWAY_GIT_COMMIT_SHA}
 COPY . .
 RUN corepack enable && pnpm install --frozen-lockfile && pnpm --filter @faultline/client build
 
