@@ -85,7 +85,9 @@ describe("a fixed tier", () => {
   it("is never changed by the game, however slow it gets", () => {
     for (const setting of ["high", "med", "low"] as const) {
       const quality = new Quality(STRONG, setting, "auto");
-      expect(play(quality)).toEqual(new Quality(STRONG, setting, "auto").drawn(2));
+      // Long enough for Auto to step once; played for longer it would come back to where it began.
+      for (let t = 0; t < SETTLE_MS + OVER_BUDGET_FOR_MS + 1000; t += 100) quality.update(t, 2, slow);
+      expect(quality.drawn(2)).toEqual(new Quality(STRONG, setting, "auto").drawn(2));
       // Nor has Auto moved behind its back.
       quality.set("auto", "auto");
       expect(quality.drawn(2).shadows).toBe("high");
