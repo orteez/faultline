@@ -1,8 +1,9 @@
-import { TEAM_COLORS } from "@faultline/art-tokens";
+import { RELATION_COLORS, TEAM_COLORS, TEAM_PALETTE_IDS } from "@faultline/art-tokens";
 import { BUILDING_INDEX, UNIT_INDEX } from "@faultline/content";
 import {
   EntityType,
   MAX_PLAYERS,
+  NEUTRAL_PLAYER,
   SNAPSHOT_HEADER,
   SNAPSHOT_INTS,
   SNAPSHOT_STRIDE,
@@ -46,6 +47,23 @@ describe("UnitsRenderer", () => {
     expect(col[5]).toBeCloseTo(expected.b);
     units.dispose();
     expect(scene.children).toHaveLength(0);
+  });
+
+  it("draws what nobody owns in the neutral colour, in every palette", () => {
+    const units = new UnitsRenderer(new Scene());
+    const snap = makeSnapshot(1, [{ id: 0, type: EntityType.Unit, owner: NEUTRAL_PLAYER, x: 4, z: 4 }]);
+    const interp = new EntityInterpolator();
+    interp.update(snap, snap, 1);
+    const neutral = new Color(RELATION_COLORS.neutral);
+    for (const id of TEAM_PALETTE_IDS) {
+      units.setTeamPalette(id);
+      units.update(snap, interp, () => 0);
+      const col = units.meshes.find((m) => m.visible)?.instanceColor?.array as Float32Array;
+      expect(col[0], id).toBeCloseTo(neutral.r);
+      expect(col[1], id).toBeCloseTo(neutral.g);
+      expect(col[2], id).toBeCloseTo(neutral.b);
+    }
+    units.dispose();
   });
 
   it("hides meshes whose type has no instances", () => {
