@@ -4,7 +4,7 @@
  */
 
 /** Bump on any determinism-affecting change (logic, constants, LUTs, iteration order). */
-export const SIM_VERSION = 8;
+export const SIM_VERSION = 9;
 
 /** Fixed simulation rate. */
 export const TICK_HZ = 20;
