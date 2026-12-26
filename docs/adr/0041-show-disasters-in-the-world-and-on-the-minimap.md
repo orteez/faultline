@@ -212,7 +212,7 @@ Two synthesised cues in `GameSfx`, for everyone: `disasterWarning`, a low swell 
 
 ### 9. Cost
 
-Budgets on the 680M at 1080p, High, in the 300-unit battle. **Nothing has been measured yet.**
+Budgets on the 680M at 1080p, High, in the 300-unit battle. PR 2's results are under Verification.
 
 | | Budget |
 |---|---|
@@ -329,6 +329,36 @@ the default zoom. The longest frame at the first warning is 50 ms or less.
 1. Each disaster's warning on each map where it occurs, at default and farthest zoom, minimap included.
 2. The flood on Canyon and Marsh and the earthquake on Snow Ridge, with units and bars inside, in all four palettes.
 3. PR 4: both strikes at 0, 0.3 and 1 s, also with reduced motion.
+
+### Results for PR 2, the zone in the world (2026-12-25)
+
+Radeon 680M, Chrome, a production build, 1080p, the 300-unit battle on Sunlit Canyon, WebGL2 and WebGPU, High and Low,
+median of 3 alternating runs. The battle scene ends by elimination at tick 640, before any real disaster, so a flood
+warning was **placed in the page's posted match state** (radius 40 m, 1,257 cells, default zoom). It is drawn by the
+same code as a real one. GPU time is from timer queries.
+
+With vsync, settled, without → with the disaster:
+
+| | WebGL2 High | WebGL2 Low | WebGPU High | WebGPU Low |
+|---|---|---|---|---|
+| GPU ms, p50 | 13.07 → 12.52 | 6.03 → 6.06 | 11.44 → 11.38 | 5.10 → 4.99 |
+| CPU ms, p95 | 3.4 → 3.8 | 2.5 → 3.0 | 2.9 → 3.3 | 2.4 → 2.9 |
+| CPU ms, p95, zone placed but overlay switched off | 3.9 | 3.0 | 3.4 | 2.9 |
+| Longest frame in the 2 s after the first warning, ms (separate runs) | 16.8 → 33.3 | 16.8 → 16.8 | 16.8 → 16.8 | 16.8 → 16.8 |
+
+| Budget | Result |
+|---|---|
+| No disaster: 0 extra draws | met: the mesh is hidden after the first frame, and `update` is below the timer's 0.1 ms |
+| GPU under 1.0 ms at the median | met. With the frame rate unlocked the difference was +0.08 to +0.26 ms |
+| CPU under 0.3 ms at p95 | **missed for the disaster as a whole: +0.4 to +0.5 ms.** With the overlay switched off it is the same, so it comes from the banner and minimap of PR 1. The overlay's own `update` is below 0.1 ms |
+| At most 3 extra draws | met: 1 for the overlay |
+| Working out and uploading a zone under 1 ms | met with vsync, narrowly: working out 0.27 ms (p95 0.66, in Node), building 0.4 to 0.7 ms, upload at most 0.1 ms. **Missed with the frame rate unlocked on WebGPU High,** where the upload took 3.8 ms, probably waiting for queued frames |
+| Longest frame at the first warning 50 ms or less | met: 33.3 ms, one skipped vsync, in all 3 runs on WebGL2 High and 1 of 3 on WebGPU High |
+
+The border stays, and so do the diagonals. In the screenshots the border was clear on every map, at both zooms and in all
+four palettes, so the denser variant of §4 was not needed. The diagonals are faint on Crystal Marsh. The pictures with
+units also use a placed warning, and show only the local player's health bars, since the others show once damaged.
+**Whether players understand the marking is still untested.**
 
 ## Revisit when
 

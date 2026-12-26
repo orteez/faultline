@@ -275,8 +275,10 @@ describe("DisasterOverlay over time", () => {
     const before = view.heights.slice();
 
     // Craters in two chunks of the zone, as the sim would report them during the warning.
-    const craters = [40 * SIZE + 25, 36 * SIZE + 39];
-    const chunks = [2 * 4 + 1, 2 * 4 + 2];
+    // On the zone's edge, where there are quads to move.
+    const craters = [40 * SIZE + 20, 20 * SIZE + 40];
+    const chunks = [2 * 4 + 1, 1 * 4 + 2];
+    expect(craters.every((c) => zone.hit.includes(c))).toBe(true);
     for (const c of craters) view.heights[c] = 1;
     terrain.onTerrain(chunks, 0);
     overlay.update(sceneOf(zone));
