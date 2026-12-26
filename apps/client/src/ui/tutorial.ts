@@ -5,7 +5,7 @@
 import { UI } from "@faultline/art-tokens";
 import type { KeyValueStore } from "../input/keybinds.ts";
 
-export type TutorialStepId = "select" | "move" | "terraform" | "build" | "train" | "power";
+export type TutorialStepId = "select" | "move" | "build" | "train" | "terraform" | "power";
 
 export interface TutorialStep {
   readonly id: TutorialStepId;
@@ -17,10 +17,10 @@ export const TUTORIAL_STORAGE_KEY = "faultline.tutorial.v1";
 export const TUTORIAL_STEPS: readonly TutorialStep[] = [
   { id: "select", hint: "Drag a box or click units to select your squad." },
   { id: "move", hint: "Right-click ground to move, or Ctrl+Right-click to attack-move." },
-  { id: "terraform", hint: "Press R or L and click ground to reshape terrain." },
-  { id: "build", hint: "Use Build (bottom-right) to place a Barracks or Extractor." },
-  { id: "train", hint: "Switch to Train and queue units from completed buildings." },
-  { id: "power", hint: "Spend Command Energy to cast Leader Powers from the HUD." },
+  { id: "build", hint: "Press B, then 3, to build a Barracks." },
+  { id: "train", hint: "When it's ready, press G then 1 to train." },
+  { id: "terraform", hint: "Press R, then click ground to raise high ground." },
+  { id: "power", hint: "When a power unlocks, press Z, then click." },
 ];
 
 const VALID_STEP_IDS: ReadonlySet<string> = new Set(TUTORIAL_STEPS.map((step) => step.id));
@@ -254,6 +254,11 @@ export class TutorialGuide {
     this.text.textContent = step.hint;
     this.dismissBtn.textContent = index === TUTORIAL_STEPS.length - 1 ? "Skip" : "Dismiss";
     this.root.style.display = "flex";
+  }
+
+  /** Gets the banner out of the way of the end screen. Nothing is saved. */
+  hide(): void {
+    this.root.style.visibility = "hidden";
   }
 
   dispose(): void {

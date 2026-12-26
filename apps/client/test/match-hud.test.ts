@@ -1,5 +1,6 @@
 import { POWERS, RULES } from "@faultline/content";
 import {
+  DEFAULT_TUNING,
   type MatchStateHub,
   type MatchStatePayload,
   type MatchStatePlayer,
@@ -219,9 +220,10 @@ describe("match-hud pure helpers", () => {
 
   it("formatControlSummary counts teams and computes hold countdown", () => {
     const holdTicks = RULES.win.holdTicks;
+    const late = DEFAULT_TUNING.controlWinAfterTick;
     const state = makeMatchState({
-      tick: 5000,
-      holdSince: [-1, 4600, -1, -1, -1, -1, -1, -1],
+      tick: late + 5000,
+      holdSince: [-1, late + 4600, -1, -1, -1, -1, -1, -1],
       controlPoints: [
         { index: 0, x: 50, y: 50, radius: 12, ownerTeam: 0, capTeam: 255, progressPct: 0 },
         { index: 1, x: 100, y: 50, radius: 12, ownerTeam: 1, capTeam: 255, progressPct: 0 },
@@ -253,15 +255,12 @@ describe("match-hud pure helpers", () => {
     );
     expect(noHold).toEqual({ mine: 1, enemy: 0, neutral: 1, holdSec: null, holdingTeam: null });
 
-    // Clamps hold countdown at 0 when hold duration has elapsed (waiting on win gate)
-    const pastHold = formatControlSummary(
-      makeMatchState({
-        tick: 4600 + holdTicks + 50,
-        holdSince: [4600, -1, -1, -1, -1, -1, -1, -1],
-      }),
+    // Before the sim lets a hold win, the clock counts to that moment, not down to 0.
+    const early = formatControlSummary(
+      makeMatchState({ tick: 4600 + holdTicks + 50, holdSince: [4600, -1, -1, -1, -1, -1, -1, -1] }),
       0,
     );
-    expect(pastHold.holdingTeam).toBe(0);
-    expect(pastHold.holdSec).toBe(0);
+    expect(early.holdingTeam).toBe(0);
+    expect(early.holdSec).toBe(Math.ceil((DEFAULT_TUNING.controlWinAfterTick - (4600 + holdTicks + 50)) / 20));
   });
 });

@@ -24,7 +24,7 @@ function memoryStore(initial: Record<string, string> = {}): KeyValueStore & { da
 
 describe("tutorial steps", () => {
   it("contains all 6 ordered steps and keeps each hint <= 12 words", () => {
-    expect(TUTORIAL_STEPS.map((s) => s.id)).toEqual(["select", "move", "terraform", "build", "train", "power"]);
+    expect(TUTORIAL_STEPS.map((s) => s.id)).toEqual(["select", "move", "build", "train", "terraform", "power"]);
     for (const step of TUTORIAL_STEPS) {
       const words = step.hint.trim().split(/\s+/);
       expect(words.length, `${step.id}: "${step.hint}"`).toBeLessThanOrEqual(12);

@@ -17,6 +17,7 @@ import { type LoadedMap, matchConfig, proposeDescriptor } from "./sim-config.ts"
 import { joinStateText, showBootText } from "./ui/boot-screen.ts";
 import type { CatchUpScreen } from "./ui/catch-up-screen.ts";
 import type { MatchMode } from "./ui/match-hud.ts";
+import { showStartCard, wantsStartCard } from "./ui/start-card.ts";
 
 const DEFAULT_LOCAL_PLAYER = 0;
 const SPECTATOR_PLAYER_ID = 0xfe;
@@ -518,6 +519,21 @@ async function run(): Promise<void> {
       boot.hidden = true;
       // Not from a field the player is to type in (an invite's name).
       if (!(document.activeElement instanceof HTMLInputElement)) canvas.focus();
+      if (wantsStartCard(params)) offerStart(resolved);
+    },
+  });
+}
+
+/** A bare visit: hold the match until the player has read what they are doing and pressed Play. */
+function offerStart({ descriptor, leaderId, mapId }: ResolvedBoot): void {
+  sim.setRunning(false);
+  showStartCard({
+    mapName: mapId.replace(/(^|-)(\w)/g, (_, dash, c) => `${dash ? " " : ""}${c.toUpperCase()}`),
+    leaderId,
+    enemyLeaderId: descriptor.slots.find((s) => s.team !== descriptor.slots[0].team)?.leader ?? "mara",
+    onPlay: () => {
+      sim.setRunning(true);
+      canvas.focus();
     },
   });
 }
