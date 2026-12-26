@@ -1,5 +1,6 @@
 /** ADR-0040 §6 in the real client: frame times are intervals between drawn frames. */
 import { expect, test } from "@playwright/test";
+import { needsWebgl2 } from "./webgl2.ts";
 
 interface PerfHook {
   summary: () => { samples: number };
@@ -7,6 +8,7 @@ interface PerfHook {
 }
 
 test("a break in drawing is not counted as a frame's time", async ({ page }) => {
+  await needsWebgl2(page);
   await page.goto("http://127.0.0.1:4174/?webgl&e2e&ai=none&seed=1");
   await page.waitForFunction(
     () => ((window as unknown as { __faultline?: { perf: PerfHook } }).__faultline?.perf.summary().samples ?? 0) > 10,
