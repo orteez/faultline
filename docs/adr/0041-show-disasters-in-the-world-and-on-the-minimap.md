@@ -120,13 +120,15 @@ therefore counts as struck,** without waiting for it.
 | Flood, until the water goes | none: the water shows itself | steady | "Flood · 41 s" and its effect |
 | Volcano, until it rises | none | steady | "Lava has set · 30 s": "Ground locked, then rises" |
 | Sandstorm, until it ends | none | frame, steady | "Sandstorm / blizzard · 32 s" and its effect |
-| Earthquake and meteor, after 1 s | none: no danger is left | none | hidden after 3 s |
+| Earthquake, until the ground stops | `hit`, fading in its last second | steady | "Earthquake · 3 s" and its effect |
+| Meteor, after 1 s | none: no danger is left | none | hidden after 3 s |
 
 | Disaster | Effect line |
 |---|---|
 | Flood, warning | "Slows all units inside for 60 s, aircraft too. Marked ground floods" or, when `low` is empty, "… No ground here will flood" |
 | Flood, after | "Units caught stay slowed. Water slows ground units", or only the first sentence if there is no water inside now |
-| Earthquake | "Damages turrets and outlying structures" |
+| Earthquake, warning | "Splits the ground: one side rises, one drops. Damages turrets and outlying structures" |
+| Earthquake, after | "The ground is splitting. Go round through the gaps" |
 | Meteor | "Heavy damage" |
 | Sandstorm | "Sight halved, aircraft slowed" with fog of war, "Aircraft slowed" without |
 | Volcano, warning | "Damages everything inside" |
@@ -244,6 +246,12 @@ look for the volcano.
 
 Should the content match its names, with several meteors and an earthquake that lasts? **It blocks nothing here.** That
 would change content or the sim, in work of its own. Until then the picture shows what really happens.
+
+**Amended 2026-12-25: the earthquake lasts.** The two height changes no longer cancel out. Over 4 s, from the first
+end of the line to the second, an 8 m strip splits: one side rises a level and the other drops one, except for a seeded
+gap in every 20 m. The ground changes only inside `hit` (the 10 m damage line covers the strip), so the zone is still
+what the disaster hits; which cells stay as gaps is drawn at the strike and is not shown beforehand. The zone therefore
+stays while the ground changes. A truth test compares the changed cells with `hit`.
 
 ## Alternatives considered
 

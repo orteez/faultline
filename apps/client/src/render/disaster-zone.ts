@@ -143,7 +143,7 @@ export type DisasterStage = "warning" | "struck" | "lasting" | "over";
 export const STRUCK_TICKS = TICK_HZ;
 /** A disaster that leaves no danger stays in the banner this long after the strike. */
 const BANNER_AFTER_TICKS = 3 * TICK_HZ;
-const LASTING: ReadonlySet<string> = new Set(["flash_flood", "volcano", "sandstorm"]);
+const LASTING: ReadonlySet<string> = new Set(["flash_flood", "earthquake", "volcano", "sandstorm"]);
 
 export interface DisasterTiming {
   stage: DisasterStage;
@@ -269,7 +269,14 @@ export class DisasterTracker {
       seconds: Math.max(0, Math.ceil(left / TICK_HZ)),
       progressPct: stage === "warning" || stage === "lasting" ? Math.round(clamp01(1 - left / span) * 100) : 100,
       zone: this.zone,
-      zoneAlpha: warning ? 1 : stage === "struck" ? clamp01(1 - elapsed / STRUCK_TICKS) : 0,
+      // The earthquake still changes ground until it ends, so its zone stays and fades with its last second.
+      zoneAlpha: warning
+        ? 1
+        : def.id === "earthquake"
+          ? clamp01((def.durationTicks - elapsed) / STRUCK_TICKS)
+          : stage === "struck"
+            ? clamp01(1 - elapsed / STRUCK_TICKS)
+            : 0,
       marker: stage !== "over",
       pulse: warning && !reducedMotion ? 0.5 - 0.5 * Math.cos((this.pulseMs / 1000) * Math.PI * 2) : 0,
       moving,

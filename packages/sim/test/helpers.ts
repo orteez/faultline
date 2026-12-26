@@ -1,4 +1,6 @@
 import { fromInt } from "@faultline/fixed";
+import { DisasterMode } from "../src/constants.ts";
+import { DisasterPhase } from "../src/disasters.ts";
 import { EntityType } from "../src/entities.ts";
 import { edgePassable } from "../src/heightfield.ts";
 import { Sim } from "../src/sim.ts";
@@ -76,4 +78,17 @@ export function cast(sim: Sim, p: number, slot: number, cx: number, cy: number, 
   sim.players.ce[p] = 100 * 65536;
   sim.players.cooldownUntil[p * 4 + slot] = 0;
   if (!sim.castPower(p, slot, cx, cy, cx2, cy2)) throw new Error("power refused");
+}
+
+/** Brings on a disaster along the given line, through the sim's own warning → strike path, on the next step. */
+export function strikeNow(sim: Sim, id: string, cx: number, cy: number, cx2 = cx, cy2 = cy): void {
+  const ds = sim.disasters;
+  ds.mode = DisasterMode.Light;
+  ds.phase = DisasterPhase.Warning;
+  ds.activeIndex = sim.content.disasterIndex.get(id) as number;
+  ds.phaseUntil = sim.tick;
+  ds.cx = cx;
+  ds.cy = cy;
+  ds.cx2 = cx2;
+  ds.cy2 = cy2;
 }

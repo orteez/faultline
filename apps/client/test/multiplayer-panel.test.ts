@@ -576,7 +576,7 @@ describe("formatDisasterBanner", () => {
       visible: true,
       stage: "warning",
       title: "Incoming: Earthquake · 8 s",
-      effect: "Damages turrets and outlying structures",
+      effect: "Splits the ground: one side rises, one drops. Damages turrets and outlying structures",
       progressPct: 20,
     });
     expect(formatDisasterBanner(scene({ stage: "struck" }), false).title).toBe("Struck: Earthquake");

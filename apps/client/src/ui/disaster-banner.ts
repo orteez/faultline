@@ -35,7 +35,9 @@ function effectLine(scene: DisasterScene, fog: boolean): string {
       return `Slows all units inside for ${seconds} s, aircraft too. ${ground}`;
     }
     case "earthquake":
-      return "Damages turrets and outlying structures";
+      return warning
+        ? "Splits the ground: one side rises, one drops. Damages turrets and outlying structures"
+        : "The ground is splitting. Go round through the gaps";
     case "meteor_shower":
       return "Heavy damage";
     case "sandstorm":

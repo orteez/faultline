@@ -9,7 +9,7 @@
  */
 
 import type { Effect, Shape } from "@faultline/content";
-import { isqrt, length } from "@faultline/fixed";
+import { isqrt, length, mix32 } from "@faultline/fixed";
 import {
   CELL_POS_SHIFT,
   CHUNK_SHIFT,
@@ -1082,6 +1082,14 @@ function executeEffect(sim: Sim, i: number): boolean {
     case "terraform": {
       // Units sit on the heightfield, so they are carried without more ado.
       const ignoreAnchors = isDisaster ? false : ef.ignoresAnchorZones === true;
+      if (ef.fault && ef.shape.kind === "line") {
+        if (step === 0) sim.peData[i] = sim.rngs.disasters.nextU32() | 0;
+        const slice = steps === 1 ? cells : sweepSlice(sim, ef.shape, cells, i, steps, 1);
+        const [rise, drop] = faultSides(sim, ef.shape, ef.fault, editableCells(sim, slice, p, true), i);
+        sweepTerraform(sim, i, source.def.id, rise, ef.delta, true);
+        sweepTerraform(sim, i, source.def.id, drop, -ef.delta, true);
+        return more;
+      }
       if (steps === 1) {
         powerTerraform(sim, p, editableCells(sim, cells, p, ignoreAnchors), ef.delta, isDisaster || ignoreAnchors);
         return false;
@@ -1243,15 +1251,11 @@ function sweepSlice(sim: Sim, shape: Shape, cells: number[], i: number, steps: n
   const y0 = sim.peCoords[i * 4 + 1];
   const out: number[] = [];
   if (shape.kind === "line") {
-    let dx = sim.peCoords[i * 4 + 2] - x0;
-    const dy = sim.peCoords[i * 4 + 3] - y0;
-    if (dx === 0 && dy === 0) dx = 1;
-    // Distance along the line and the line's length, both in 1/16 cells.
-    const n16 = Math.max(1, isqrt((dx * dx + dy * dy) * 256));
+    const alongOf = lineFrame(sim, i);
+    // The line's length in the same 1/16 cells.
     const total = Math.min(256, Math.ceil(shape.lengthM / 2)) * 16;
     for (const c of cells) {
-      const y = (c / W) | 0;
-      const along = Math.trunc((((c - y * W - x0) * dx + (y - y0) * dy) * 256) / n16);
+      const along = alongOf(c).along;
       if (Math.max(0, Math.min(steps - 1, Math.trunc((along * steps) / total))) === step) out.push(c);
     }
     return out;
@@ -1270,6 +1274,54 @@ function sweepSlice(sim: Sim, shape: Shape, cells: number[], i: number, steps: n
     if (Math.min(perPass - 1, Math.trunc((d * perPass) / (reach + 1))) === inPass) out.push(c);
   }
   return out;
+}
+
+/**
+ * Where a cell lies on the line of entry `i`: how far from its first point toward its second, in 1/16 cells, and which
+ * side of it (the sign of `side`, 0 on the line).
+ */
+function lineFrame(sim: Sim, i: number): (cell: number) => { along: number; side: number } {
+  const W = sim.world.width;
+  const x0 = sim.peCoords[i * 4];
+  const y0 = sim.peCoords[i * 4 + 1];
+  let dx = sim.peCoords[i * 4 + 2] - x0;
+  const dy = sim.peCoords[i * 4 + 3] - y0;
+  if (dx === 0 && dy === 0) dx = 1;
+  const n16 = Math.max(1, isqrt((dx * dx + dy * dy) * 256));
+  return (cell) => {
+    const y = (cell / W) | 0;
+    const px = cell - y * W - x0;
+    const py = y - y0;
+    return { along: Math.trunc(((px * dx + py * dy) * 256) / n16), side: px * dy - py * dx };
+  };
+}
+
+/** Splits the cells of a fault into the side that rises and the side that drops, leaving the seeded gaps alone. */
+function faultSides(
+  sim: Sim,
+  shape: Shape,
+  fault: { everyCells: number; gapCells: number },
+  cells: number[],
+  i: number,
+): [number[], number[]] {
+  const rise: number[] = [];
+  const drop: number[] = [];
+  if (shape.kind !== "line") return [rise, drop];
+  const seed = sim.peData[i] >>> 0;
+  const frame = lineFrame(sim, i);
+  const places = fault.everyCells - fault.gapCells + 1;
+  for (const c of cells) {
+    const { along, side } = frame(c);
+    const at = Math.max(0, along >> 4);
+    const stretch = Math.trunc(at / fault.everyCells);
+    const gap = (mix32((seed + stretch) | 0) >>> 0) % places;
+    const inStretch = at % fault.everyCells;
+    if (inStretch >= gap && inStretch < gap + fault.gapCells) continue;
+    // The line itself goes with one side, so that the scarp runs along it.
+    if ((seed & 1) === 0 ? side >= 0 : side <= 0) rise.push(c);
+    else drop.push(c);
+  }
+  return [rise, drop];
 }
 
 /** True when the sweep of entry `i` has not hit entity `id` yet, and remembers that it has now. */

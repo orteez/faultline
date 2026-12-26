@@ -387,7 +387,7 @@ describe("phases (ADR-0041 §2)", () => {
     const stages = (id: string, elapsed: number) =>
       disasterTiming(posted(id, "active", def(id).durationTicks - elapsed), def(id), 1000 + elapsed, 1000 + elapsed)
         .stage;
-    for (const id of ["flash_flood", "volcano", "sandstorm"]) {
+    for (const id of ["flash_flood", "earthquake", "volcano", "sandstorm"]) {
       expect([stages(id, 0), stages(id, 19), stages(id, 20), stages(id, def(id).durationTicks - 1)]).toEqual([
         "struck",
         "struck",
@@ -395,7 +395,7 @@ describe("phases (ADR-0041 §2)", () => {
         "lasting",
       ]);
     }
-    for (const id of ["earthquake", "meteor_shower"]) {
+    for (const id of ["meteor_shower"]) {
       expect([stages(id, 0), stages(id, 19), stages(id, 20), stages(id, 59)]).toEqual([
         "struck",
         "struck",
@@ -574,4 +574,38 @@ describe("contrast of bone and ink (ADR-0041 §4)", () => {
       }
     }
   });
+});
+
+describe("truth: the ground the earthquake changes (ADR-0041)", () => {
+  it("changes ground only inside the marking, and keeps changing it until the banner stops saying so", () => {
+    let quakes = 0;
+    for (const map of maps) {
+      for (let seed = 1; seed <= 4; seed++) {
+        const run = new Host({ config: mapConfig(map, seed, "chaos"), mode: "local" });
+        run.disaster();
+        const sim = run.sim;
+        sim.disasters.activeIndex = sim.content.disasters.findIndex((d) => d.def.id === "earthquake");
+        sim.disasters.cx = sim.disasters.cx2 = sim.world.width >> 1;
+        sim.disasters.cy = (sim.world.height >> 1) - 30;
+        sim.disasters.cy2 = (sim.world.height >> 1) + 30;
+        sim.disasters.phaseUntil = sim.tick + 8;
+        run.step(4);
+        const tracker = new DisasterTracker(run.grid);
+        const look = () => tracker.update(run.state, sim.tick, run.snapshot, 0, false) as DisasterScene;
+        const inHit = new Set(look().zone.hit);
+        const before = sim.world.heights.slice();
+        run.to(sim.disasters.phaseUntil + 40);
+        const half = [...sim.world.heights].filter((h, c) => h !== before[c]).length;
+        expect(look().stage).toBe("lasting");
+        expect(look().zoneAlpha).toBe(1);
+        run.step(48);
+        const changed: number[] = [];
+        for (let c = 0; c < before.length; c++) if (sim.world.heights[c] !== before[c]) changed.push(c);
+        expect(changed.filter((c) => !inHit.has(c))).toEqual([]);
+        expect(changed.length).toBeGreaterThan(half);
+        quakes++;
+      }
+    }
+    expect(quakes).toBe(16);
+  }, 30_000);
 });
