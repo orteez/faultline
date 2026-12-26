@@ -12,7 +12,7 @@ const isHarmful = (e: Effect) =>
   e.kind === "damage" ||
   (e.kind === "status" && e.affects === "enemy") ||
   (e.kind === "terraform" && e.delta < 0) ||
-  e.kind === "setTerrain";
+  (e.kind === "setTerrain" && e.terrain !== "forest");
 
 /** Enemy position with the most value packed around it, among those in range. */
 function cluster(
