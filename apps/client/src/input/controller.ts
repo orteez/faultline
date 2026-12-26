@@ -6,8 +6,10 @@
  * Mouse:  LMB click = select (shift toggles, ctrl or double-click = all of that type on screen),
  *         LMB drag = box select (shift adds), RMB = smart order (ctrl+RMB = attack-move).
  * Keys:   1–9 recall (double-tap centres), Ctrl+1–9 assign, Shift+1–9 add, ` = whole army,
- *         H = stop, R / L = terraform raise / lower brush (LMB applies, RMB / Esc cancels).
+ *         A = arm Attack-Move (LMB issues Attack-Move / Attack, RMB or Esc cancels),
+ *         H = stop, R / L / T = terraform brush (LMB applies, RMB / Esc cancels).
  */
+import { UI } from "@faultline/art-tokens";
 import { CommandKind, NO_UNIT } from "@faultline/protocol";
 import { EntityType, SNAPSHOT_INTS, TICK_MS } from "@faultline/sim";
 import { Matrix4, type PerspectiveCamera, type Scene, Vector3 } from "three/webgpu";
@@ -38,6 +40,8 @@ const BRUSH_RADIUS = 1;
 const PICK_HEIGHT = 0.8;
 const MAX_LEVEL = 255;
 
+export const ATTACK_MOVE_PROMPT = "A-MOVE: Click target · Right-click/Esc to cancel";
+
 export interface InputDeps {
   canvas: HTMLCanvasElement;
   camera: PerspectiveCamera;
@@ -55,17 +59,47 @@ export interface InputDeps {
   onOrder?: (order: SmartOrder) => void;
   onTerraform?: (mode: "raise" | "lower" | "ramp") => void;
   onTerraformModeChange?: (mode: "off" | "raise" | "lower" | "ramp") => void;
+  onAttackMoveArmedChange?: (armed: boolean) => void;
 }
 
 export class InputController {
   readonly selection = new Selection();
   readonly groups = new ControlGroups();
-  /** Armed terraform brush mode: "off", "raise" (+1), "lower" (-1), or "ramp" (0). */
-  terraformMode: "off" | "raise" | "lower" | "ramp" = "off";
   /** Duration of the last selection query (projection + hit test), ms. */
   lastSelectMs = 0;
   /** Commands sent so far (for the HUD / tests). */
   ordersSent = 0;
+
+  private _terraformMode: "off" | "raise" | "lower" | "ramp" = "off";
+  private _attackMoveArmed = false;
+  private promptEl: HTMLElement | null = null;
+
+  /** Armed terraform brush mode: "off", "raise" (+1), "lower" (-1), or "ramp" (0). */
+  get terraformMode(): "off" | "raise" | "lower" | "ramp" {
+    return this._terraformMode;
+  }
+
+  set terraformMode(mode: "off" | "raise" | "lower" | "ramp") {
+    this._terraformMode = mode;
+    if (mode !== "off" && this._attackMoveArmed) {
+      this.disarmAttackMove();
+    }
+  }
+
+  /** True while classic `A + Left-Click` Attack-Move targeting is armed. */
+  get attackMoveArmed(): boolean {
+    return this._attackMoveArmed;
+  }
+
+  /** Active Attack-Move HUD prompt string when armed, or `null` otherwise. */
+  get attackMovePrompt(): string | null {
+    return this._attackMoveArmed ? ATTACK_MOVE_PROMPT : null;
+  }
+
+  /** Optional HUD prompt banner element (can be docked into `SelectionBar`). */
+  get promptElement(): HTMLElement | null {
+    return this.promptEl;
+  }
 
   /** Numeric delta for the armed terraform brush (+1 raise, -1 lower, 0 ramp/off). */
   get terraformDelta(): number {
@@ -95,7 +129,7 @@ export class InputController {
   constructor(deps: InputDeps) {
     this.d = deps;
     this.binds = deps.keybinds ?? DEFAULT_KEYBINDS;
-    this.overlay = new SelectionOverlay(deps.scene);
+    this.overlay = new SelectionOverlay(deps.scene, undefined, this.groundAt);
     const { info, sim } = deps;
     this.grid = {
       width: info.width,
@@ -103,6 +137,40 @@ export class InputController {
       cellSize: CELL_SIZE,
       maxTop: MAX_LEVEL * LEVEL_HEIGHT,
       topAt: (cx, cy) => sim.heights[cy * info.width + cx] * LEVEL_HEIGHT,
+    };
+    if (typeof document !== "undefined" && document.body) {
+      const prompt = document.createElement("div");
+      prompt.id = "attack-move-prompt";
+      prompt.textContent = ATTACK_MOVE_PROMPT;
+      Object.assign(prompt.style, {
+        position: "fixed",
+        bottom: "148px",
+        left: "50%",
+        transform: "translateX(-50%)",
+        zIndex: "21",
+        display: "none",
+        padding: "4px 11px",
+        borderRadius: "999px",
+        border: `1px solid ${UI.accent}`,
+        background: "rgb(15 20 32 / 92%)",
+        color: UI.accent,
+        font: "700 12px/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif",
+        pointerEvents: "none",
+        whiteSpace: "nowrap",
+      });
+      document.body.appendChild(prompt);
+      this.promptEl = prompt;
+    }
+    this.selection.onChange = () => {
+      if (!this._attackMoveArmed) return;
+      if (this.selection.size === 0) {
+        this.disarmAttackMove();
+        return;
+      }
+      this.refreshTables();
+      if (this.selectedMobile().length === 0) {
+        this.disarmAttackMove();
+      }
     };
     const c = deps.canvas;
     c.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -115,7 +183,7 @@ export class InputController {
 
   // ---------------------------------------------------------------- per frame
 
-  update(dt: number): void {
+  update(dt: number, reducedMotion = false): void {
     this.refreshTables();
     const { cur, prev } = this;
     const me = this.d.localPlayer;
@@ -123,6 +191,12 @@ export class InputController {
       const r = cur.row[id];
       return r >= 0 && cur.owner[r] === me;
     });
+    if (
+      this._attackMoveArmed &&
+      (this.d.isPowerActive?.() || this.terraformActive || !this.canCommand() || this.selectedMobile().length === 0)
+    ) {
+      this.disarmAttackMove();
+    }
     const ids = this.selection.ids;
     const alpha = Math.min(1, Math.max(0, (performance.now() - this.d.sim.curTime) / TICK_MS));
     this.overlay.setRings(ids.length, (i, out) => {
@@ -141,7 +215,7 @@ export class InputController {
       out[3] = cur.type[r];
       return true;
     });
-    this.overlay.update(dt);
+    this.overlay.update(dt, reducedMotion);
   }
 
   private groundAt = (x: number, z: number): number => {
@@ -259,6 +333,50 @@ export class InputController {
     return order;
   }
 
+  /** Arms classic `A + Left-Click` Attack-Move targeting when mobile units are selected. */
+  armAttackMove(): boolean {
+    if (this.d.isPowerActive?.() || this.terraformActive || !this.canCommand()) return false;
+    this.refreshTables();
+    if (this.selectedMobile().length === 0) return false;
+    if (this._attackMoveArmed) return true;
+    this._attackMoveArmed = true;
+    this.cancelDrag();
+    this.syncAttackMoveUi();
+    this.d.onAttackMoveArmedChange?.(true);
+    return true;
+  }
+
+  /** Disarms `A + Left-Click` Attack-Move targeting and restores the cursor/prompt. */
+  disarmAttackMove(): boolean {
+    if (!this._attackMoveArmed) return false;
+    this._attackMoveArmed = false;
+    this.syncAttackMoveUi();
+    this.d.onAttackMoveArmedChange?.(false);
+    return true;
+  }
+
+  /** Recalls control group `group` (`1..9`), optionally centring the camera on its live members. */
+  recallGroup(group: number, center = false): number[] {
+    this.refreshTables();
+    const ids = this.groups.recall(group, this.alive);
+    if (ids.length === 0) return ids;
+    this.selection.set(ids);
+    this.d.onSelect?.(this.selection.size);
+    if (center) this.centerOn(ids);
+    return ids;
+  }
+
+  private syncAttackMoveUi(): void {
+    if (this.promptEl) {
+      this.promptEl.style.display = this._attackMoveArmed ? "block" : "none";
+    }
+    if (this._attackMoveArmed) {
+      this.d.canvas.style.cursor = "crosshair";
+    } else if (!this.d.isPowerActive?.()) {
+      this.d.canvas.style.cursor = "";
+    }
+  }
+
   private canCommand(): boolean {
     return this.d.canCommand?.() ?? true;
   }
@@ -280,6 +398,7 @@ export class InputController {
 
   private onPointerDown(e: PointerEvent): void {
     if (this.d.isPowerActive?.()) {
+      this.disarmAttackMove();
       this.cancelDrag();
       return;
     }
@@ -289,12 +408,26 @@ export class InputController {
         this.d.onTerraformModeChange?.("off");
         return;
       }
+      if (this._attackMoveArmed) {
+        this.disarmAttackMove();
+        if (isAttackMoveModifier(e)) {
+          const [x, y] = this.local(e);
+          this.orderAt(x, y, true);
+        }
+        return;
+      }
       const [x, y] = this.local(e);
       this.orderAt(x, y, isAttackMoveModifier(e));
       return;
     }
     if (e.button !== 0) return;
     const [x, y] = this.local(e);
+    if (this._attackMoveArmed) {
+      this.disarmAttackMove();
+      this.cancelDrag();
+      this.orderAt(x, y, true);
+      return;
+    }
     if (this.terraformActive) {
       this.terraform(x, y);
       return;
@@ -305,6 +438,7 @@ export class InputController {
 
   private onPointerMove(e: PointerEvent): void {
     if (this.d.isPowerActive?.()) {
+      this.disarmAttackMove();
       this.cancelDrag();
       return;
     }
@@ -320,6 +454,7 @@ export class InputController {
 
   private onPointerUp(e: PointerEvent): void {
     if (this.d.isPowerActive?.()) {
+      this.disarmAttackMove();
       this.cancelDrag();
       return;
     }
@@ -365,8 +500,14 @@ export class InputController {
 
   private onKeyDown(e: KeyboardEvent): void {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    if (typeof HTMLSelectElement !== "undefined" && e.target instanceof HTMLSelectElement) return;
     const { action, group } = keyAction(e.code, this.binds);
     switch (action) {
+      case Action.AttackMove: {
+        if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+        this.armAttackMove();
+        return;
+      }
       case Action.Group: {
         e.preventDefault();
         if (e.repeat) return;
@@ -374,12 +515,7 @@ export class InputController {
         const verb = groupVerb(e);
         if (verb === GroupVerb.Assign) this.groups.assign(group, this.selection.ids);
         else if (verb === GroupVerb.Add) this.groups.add(group, this.selection.ids);
-        else {
-          const ids = this.groups.recall(group, this.alive);
-          if (ids.length === 0) return;
-          this.selection.set(ids);
-          if (this.keyTap.tap(e.code, performance.now())) this.centerOn(ids);
-        }
+        else this.recallGroup(group, this.keyTap.tap(e.code, performance.now()));
         return;
       }
       case Action.SelectArmy: {
@@ -393,6 +529,7 @@ export class InputController {
       }
       case Action.Stop: {
         if (e.ctrlKey || e.metaKey || e.altKey || !this.canCommand()) return;
+        this.refreshTables();
         const cmds = buildStopCommands(this.d.localPlayer, this.selectedMobile());
         if (cmds.length) this.d.sim.send(cmds);
         this.ordersSent += cmds.length;
@@ -408,10 +545,13 @@ export class InputController {
         return;
       case Action.Cancel:
         if (this.d.isPowerActive?.()) {
+          this.disarmAttackMove();
           this.cancelDrag();
           return;
         }
-        if (this.terraformActive) {
+        if (this._attackMoveArmed) {
+          this.disarmAttackMove();
+        } else if (this.terraformActive) {
           this.terraformMode = "off";
           this.d.onTerraformModeChange?.("off");
         } else this.selection.clear();

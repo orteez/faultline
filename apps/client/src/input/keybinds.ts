@@ -14,6 +14,7 @@ export const Action = {
   TerraformLower: 5,
   TerraformRamp: 6,
   Cancel: 7,
+  AttackMove: 8,
 } as const;
 export type Action = (typeof Action)[keyof typeof Action];
 
@@ -42,12 +43,14 @@ export const DEFAULT_KEYBINDS: Readonly<Record<string, Action>> = {
   KeyR: Action.TerraformRaise,
   KeyL: Action.TerraformLower,
   KeyT: Action.TerraformRamp,
+  KeyF: Action.AttackMove,
   Escape: Action.Cancel,
 };
 
 export const REBINDABLE_ACTIONS: readonly RebindableActionMeta[] = [
   { action: Action.SelectArmy, label: "Select Army", defaultCode: "Backquote" },
   { action: Action.Stop, label: "Stop Units", defaultCode: "KeyH" },
+  { action: Action.AttackMove, label: "Attack-Move", defaultCode: "KeyF" },
   { action: Action.TerraformRaise, label: "Raise Terrain", defaultCode: "KeyR" },
   { action: Action.TerraformLower, label: "Lower Terrain", defaultCode: "KeyL" },
   { action: Action.TerraformRamp, label: "Build Ramp", defaultCode: "KeyT" },

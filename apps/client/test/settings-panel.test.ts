@@ -69,6 +69,7 @@ describe("rebindAction", () => {
     expect(REBINDABLE_ACTIONS.map((a) => a.action)).toEqual([
       Action.SelectArmy,
       Action.Stop,
+      Action.AttackMove,
       Action.TerraformRaise,
       Action.TerraformLower,
       Action.TerraformRamp,
