@@ -1,5 +1,7 @@
+import { RELATION_COLORS, TEAM_COLORS, TEAM_PALETTE_IDS } from "@faultline/art-tokens";
+import { NEUTRAL_PLAYER } from "@faultline/sim";
 import { describe, expect, it } from "vitest";
-import { minimapToWorld, worldToMinimap } from "../src/ui/minimap.ts";
+import { minimapToWorld, ownerColor, worldToMinimap } from "../src/ui/minimap.ts";
 
 describe("minimap coordinate helpers", () => {
   const worldW = 256;
@@ -42,5 +44,17 @@ describe("minimap coordinate helpers", () => {
     expect(worldToMinimap(10, 10, worldW, worldH, 0)).toEqual([0, 0]);
     expect(minimapToWorld(10, 10, worldW, worldH, 0)).toEqual([0, 0]);
     expect(minimapToWorld(10, 10, 0, worldH, sizePx)).toEqual([0, 0]);
+  });
+});
+
+describe("ownerColor", () => {
+  it("gives what nobody owns the neutral colour in every palette, and players theirs", () => {
+    for (const id of TEAM_PALETTE_IDS) {
+      const palette = TEAM_COLORS[id];
+      expect(ownerColor(palette, NEUTRAL_PLAYER)).toBe(RELATION_COLORS.neutral);
+      expect(palette).not.toContain(ownerColor(palette, NEUTRAL_PLAYER));
+      expect(palette.map((_, slot) => ownerColor(palette, slot))).toEqual([...palette]);
+      expect(ownerColor(palette, palette.length)).toBe(palette[0]);
+    }
   });
 });

@@ -2,10 +2,20 @@
  * Tactical bottom-left minimap rendered onto a 2D `<canvas>` with an offscreen terrain buffer.
  * Coordinate conversion helpers are exported separately so unit tests stay DOM-free.
  */
-import { BIOMES, type BiomeId, hexToRgb, type Rgb, TEAM_COLORS, type TeamPaletteId, UI } from "@faultline/art-tokens";
+import {
+  BIOMES,
+  type BiomeId,
+  hexToRgb,
+  RELATION_COLORS,
+  type Rgb,
+  TEAM_COLORS,
+  type TeamPaletteId,
+  UI,
+} from "@faultline/art-tokens";
 import {
   EntityType,
   type MatchStatePayload,
+  NEUTRAL_PLAYER,
   NO_ENTITY,
   SNAPSHOT_HEADER,
   SNAPSHOT_STRIDE,
@@ -46,6 +56,11 @@ function clamp(v: number, min: number, max: number): number {
 
 function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+}
+
+/** The colour of an owner's dot: slots beyond the palette wrap, and what nobody owns is neutral. */
+export function ownerColor(palette: readonly string[], owner: number): string {
+  return owner === NEUTRAL_PLAYER ? RELATION_COLORS.neutral : (palette[owner % palette.length] ?? UI.text);
 }
 
 /** Projects world coordinates (metres) onto minimap pixel coordinates, clamped to `[0, sizePx]`. */
@@ -316,7 +331,7 @@ export class Minimap {
       const wx = (snapshot[o + SnapField.X] ?? 0) / 65536;
       const wz = (snapshot[o + SnapField.Y] ?? 0) / 65536;
       const [px, py] = worldToMinimap(wx, wz, this.worldW, this.worldH, size);
-      const color = teamPalette[owner % teamPalette.length] ?? UI.text;
+      const color = ownerColor(teamPalette, owner);
 
       if (type === EntityType.Hub) {
         ctx.fillStyle = color;

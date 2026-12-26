@@ -6,11 +6,12 @@
  * (`0.55` while under construction), and team colour from `@faultline/art-tokens`.
  * Only the used prefix of each instance buffer is uploaded.
  */
-import { BIOMES, TEAM_COLORS, type TeamPaletteId } from "@faultline/art-tokens";
+import { BIOMES, RELATION_COLORS, TEAM_COLORS, type TeamPaletteId } from "@faultline/art-tokens";
 import { BUILDINGS, UNITS } from "@faultline/content";
 import {
   EntityType,
   MAX_ENTITIES,
+  NEUTRAL_PLAYER,
   NO_ENTITY,
   SNAPSHOT_HEADER,
   SNAPSHOT_STRIDE,
@@ -143,9 +144,9 @@ function resolveArchetype(type: number, def: number): number {
   }
 }
 
-/** Linear-RGB team colours (player slot → rgb), wrapped for slots beyond the palette. */
+/** Linear-RGB team colours by player slot, then the neutral colour. `colorSlot` finds an owner's place. */
 export function teamColorsLinear(palette: TeamPaletteId = "default"): Float32Array {
-  const hexes = TEAM_COLORS[palette];
+  const hexes = [...TEAM_COLORS[palette], RELATION_COLORS.neutral];
   const out = new Float32Array(hexes.length * 3);
   const c = new Color();
   hexes.forEach((h, i) => {
@@ -155,6 +156,12 @@ export function teamColorsLinear(palette: TeamPaletteId = "default"): Float32Arr
     out[i * 3 + 2] = c.b;
   });
   return out;
+}
+
+/** An owner's place in `teamColorsLinear`: slots beyond the palette wrap, and what nobody owns is neutral. */
+export function colorSlot(owner: number, teamRgb: Float32Array): number {
+  const teams = teamRgb.length / 3 - 1;
+  return owner === NEUTRAL_PLAYER ? teams : ((owner % teams) + teams) % teams;
 }
 
 /** World-space ground height (m) at world x/z (m). */
@@ -318,7 +325,6 @@ export class UnitsRenderer {
     const blob = this.blobs.instanceMatrix.array as Float32Array;
     let blobs = 0;
     const team = this.teamRgb;
-    const teams = team.length / 3;
     for (let b = 0; b < this.meshes.length; b++) {
       const mesh = this.meshes[b] as InstancedMesh;
       const count = buckets.counts[b] as number;
@@ -355,7 +361,7 @@ export class UnitsRenderer {
         if (this.blobsOn && blobs < MAX_ENTITIES)
           writeBlob(blob, blobs++, this.blobRadii[b] as number, x, ground(x, z), z);
         const owner = cur[o + SnapField.Owner] as number;
-        const t = ((owner % teams) + teams) % teams;
+        const t = colorSlot(owner, team);
         col[k * 3] = team[t * 3] as number;
         col[k * 3 + 1] = team[t * 3 + 1] as number;
         col[k * 3 + 2] = team[t * 3 + 2] as number;
@@ -386,7 +392,7 @@ export class UnitsRenderer {
           writeBlob(blob, blobs++, this.blobRadii[b] as number, x, y, z);
         }
         const owner = cur[o + SnapField.Owner] as number;
-        const t = ((owner % teams) + teams) % teams;
+        const t = colorSlot(owner, team);
         col[k * 3] = team[t * 3] as number;
         col[k * 3 + 1] = team[t * 3 + 1] as number;
         col[k * 3 + 2] = team[t * 3 + 2] as number;

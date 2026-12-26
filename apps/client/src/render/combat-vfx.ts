@@ -35,7 +35,7 @@ import {
   Vector3,
 } from "three/webgpu";
 import type { EntityInterpolator } from "./interpolation.ts";
-import { type GroundSampler, teamColorsLinear } from "./units-renderer.ts";
+import { colorSlot, type GroundSampler, teamColorsLinear } from "./units-renderer.ts";
 
 export const TRACER_FIRE_INTERVAL_S = 0.35;
 export const TRACER_LIFETIME_S = 0.18;
@@ -494,7 +494,6 @@ export class CombatVfx {
     const matArr = this.tracerMesh.instanceMatrix.array as Float32Array;
     const colArr = this.tracerColorAttr.array as Float32Array;
     const team = this.teamRgb;
-    const teams = team.length / 3;
     const invLife = pool.lifetimeSec > 0 ? 1 / pool.lifetimeSec : 1;
 
     let count = 0;
@@ -524,7 +523,7 @@ export class CombatVfx {
       this.mat.toArray(matArr, count * 16);
 
       const owner = pool.owner[i] as number;
-      const teamIdx = ((owner % teams) + teams) % teams;
+      const teamIdx = colorSlot(owner, team);
       const ci = count * 3;
       colArr[ci] = Math.min(1, (team[teamIdx * 3] as number) * 1.15 + 0.18);
       colArr[ci + 1] = Math.min(1, (team[teamIdx * 3 + 1] as number) * 1.15 + 0.18);
@@ -542,7 +541,6 @@ export class CombatVfx {
 
   private updateObjectives(matchState: MatchStatePayload | null, ground: GroundSampler): void {
     const team = this.teamRgb;
-    const teams = team.length / 3;
 
     // Control points.
     const cps = matchState?.controlPoints;
@@ -567,7 +565,7 @@ export class CombatVfx {
       const owned = cp.ownerTeam >= 0 && cp.ownerTeam < 255;
 
       if (owned) {
-        const ti = ((cp.ownerTeam % teams) + teams) % teams;
+        const ti = colorSlot(cp.ownerTeam, team);
         vis.ringMat.color.setRGB(team[ti * 3] as number, team[ti * 3 + 1] as number, team[ti * 3 + 2] as number);
         vis.spireMat.color.setRGB(team[ti * 3] as number, team[ti * 3 + 1] as number, team[ti * 3 + 2] as number);
       } else {
@@ -586,7 +584,7 @@ export class CombatVfx {
       if (pct > 0) {
         const progTeam = cp.capTeam >= 0 && cp.capTeam < 255 ? cp.capTeam : cp.ownerTeam;
         if (progTeam >= 0 && progTeam < 255) {
-          const ti = ((progTeam % teams) + teams) % teams;
+          const ti = colorSlot(progTeam, team);
           vis.progressMat.color.setRGB(team[ti * 3] as number, team[ti * 3 + 1] as number, team[ti * 3 + 2] as number);
         } else {
           vis.progressMat.color.copy(this.neutralColor);
