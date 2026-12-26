@@ -203,24 +203,24 @@ describe("Sim v6 faction mechanics (v0.4)", () => {
     simVex.step();
     expect(simVex.world.entities.burrowed[vSwarm]).toBe(1);
 
-    // Advance both sims through tick 5 when both shooters fire (ballistic 10 * 100% vs infantry = 10).
+    // Advance both sims until the shots fired on tick 5 land, two ticks later (ballistic 10 * 100% vs infantry = 10).
     const vHpBefore = simVex.world.entities.hp[vSwarm];
     const mHpBefore = simMara.world.entities.hp[mSwarm];
-    while (simVex.tick <= 5) simVex.step();
-    while (simMara.tick <= 5) simMara.step();
+    while (simVex.tick <= 7) simVex.step();
+    while (simMara.tick <= 7) simMara.step();
     expect(vHpBefore - simVex.world.entities.hp[vSwarm]).toBe(8);
     expect(mHpBefore - simMara.world.entities.hp[mSwarm]).toBe(10);
-    // Taking damage at tick 5 unburrows Vex infantry for 60 ticks.
-    expect(simVex.world.entities.lastHit[vSwarm]).toBe(5);
+    // Taking damage at tick 7 unburrows Vex infantry for 60 ticks.
+    expect(simVex.world.entities.lastHit[vSwarm]).toBe(7);
     expect(simVex.world.entities.burrowed[vSwarm]).toBe(0);
 
-    // Remove the attacker and verify re-burrow happens at lastHit + 60 (tick 65).
+    // Remove the attacker and verify re-burrow happens at lastHit + 60 (tick 67).
     removeEntity(simVex, vShooter, -1);
-    while (simVex.tick < 65) {
+    while (simVex.tick < 67) {
       simVex.step();
       expect(simVex.world.entities.burrowed[vSwarm]).toBe(0);
     }
-    // Step tick 65 (movementSystem sees tick === lastHit + 60).
+    // Step tick 67 (movementSystem sees tick === lastHit + 60).
     simVex.step();
     expect(simVex.world.entities.burrowed[vSwarm]).toBe(1);
     expect(hashDump(dumpState(simVex))).toBe(simVex.stateHash());

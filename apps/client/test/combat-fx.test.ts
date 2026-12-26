@@ -37,6 +37,7 @@ import {
 import { CombatVfx, MAX_TRACERS } from "../src/render/combat-vfx.ts";
 import { FogView } from "../src/render/fog-view.ts";
 import { EntityInterpolator } from "../src/render/interpolation.ts";
+import type { ShotEvent } from "../src/render/shot-feed.ts";
 
 interface Entity {
   id: number;
@@ -319,31 +320,40 @@ describe("reduced motion", () => {
 });
 
 describe("shots", () => {
-  const engaged = () =>
-    snapshot(1, [
-      { id: 1, owner: 0, def: unit("vg_rocket_team"), x: 10, z: 10, targetId: 2 },
-      { id: 2, owner: 1, x: 24, z: 10 },
-    ]);
-  const fire = (shown: Int32Array) => {
+  const shot: ShotEvent = {
+    type: "shot",
+    attacker: 1,
+    attackerType: EntityType.Unit,
+    def: unit("vg_rocket_team"),
+    player: 1,
+    x: 10 * 65536,
+    y: 10 * 65536,
+    toX: 24 * 65536,
+    toY: 10 * 65536,
+    target: 2,
+    lobbed: false,
+    flightTicks: 6,
+  };
+  const drawn = (sees: () => boolean) => {
     const vfx = new CombatVfx(new Scene());
-    const shots: number[][] = [];
-    vfx.onShot = (...args) => shots.push(args);
+    vfx.fire(shot, 1, () => 0);
+    const empty = new Int32Array(SNAPSHOT_INTS);
     const interp = new EntityInterpolator();
-    interp.update(shown, shown, 1);
-    vfx.update(0.05, shown, interp, () => 0, null);
-    return shots;
+    interp.update(empty, empty, 1);
+    vfx.update(0.05, empty, interp, () => 0, null, undefined, 4, sees);
+    return vfx;
   };
 
-  it("announces a shot the player can see, from the attacker to the target", () => {
-    const shots = fire(engaged());
-    expect(shots).toHaveLength(1);
+  it("leaves from the end of the barrel, towards the target", () => {
+    const vfx = drawn(() => true);
     // The muzzle is a little way towards the target.
-    expect(shots[0]?.[2]).toBeCloseTo(10.6);
-    expect(shots[0]?.[5]).toBe(24);
+    expect(vfx.muzzle.x).toBeCloseTo(10.6);
+    expect(vfx.tracers.x1[0]).toBe(24);
+    expect(vfx.tracerMesh.count).toBe(1);
   });
 
-  it("announces nothing when fog hides the target or the attacker", () => {
-    expect(fire(darkFog().filter(engaged(), new Int32Array(SNAPSHOT_INTS)))).toEqual([]);
+  it("is not drawn over ground the player cannot see", () => {
+    expect(drawn(() => false).tracerMesh.visible).toBe(false);
   });
 
   it("colours hits by damage type, and bursts explosive ones wider", () => {

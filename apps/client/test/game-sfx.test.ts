@@ -229,7 +229,8 @@ describe("GameSfx", () => {
     const snapshot = new Int32Array(64);
     sfx.frame({ dt: 0.016, nowMs: now, listener: HERE, all: snapshot, sees: () => true });
     for (let i = 0; i < 600; i++) {
-      sfx.shot(EntityType.Unit, i % UNITS.length, (i % 40) - 20, 1, 0, 0, 1, (i % 30) - 15);
+      sfx.shot(EntityType.Unit, i % UNITS.length, (i % 40) - 20, 0);
+      sfx.impact(EntityType.Unit, i % UNITS.length, 0, (i % 30) - 15, i % 7 === 0);
       now += 0.4;
     }
     const sounding = fake.oneShots().filter((s) => s.started && !s.stopped).length;
@@ -246,11 +247,12 @@ describe("GameSfx", () => {
     const snapshot = new Int32Array(64);
     const frame = () => sfx.frame({ dt: 0.016, nowMs: now, listener: HERE, all: snapshot, sees: () => true });
     frame();
-    sfx.shot(EntityType.Unit, 0, 900, 0, 900, 900, 0, 900);
+    sfx.shot(EntityType.Unit, 0, 900, 900);
+    sfx.impact(EntityType.Unit, 0, 900, 900, true);
     expect(fake.oneShots()).toHaveLength(0);
     now += 5000;
     frame();
-    sfx.shot(EntityType.Unit, 0, 0, 0, 0, 0, 0, 0);
+    sfx.shot(EntityType.Unit, 0, 0, 0);
     expect(fake.oneShots()).toHaveLength(0);
   });
 
@@ -264,7 +266,7 @@ describe("GameSfx", () => {
     sfx.frame({ dt: 0.1, nowMs: now, listener: HERE, all: snapshot, sees: () => true });
     now += 900;
     // The shots of the next slow frame arrive before that frame is reported.
-    sfx.shot(EntityType.Unit, 0, 0, 0, 0, 0, 0, 0);
+    sfx.shot(EntityType.Unit, 0, 0, 0);
     expect(fake.oneShots().length).toBeGreaterThan(0);
   });
 });

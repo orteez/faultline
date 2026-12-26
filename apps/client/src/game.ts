@@ -45,7 +45,7 @@ import { FrameClock } from "./perf/frame-clock.ts";
 import { FrameStats } from "./perf/frame-stats.ts";
 import { PerfHud } from "./perf/perf-hud.ts";
 import { CombatFx } from "./render/combat-fx.ts";
-import { CombatVfx } from "./render/combat-vfx.ts";
+import { CombatVfx, impactLift } from "./render/combat-vfx.ts";
 import { DisasterTracker } from "./render/disaster-zone.ts";
 import { HealthBars } from "./render/health-bars.ts";
 import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpolation.ts";
@@ -61,6 +61,7 @@ import {
   qualityFromUrl,
   watchPixelRatio,
 } from "./render/quality.ts";
+import { type ImpactEvent, type ShotEvent, ShotFeed } from "./render/shot-feed.ts";
 import { TerraformGhost } from "./render/terraform-ghost.ts";
 import { TerraformJuice } from "./render/terraform-juice.ts";
 import { TerrainRenderer } from "./render/terrain-renderer.ts";
@@ -385,13 +386,25 @@ export async function startGame(
       return sim.terrain[cz * info.width + cx] === TerrainType.Water;
     },
   });
-  combatVfx.onShot = (type, def, x0, y0, z0, x1, y1, z1, id) => {
-    const shot = projectileFor(type, def);
-    combatFx.shot(shot.damage, shot.heavy, x0, y0, z0);
-    units.fire(id);
-    gameSfx.shot(type, def, x0, y0, z0, x1, y1, z1);
+  // Shots are the sim's: it says when each leaves and when it lands.
+  const shots = new ShotFeed();
+  const onShot = (event: ShotEvent, firedTick: number): void => {
+    combatVfx.fire(event, firedTick, groundAt);
+    const m = combatVfx.muzzle;
+    if (!fog.isAlly(event.player) && !fog.seesPoint(m.x, m.z)) return;
+    const look = projectileFor(event.attackerType, event.def);
+    combatFx.shot(look.damage, look.heavy, m.x, m.y, m.z);
+    units.fire(event.attacker);
+    gameSfx.shot(event.attackerType, event.def, m.x, m.z);
   };
-  combatVfx.onImpact = combatFx.hit;
+  const onImpact = (event: ImpactEvent): void => {
+    const x = event.x / 65536;
+    const z = event.y / 65536;
+    if (!fog.seesPoint(x, z)) return;
+    const look = projectileFor(event.attackerType, event.def);
+    combatFx.hit(look, x, groundAt(x, z) + impactLift(event.air, event.lobbed), z);
+    gameSfx.impact(event.attackerType, event.def, x, z, event.lobbed);
+  };
 
   // ---------------------------------------------------------------- input + minimap
   const input = new InputController({
@@ -523,9 +536,11 @@ export async function startGame(
   });
   const heightGrid = { width: info.width, height: info.height, heights: sim.heights };
 
-  sim.onEvents = (events) => {
+  sim.onEvents = (events, tick) => {
+    shots.push(tick, events);
     feedback.events(events);
     for (const ev of events) {
+      if (ev.type === "shot" || ev.type === "impact") continue;
       if (ev.type === "earthworks") {
         // Dust follows the sweep: at both ends of the slice. Disasters (no player) are public.
         const ally = ev.player === NEUTRAL_PLAYER || fog.isAlly(ev.player);
@@ -1226,6 +1241,7 @@ export async function startGame(
     disasters.reset();
     terrain.settle(now);
     minimap.refreshTerrain(sim.heights, sim.terrain, sim.flags);
+    shots.clear();
     combatVfx.clearTracers();
     combatFx.clear();
     units.reset();
@@ -1284,7 +1300,19 @@ export async function startGame(
     units.update(shown, interp, groundAt, dt);
     healthBars.update(shown, interp, groundAt, input.selection, camera.quaternion, units.tops);
     coverHint.update(unitsInCover(shown, new Set(input.selection.ids), sim.terrain, info.width));
-    combatVfx.update(dt, shown, interp, groundAt, shownState, settings.teamPalette);
+    const fromTick = pair.from[0] as number;
+    const drawnTick = fromTick + pair.alpha * ((pair.to[0] as number) - fromTick);
+    shots.drain(pair.to[0] as number, onShot, onImpact);
+    combatVfx.update(
+      dt,
+      shown,
+      interp,
+      groundAt,
+      shownState,
+      settings.teamPalette,
+      drawnTick,
+      (player, x, z) => fog.isAlly(player) || fog.seesPoint(x, z),
+    );
     combatFx.update({
       dt,
       all: pair.to,
@@ -1325,8 +1353,6 @@ export async function startGame(
       hover: hoverCell,
     });
     matchHud.update(sim.matchState, now);
-    const fromTick = pair.from[0] as number;
-    const drawnTick = fromTick + pair.alpha * ((pair.to[0] as number) - fromTick);
     // A match the relay ended gets no newer state to clear a disaster with.
     const disasterState = session?.matchEnd ? null : sim.matchState;
     const disaster = disasters.update(disasterState, drawnTick, shown, now, rts.settings.reducedMotion);

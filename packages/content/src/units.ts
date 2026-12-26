@@ -26,6 +26,7 @@ export const UNITS: readonly UnitDef[] = [
     rangeM: 18,
     sightM: 26,
     speedCmps: 450,
+    shotSpeedMps: 120,
     traits: ["capturer"],
   },
   {
@@ -46,6 +47,8 @@ export const UNITS: readonly UnitDef[] = [
     rangeM: 22,
     sightM: 26,
     speedCmps: 420,
+    shotSpeedMps: 50,
+    splashRadiusM: 2,
   },
   {
     id: "vg_dozer",
@@ -85,6 +88,7 @@ export const UNITS: readonly UnitDef[] = [
     rangeM: 16,
     sightM: 40,
     speedCmps: 900,
+    shotSpeedMps: 120,
   },
   {
     id: "vg_hammer_tank",
@@ -104,6 +108,8 @@ export const UNITS: readonly UnitDef[] = [
     rangeM: 24,
     sightM: 28,
     speedCmps: 500,
+    shotSpeedMps: 80,
+    splashRadiusM: 2,
   },
   {
     id: "vg_flak_walker",
@@ -123,6 +129,7 @@ export const UNITS: readonly UnitDef[] = [
     rangeM: 28,
     sightM: 32,
     speedCmps: 450,
+    shotSpeedMps: 160,
     traits: ["antiAirOnly"],
   },
   {
@@ -143,6 +150,7 @@ export const UNITS: readonly UnitDef[] = [
     rangeM: 20,
     sightM: 34,
     speedCmps: 800,
+    shotSpeedMps: 140,
     traits: ["flying"],
   },
   {
@@ -163,6 +171,8 @@ export const UNITS: readonly UnitDef[] = [
     rangeM: 60,
     sightM: 24,
     speedCmps: 350,
+    shotSpeedMps: 26,
+    splashRadiusM: 6,
     traits: ["makesCraters"],
   },
   {
@@ -183,6 +193,8 @@ export const UNITS: readonly UnitDef[] = [
     rangeM: 30,
     sightM: 36,
     speedCmps: 300,
+    shotSpeedMps: 70,
+    splashRadiusM: 4,
     maxAlive: 1,
     traits: ["flattensForest"],
   },
@@ -205,6 +217,7 @@ export const UNITS: readonly UnitDef[] = [
     rangeM: 16,
     sightM: 26,
     speedCmps: 480,
+    shotSpeedMps: 80,
     traits: ["capturer"],
   },
   {
@@ -225,6 +238,7 @@ export const UNITS: readonly UnitDef[] = [
     rangeM: 22,
     sightM: 26,
     speedCmps: 440,
+    shotSpeedMps: 50,
   },
   {
     id: "vd_burrow_beetle",
@@ -264,6 +278,7 @@ export const UNITS: readonly UnitDef[] = [
     rangeM: 14,
     sightM: 42,
     speedCmps: 950,
+    shotSpeedMps: 90,
   },
   {
     id: "vd_carapace",
@@ -283,6 +298,7 @@ export const UNITS: readonly UnitDef[] = [
     rangeM: 24,
     sightM: 28,
     speedCmps: 520,
+    shotSpeedMps: 70,
   },
   {
     id: "vd_spore_walker",
@@ -302,6 +318,7 @@ export const UNITS: readonly UnitDef[] = [
     rangeM: 30,
     sightM: 32,
     speedCmps: 430,
+    shotSpeedMps: 100,
     traits: ["antiAirOnly"],
   },
   {
@@ -322,6 +339,7 @@ export const UNITS: readonly UnitDef[] = [
     rangeM: 20,
     sightM: 36,
     speedCmps: 850,
+    shotSpeedMps: 140,
     traits: ["flying"],
   },
   {
@@ -342,6 +360,8 @@ export const UNITS: readonly UnitDef[] = [
     rangeM: 60,
     sightM: 24,
     speedCmps: 360,
+    shotSpeedMps: 26,
+    splashRadiusM: 6,
     traits: ["makesCraters"],
   },
   {
@@ -362,6 +382,7 @@ export const UNITS: readonly UnitDef[] = [
     rangeM: 30,
     sightM: 36,
     speedCmps: 320,
+    shotSpeedMps: 60,
     maxAlive: 1,
     traits: ["swimsFloods"],
   },

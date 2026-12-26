@@ -15,7 +15,6 @@ import {
   NO_ENTITY,
   SNAPSHOT_HEADER,
   SNAPSHOT_STRIDE,
-  SnapEntityFlag,
   SnapField,
   SWEEP_STEP_TICKS,
 } from "@faultline/sim";
@@ -40,11 +39,10 @@ import {
 } from "three/webgpu";
 import type { EntityInterpolator } from "./interpolation.ts";
 import { type Projectile, projectileFor } from "./projectiles.ts";
+import type { ShotEvent } from "./shot-feed.ts";
 import { colorSlot, type GroundSampler, teamColorsLinear } from "./units-renderer.ts";
 
-export const TRACER_FIRE_INTERVAL_S = 0.35;
-export const TRACER_LIFETIME_S = 0.18;
-export const MAX_TRACERS = 128;
+export const MAX_TRACERS = 160;
 export const MAX_CONTROL_POINTS = 5;
 export const MAX_PADS = 16;
 export const MAX_TELEGRAPHS = 16;
@@ -88,20 +86,12 @@ export function leaderSignatureHex(leaderId: string): string {
   return FALLBACK_SIGNATURE_HEX;
 }
 
-export interface TracerPoolOptions {
-  capacity?: number;
-  fireIntervalSec?: number;
-  lifetimeSec?: number;
-  maxAttackerId?: number;
-}
-
 /**
- * Allocation-free ring pool of active combat tracers with per-attacker fire throttling.
+ * The shots being drawn. The sim says where each one is going and for how long; positions are metres, `start` and
+ * `flight` are in ticks on the drawn clock.
  */
 export class TracerPool {
   readonly capacity: number;
-  readonly fireIntervalSec: number;
-  readonly lifetimeSec: number;
   readonly active: Uint8Array;
   readonly x0: Float32Array;
   readonly y0: Float32Array;
@@ -109,80 +99,57 @@ export class TracerPool {
   readonly x1: Float32Array;
   readonly y1: Float32Array;
   readonly z1: Float32Array;
-  readonly age: Float32Array;
+  readonly start: Float32Array;
+  readonly flight: Float32Array;
   readonly owner: Uint8Array;
-  /** Seconds in flight, height of the arc (m), and what fired it. */
-  readonly life: Float32Array;
   readonly arc: Float32Array;
+  /** The entity a direct shot follows; NO_ENTITY for a shell, which goes where it was aimed. */
+  readonly target: Int32Array;
   readonly shot: (Projectile | null)[];
   activeCount = 0;
 
-  private readonly lastFireAt: Float32Array;
   private cursor = 0;
-  private clock = 0;
 
-  constructor(opts: TracerPoolOptions = {}) {
-    this.capacity = Math.max(1, opts.capacity ?? MAX_TRACERS);
-    this.fireIntervalSec = opts.fireIntervalSec ?? TRACER_FIRE_INTERVAL_S;
-    this.lifetimeSec = opts.lifetimeSec ?? TRACER_LIFETIME_S;
-    const maxAttackerId = Math.max(1, opts.maxAttackerId ?? MAX_ENTITIES);
-
-    this.active = new Uint8Array(this.capacity);
-    this.x0 = new Float32Array(this.capacity);
-    this.y0 = new Float32Array(this.capacity);
-    this.z0 = new Float32Array(this.capacity);
-    this.x1 = new Float32Array(this.capacity);
-    this.y1 = new Float32Array(this.capacity);
-    this.z1 = new Float32Array(this.capacity);
-    this.age = new Float32Array(this.capacity);
-    this.owner = new Uint8Array(this.capacity);
-    this.life = new Float32Array(this.capacity);
-    this.arc = new Float32Array(this.capacity);
-    this.shot = new Array<Projectile | null>(this.capacity).fill(null);
-    this.lastFireAt = new Float32Array(maxAttackerId).fill(Number.NEGATIVE_INFINITY);
+  constructor(capacity = MAX_TRACERS) {
+    this.capacity = Math.max(1, capacity);
+    const n = this.capacity;
+    this.active = new Uint8Array(n);
+    this.x0 = new Float32Array(n);
+    this.y0 = new Float32Array(n);
+    this.z0 = new Float32Array(n);
+    this.x1 = new Float32Array(n);
+    this.y1 = new Float32Array(n);
+    this.z1 = new Float32Array(n);
+    this.start = new Float32Array(n);
+    this.flight = new Float32Array(n);
+    this.owner = new Uint8Array(n);
+    this.arc = new Float32Array(n);
+    this.target = new Int32Array(n);
+    this.shot = new Array<Projectile | null>(n).fill(null);
   }
 
-  /** Advance tracer ages and expire finished ones, telling `onArrive` the slot of each. */
-  advance(dt: number, onArrive?: (slot: number) => void): void {
-    const safeDt = dt > 0 && Number.isFinite(dt) ? dt : 0;
-    this.clock += safeDt;
-    let alive = 0;
-    for (let i = 0; i < this.capacity; i++) {
-      if (this.active[i] === 0) continue;
-      const nextAge = (this.age[i] as number) + safeDt;
-      if (nextAge >= (this.life[i] as number)) {
-        this.active[i] = 0;
-        this.age[i] = 0;
-        onArrive?.(i);
-      } else {
-        this.age[i] = nextAge;
-        alive++;
-      }
-    }
-    this.activeCount = alive;
-  }
-
-  /** Attempts to spawn a tracer for `attackerId`; returns false if throttled. */
-  tryFire(
-    attackerId: number,
+  /** A full pool drops a bolt before a shell: the shell is what a player dodges. */
+  add(
     x0: number,
     y0: number,
     z0: number,
     x1: number,
     y1: number,
     z1: number,
+    start: number,
+    flight: number,
     owner: number,
-    shot: Projectile | null = null,
-  ): boolean {
-    if (attackerId >= 0 && attackerId < this.lastFireAt.length) {
-      const interval = shot?.intervalSec ?? this.fireIntervalSec;
-      if (this.clock - (this.lastFireAt[attackerId] as number) < interval - 1e-4) {
-        return false;
+    target: number,
+    shot: Projectile,
+  ): number {
+    let slot = this.cursor;
+    for (let k = 0; k < this.capacity; k++) {
+      const i = (this.cursor + k) % this.capacity;
+      if (this.active[i] === 0 || (this.arc[i] as number) === 0 || k === this.capacity - 1) {
+        slot = i;
+        break;
       }
-      this.lastFireAt[attackerId] = this.clock;
     }
-
-    const slot = this.cursor;
     this.cursor = (slot + 1) % this.capacity;
     if (this.active[slot] === 0) this.activeCount++;
     this.active[slot] = 1;
@@ -192,23 +159,35 @@ export class TracerPool {
     this.x1[slot] = x1;
     this.y1[slot] = y1;
     this.z1[slot] = z1;
-    this.age[slot] = 0;
+    this.start[slot] = start;
+    this.flight[slot] = Math.max(1, flight);
     this.owner[slot] = owner & 0xff;
-    const dist = Math.hypot(x1 - x0, y1 - y0, z1 - z0);
-    this.life[slot] = shot
-      ? Math.min(shot.maxSec, Math.max(shot.minSec, shot.minSec + dist / shot.speed))
-      : this.lifetimeSec;
-    this.arc[slot] = shot ? Math.min(14, dist * shot.arc) : 0;
+    this.target[slot] = target;
+    this.arc[slot] = Math.min(14, Math.hypot(x1 - x0, y1 - y0, z1 - z0) * shot.arc);
     this.shot[slot] = shot;
-    return true;
+    return slot;
+  }
+
+  /** How far along shot `i` is at `tick`, 0..1. */
+  progress(i: number, tick: number): number {
+    return Math.min(1, Math.max(0, (tick - (this.start[i] as number)) / (this.flight[i] as number)));
+  }
+
+  /** Forgets the shots that have arrived by `tick`, and those from a time the match has been rewound past. */
+  expire(tick: number): void {
+    let alive = 0;
+    for (let i = 0; i < this.capacity; i++) {
+      if (this.active[i] === 0) continue;
+      const age = tick - (this.start[i] as number);
+      if (age >= (this.flight[i] as number) || age < -5) this.active[i] = 0;
+      else alive++;
+    }
+    this.activeCount = alive;
   }
 
   clear(): void {
     this.active.fill(0);
-    this.age.fill(0);
-    this.lastFireAt.fill(Number.NEGATIVE_INFINITY);
     this.cursor = 0;
-    this.clock = 0;
     this.activeCount = 0;
   }
 }
@@ -305,26 +284,25 @@ interface TelegraphVisual {
 }
 
 /** A tracer left an attacker: its type and def, the muzzle, and the point it flies to. */
-export type ShotListener = (
-  type: number,
-  def: number,
-  x0: number,
-  y0: number,
-  z0: number,
-  x1: number,
-  y1: number,
-  z1: number,
-  attackerId: number,
-) => void;
+/** Height of a hit above the ground: on a flyer, on the ground under a shell, and on a hull or body. */
+const AIR_LIFT = 3.6;
+const SHELL_LIFT = 0.3;
+const HIT_LIFT = 0.9;
 
-/** A projectile reached (x, y, z). */
-export type ImpactListener = (shot: Projectile, x: number, y: number, z: number) => void;
+export function impactLift(air: boolean, lobbed: boolean): number {
+  return air ? AIR_LIFT : lobbed ? SHELL_LIFT : HIT_LIFT;
+}
+
+/** Whether the player sees what `owner`'s weapon does at (x, z). */
+export type Sees = (owner: number, x: number, z: number) => boolean;
+
+const seesAll: Sees = () => true;
 
 export class CombatVfx {
   /** Called for each tracer as it is fired, so for shots between entities in the snapshot only. */
-  onShot: ShotListener | null = null;
-  onImpact: ImpactListener | null = null;
-  readonly tracers = new TracerPool({ capacity: MAX_TRACERS });
+  readonly tracers = new TracerPool(MAX_TRACERS);
+  /** Where the last shot fired left from. */
+  readonly muzzle = { x: 0, y: 0, z: 0 };
   readonly tracerMesh: InstancedMesh;
   readonly padMesh: InstancedMesh;
   readonly controlPoints: ControlPointVisual[] = [];
@@ -543,6 +521,8 @@ export class CombatVfx {
     ground: GroundSampler,
     matchState: MatchStatePayload | null,
     teamPalette?: TeamPaletteId,
+    drawnTick = snapshot[0] as number,
+    sees: Sees = seesAll,
   ): void {
     const safeDt = dt > 0 && Number.isFinite(dt) ? dt : 0;
     this.elapsedSec += safeDt;
@@ -552,12 +532,48 @@ export class CombatVfx {
       this.teamRgb = teamColorsLinear(teamPalette);
     }
 
-    this.updateTracers(safeDt, snapshot, interp, ground);
+    this.updateTracers(snapshot, interp, ground, drawnTick, sees);
     this.updateObjectives(matchState, ground);
   }
 
-  private updateTracers(dt: number, snapshot: Int32Array, interp: EntityInterpolator, ground: GroundSampler): void {
-    this.tracers.advance(dt, this.arrive);
+  /** A shot the sim fired on tick `firedTick`. Leaves `muzzle` at the end of the barrel. */
+  fire(event: ShotEvent, firedTick: number, ground: GroundSampler): void {
+    const shot = projectileFor(event.attackerType, event.def);
+    const ax = event.x / 65536;
+    const az = event.y / 65536;
+    const tx = event.toX / 65536;
+    const tz = event.toY / 65536;
+    // The shot leaves the end of the barrel, not the middle of the hull.
+    const flat = Math.hypot(tx - ax, tz - az);
+    const reach = flat > 0.01 ? Math.min(shot.reach, flat / 2) / flat : 0;
+    const m = this.muzzle;
+    m.x = ax + (tx - ax) * reach;
+    m.z = az + (tz - az) * reach;
+    m.y = ground(ax, az) + muzzleLift(event.attackerType, event.def);
+    this.tracers.add(
+      m.x,
+      m.y,
+      m.z,
+      tx,
+      ground(tx, tz) + impactLift(false, event.lobbed),
+      tz,
+      firedTick,
+      event.flightTicks,
+      event.player,
+      event.lobbed ? NO_ENTITY : event.target,
+      shot,
+    );
+  }
+
+  private updateTracers(
+    snapshot: Int32Array,
+    interp: EntityInterpolator,
+    ground: GroundSampler,
+    drawnTick: number,
+    sees: Sees,
+  ): void {
+    const pool = this.tracers;
+    pool.expire(drawnTick);
 
     const n = snapshot[1] as number;
     const lookup = this.idToIndex;
@@ -565,48 +581,26 @@ export class CombatVfx {
       const id = snapshot[SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE + SnapField.Id] as number;
       if (id >= 0 && id < lookup.length) lookup[id] = i;
     }
-
-    for (let i = 0; i < n; i++) {
-      const o = SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE;
-      const flags = snapshot[o + SnapField.Flags] as number;
-      if ((flags & SnapEntityFlag.Engaged) === 0) continue;
-      const targetId = snapshot[o + SnapField.TargetId] as number;
-      if (targetId === NO_ENTITY || targetId < 0 || targetId >= lookup.length) continue;
-      const ti = lookup[targetId] as number;
+    // A direct shot follows its target while the player can see it.
+    for (let i = 0; i < pool.capacity; i++) {
+      const target = pool.target[i] as number;
+      if (pool.active[i] === 0 || target === NO_ENTITY) continue;
+      const ti = lookup[target] as number;
       if (ti < 0) continue;
-
       const to = SNAPSHOT_HEADER + ti * SNAPSHOT_STRIDE;
-      const id = snapshot[o + SnapField.Id] as number;
-      const owner = snapshot[o + SnapField.Owner] as number;
-      const ax = interp.x[i] as number;
-      const az = interp.z[i] as number;
-      const ay =
-        ground(ax, az) + muzzleLift(snapshot[o + SnapField.Type] as number, snapshot[o + SnapField.Def] as number);
       const tx = interp.x[ti] as number;
       const tz = interp.z[ti] as number;
-      const ty =
+      pool.x1[i] = tx;
+      pool.z1[i] = tz;
+      pool.y1[i] =
         ground(tx, tz) + muzzleLift(snapshot[to + SnapField.Type] as number, snapshot[to + SnapField.Def] as number);
-
-      const type = snapshot[o + SnapField.Type] as number;
-      const def = snapshot[o + SnapField.Def] as number;
-      const shot = projectileFor(type, def);
-      // The shot leaves the end of the barrel, not the middle of the hull.
-      const flat = Math.hypot(tx - ax, tz - az);
-      const reach = flat > 0.01 ? Math.min(shot.reach, flat / 2) / flat : 0;
-      const mx = ax + (tx - ax) * reach;
-      const mz = az + (tz - az) * reach;
-      if (this.tracers.tryFire(id, mx, ay, mz, tx, ty, tz, owner, shot)) {
-        this.onShot?.(type, def, mx, ay, mz, tx, ty, tz, id);
-      }
     }
-
     // Clear only touched lookup entries (matches EntityInterpolator).
     for (let i = 0; i < n; i++) {
       const id = snapshot[SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE + SnapField.Id] as number;
       if (id >= 0 && id < lookup.length) lookup[id] = -1;
     }
 
-    const pool = this.tracers;
     const matArr = this.tracerMesh.instanceMatrix.array as Float32Array;
     const colArr = this.tracerColorAttr.array as Float32Array;
     const team = this.teamRgb;
@@ -625,7 +619,8 @@ export class CombatVfx {
 
       const shot = pool.shot[i] ?? null;
       const arc = pool.arc[i] as number;
-      const t = Math.min(1, Math.max(0, (pool.age[i] as number) / (pool.life[i] as number)));
+      const t = pool.progress(i, drawnTick);
+      const owner = pool.owner[i] as number;
       // Along the line, plus the parabola; the bolt lies along the direction of flight.
       const rise = dy + arc * 4 * (1 - 2 * t);
       this.dir.set(dx, rise, dz).normalize();
@@ -638,10 +633,11 @@ export class CombatVfx {
       this.pos.set(ax + dx * k, ay + dy * k + arc * 4 * t * (1 - t), az + dz * k);
       const width = shot?.width ?? 1;
       this.scale.set(width, width, boltLen);
+      // Fog: an enemy's shot shows only over ground the player can see.
+      if (!sees(owner, this.pos.x, this.pos.z)) continue;
       this.mat.compose(this.pos, this.quat, this.scale);
       this.mat.toArray(matArr, count * 16);
 
-      const owner = pool.owner[i] as number;
       const teamIdx = colorSlot(owner, team);
       const ci = count * 3;
       colArr[ci] = Math.min(1, (team[teamIdx * 3] as number) * 1.15 + 0.18);
@@ -787,12 +783,6 @@ export class CombatVfx {
       vis.fill.visible = true;
     }
   }
-
-  private readonly arrive = (slot: number): void => {
-    const pool = this.tracers;
-    const shot = pool.shot[slot];
-    if (shot) this.onImpact?.(shot, pool.x1[slot] as number, pool.y1[slot] as number, pool.z1[slot] as number);
-  };
 
   /** Drops the tracers in flight. */
   clearTracers(): void {

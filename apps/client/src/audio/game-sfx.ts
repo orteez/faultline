@@ -91,8 +91,6 @@ const STRIKES: Readonly<Record<string, SoundId>> = {
   sandstorm: "sandstorm",
 };
 
-/** Seconds between a shot and its impact: the tracer's flight. */
-const TRACER_FLIGHT_S = 0.14;
 /** A match whose tick has not moved for this long is paused or stalled: its guns are silent. */
 const STILL_MS = 300;
 
@@ -286,25 +284,22 @@ export class GameSfx {
     });
   }
 
-  /** A visible shot, muzzle to target. Matches `CombatVfx.onShot`. */
-  shot = (
-    type: number,
-    def: number,
-    x0: number,
-    _y0: number,
-    z0: number,
-    x1: number,
-    _y1: number,
-    z1: number,
-  ): void => {
+  /** A visible shot leaving its weapon at (x, z). */
+  shot(type: number, def: number, x: number, z: number): void {
     // Judged by the last frame's clock, not this instant's: a slow frame is not a paused match.
     if (this.nowMs - this.tickAtMs > STILL_MS) return;
-    const now = nowMilliseconds();
-    const near = place(x0, z0, this.listener);
+    const near = place(x, z, this.listener);
     if (near) this.intensity.add(0.012 * near.gain);
-    this.playAt(weaponSound(type, def), x0, z0, now);
-    this.playAt(IMPACTS[damageTypeOf(type, def)], x1, z1, now, 1, TRACER_FLIGHT_S);
-  };
+    this.playAt(weaponSound(type, def), x, z, nowMilliseconds());
+  }
+
+  /** A shot landing at (x, z). A shell is rare and matters: rifle fire and rockets do not crowd it out. */
+  impact(type: number, def: number, x: number, z: number, shell: boolean): void {
+    const id = IMPACTS[damageTypeOf(type, def)];
+    const at = shell ? place(x, z, this.listener) : null;
+    if (!shell) this.playAt(id, x, z);
+    else if (at) this.emit(id, id, 0, nowMilliseconds(), { gain: Math.min(1, at.gain * 1.3), pan: at.pan });
+  }
 
   frame(frame: AudioFrame): void {
     this.listener = frame.listener;

@@ -1,4 +1,5 @@
 import { LEADERS, VFX } from "@faultline/art-tokens";
+import { UNITS } from "@faultline/content";
 import {
   EntityType,
   MAX_PLAYERS,
@@ -17,12 +18,12 @@ import {
   CombatVfx,
   leaderSignatureHex,
   MAX_CONTROL_POINTS,
-  TRACER_FIRE_INTERVAL_S,
-  TRACER_LIFETIME_S,
   TracerPool,
   telegraphOpacity,
 } from "../src/render/combat-vfx.ts";
 import { EntityInterpolator } from "../src/render/interpolation.ts";
+import { projectileFor } from "../src/render/projectiles.ts";
+import type { ShotEvent } from "../src/render/shot-feed.ts";
 
 interface CombatSnapEntity {
   id: number;
@@ -33,6 +34,23 @@ interface CombatSnapEntity {
   flags?: number;
   targetId?: number;
 }
+
+const unit = (id: string) => UNITS.findIndex((u) => u.id === id);
+
+const SHOT: ShotEvent = {
+  type: "shot",
+  attacker: 1,
+  attackerType: EntityType.Unit,
+  def: 0,
+  player: 0,
+  x: 10 * 65536,
+  y: 10 * 65536,
+  toX: 24 * 65536,
+  toY: 10 * 65536,
+  target: 2,
+  lobbed: false,
+  flightTicks: 3,
+};
 
 function makeCombatSnapshot(tick: number, entities: CombatSnapEntity[]): Int32Array {
   const s = new Int32Array(SNAPSHOT_INTS);
@@ -75,32 +93,19 @@ describe("combat-vfx pure helpers", () => {
     expect(leaderSignatureHex("toString")).toBe("#ffb020");
   });
 
-  it("throttles tracers per attacker and expires them after lifetime", () => {
-    const pool = new TracerPool({
-      capacity: 4,
-      fireIntervalSec: TRACER_FIRE_INTERVAL_S,
-      lifetimeSec: TRACER_LIFETIME_S,
-    });
-    expect(pool.tryFire(1, 0, 1, 0, 10, 1, 0, 0)).toBe(true);
-    expect(pool.activeCount).toBe(1);
-    // Immediate refire from same attacker is throttled.
-    pool.advance(0.1);
-    expect(pool.tryFire(1, 0, 1, 0, 10, 1, 0, 0)).toBe(false);
-    // Different attacker fires immediately.
-    expect(pool.tryFire(2, 2, 1, 0, 12, 1, 0, 1)).toBe(true);
+  it("keeps a shell in a full pool and drops a bolt instead, and forgets what has landed", () => {
+    const pool = new TracerPool(2);
+    const bolt = projectileFor(EntityType.Unit, unit("vg_rifle_squad"));
+    const shell = projectileFor(EntityType.Unit, unit("vg_mortar_crawler"));
+    pool.add(0, 1, 0, 40, 1, 0, 10, 40, 0, NO_ENTITY, shell);
+    pool.add(0, 1, 0, 10, 1, 0, 10, 2, 0, 5, bolt);
+    pool.add(0, 1, 0, 10, 1, 0, 10, 2, 1, 6, bolt);
     expect(pool.activeCount).toBe(2);
-
-    // First tracer expires after TRACER_LIFETIME_S.
-    pool.advance(0.1);
+    expect(pool.shot).toContain(shell);
+    expect(pool.progress(0, 30)).toBeCloseTo(0.5);
+    pool.expire(12);
     expect(pool.activeCount).toBe(1);
-
-    // After full fire interval, attacker 1 can fire again.
-    pool.advance(0.2);
-    expect(pool.activeCount).toBe(0);
-    expect(pool.tryFire(1, 0, 1, 0, 10, 1, 0, 0)).toBe(true);
-    expect(pool.activeCount).toBe(1);
-
-    pool.clear();
+    pool.expire(50);
     expect(pool.activeCount).toBe(0);
   });
 });
@@ -152,6 +157,7 @@ describe("CombatVfx", () => {
       ],
     };
 
+    vfx.fire(SHOT, 10, () => 4);
     vfx.update(0.05, snap, interp, () => 4, matchState, "default");
 
     // 1 active tracer from entity 1 -> 2.
@@ -176,8 +182,8 @@ describe("CombatVfx", () => {
     expect(`#${vfx.telegraphs[0]?.ringMat.color.getHexString()}`).toBe(LEADERS.terra.signature);
     expect(vfx.telegraphs[1]?.ring.visible).toBe(false);
 
-    // Advance past tracer lifetime without refire window expiring.
-    vfx.update(TRACER_LIFETIME_S + 0.02, snap, interp, () => 4, null);
+    // Past the tick the shot lands on.
+    vfx.update(0.2, snap, interp, () => 4, null, undefined, 40);
     expect(vfx.tracerMesh.visible).toBe(false);
     expect(vfx.padMesh.visible).toBe(false);
     expect(vfx.controlPoints[0]?.ring.visible).toBe(false);

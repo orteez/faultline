@@ -4,7 +4,7 @@
  */
 
 /** Bump on any determinism-affecting change (logic, constants, LUTs, iteration order). */
-export const SIM_VERSION = 9;
+export const SIM_VERSION = 10;
 
 /** Fixed simulation rate. */
 export const TICK_HZ = 20;
@@ -47,6 +47,15 @@ export const MAX_ENTITIES = 4096;
 
 /** Default state-hash interval for desync detection. */
 export const HASH_INTERVAL_TICKS = 50;
+
+// ------------------------------------------------------------------ projectiles (SIM_VERSION 10)
+
+/** Shots in flight at once. 400 units with a few ticks of flight each stay far below this. */
+export const MAX_PROJECTILES = 2048;
+/** How far a structure reaches from its centre, for splash: 3 m in Q16.16. */
+export const STRUCTURE_RADIUS_Q16 = 3 * 65536;
+/** Damage at the edge of a burst, in percent of a direct hit. */
+export const SPLASH_EDGE_PCT = 50;
 
 /** Full state snapshot interval in worker host (30 s at 20 Hz, ADR-0014 §2). */
 export const SNAPSHOT_STATE_INTERVAL_TICKS = 600;
