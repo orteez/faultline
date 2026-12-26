@@ -103,8 +103,8 @@ stepping down gained nothing.**
 
 - **High is what a machine with a GPU on today's name list draws.** Rung 1 is what every other GPU draws today.
 - **The order** gives up decoration first, because sharpness is what a player reads units by. Among the rest, the step
-  without a compile comes first. **The order is final only after PR 2** has measured the pixel ratio, shadows on and off,
-  and combat effects, at ratio 2 (see Verification). If the figures contradict it, this ADR is amended.
+  without a compile comes first. **The order was to be final only after PR 2** had measured the pixel ratio, shadows on and off,
+  and combat effects, at ratio 2. The figures confirm it (see Verification).
 - The drawn ratio is `min(devicePixelRatio, cap)`. **A rung that changes nothing on this screen is skipped.** At ratio 1
   that leaves rungs 0, 1 and 4.
 - **Rung 5 does not ship yet.** It is added below Low, and becomes Low, only if the readability check passes, it saves 5% or
@@ -312,7 +312,7 @@ Two choices are the owner's. Until they are answered, the work goes on as assume
   match without a step, "Try again", or choosing a tier.
 - When two steps gain nothing, the steps below them are never tried. On a high-density screen that can leave shadows on
   although they were the cause.
-- Turning shadows off or on compiles every lit shader. This happens today too, but its length has never been measured.
+- Turning shadows off or on compiles every lit shader. This happens today too, and takes 50 to 117 ms.
 - A strong GPU with a hidden name stays at rung 1 until the player picks High, as today.
 - Players on 120 and 144 Hz screens get no help from Auto above 60 fps.
 
@@ -377,6 +377,32 @@ both backends, at pixel ratios 1 and 2, without vsync unless stated.
 | 13 | Reading the name through WebGL | 4 | under 50 ms, first frame not measurably later |
 
 The Iris Xe and Mac targets of ADR-0015 stay open until someone runs rows 2, 4, 7 and 9 on such machines.
+
+### Results of rows 1 to 7 (2026-12-25)
+
+Measured on the Radeon 680M in Chromium, as the median of 3 runs. Battle frames, p50 / p95 in ms:
+
+| Rung | WebGL2, ratio 1 | WebGL2, ratio 2 | WebGPU, ratio 1 | WebGPU, ratio 2 |
+|---|---|---|---|---|
+| 0, High | 15.0 / 32.0 | 54.3 / 68.8 | 13.4 / 16.7 | 46.0 / 72.7 |
+| 1 | 9.7 / 12.9 | 31.5 / 51.8 | 8.1 / 11.1 | 27.4 / 33.9 |
+| 2, Medium | as rung 1 | 19.2 / 34.3 | as rung 1 | 15.4 / 32.6 |
+| 3 | as rung 1 | 10.8 / 14.1 | as rung 1 | 8.8 / 11.7 |
+| 4, Low | 7.1 / 11.9 | 8.0 / 11.8 | 6.0 / 11.1 | 6.5 / 12.0 |
+| 5, not shipped | 4.5 / 8.3 | 5.0 / 9.4 | 3.6 / 7.0 | 4.2 / 7.9 |
+
+| Row | Result | What follows |
+|---|---|---|
+| 1 | No pixel differs from `main`. One timing cell was outside 5%, with this branch the faster | pass |
+| 2 | Every step saves more than 5% at ratio 2 | **the order of §1 is final** |
+| 3 | Under 2 ms except High on WebGL2 at ratio 2: 2.0 to 3.3 ms of about 54, in noisy runs | a miss in one cell. Particles stay the same at every tier: that cell needs a lower ratio, not less smoke |
+| 4 | Medium at 1080p and ratio 1 holds 60 fps: p95 16.7 ms | pass |
+| 5 | Low without MSAA saves 2.5 to 3.3 ms on WebGL2 and 1.4 to 1.8 ms on WebGPU | **over the 2 ms that reopens MSAA in §1.** It stays at 4× until a separate decision, because Low already fits the budget here |
+| 6 | Pictures only; no person was tested. At 768 px and the top edge health bars are faint at ratio 1 and fainter at 0.75 | rung 5 does not ship |
+| 7 | With vsync, turning shadows off takes 50 to 100 ms and on up to 117 ms. Ratio steps add nothing clear | **a miss: in PR 3 Auto uses only rungs 0 to 3 during a match (§3)**, unless the compile is moved ahead |
+
+Row 7 without vsync shows 0.7 to 3 s on WebGL2, also for a step that compiles nothing. That is the browser's queue of waiting
+frames, not the step, so the vsync figures count. At ratio 2, rung 0 has frames of over 100 ms without any step.
 
 ## Revisit when
 
