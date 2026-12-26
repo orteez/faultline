@@ -20,7 +20,7 @@ import type { PathingSnapshotData } from "./pathing/pathing.ts";
 import { Sim } from "./sim.ts";
 
 export const STATE_SNAPSHOT_MAGIC = "FLS1";
-export const STATE_SNAPSHOT_FORMAT_VERSION = 3;
+export const STATE_SNAPSHOT_FORMAT_VERSION = 4;
 
 const MAGIC_BYTES = [0x46, 0x4c, 0x53, 0x31] as const;
 
@@ -274,6 +274,8 @@ export function serializeSimState(sim: Sim): Uint8Array {
   w.typedArray(sim.pePower.subarray(0, sim.peCount));
   w.typedArray(sim.peEffect.subarray(0, sim.peCount));
   w.typedArray(sim.peCoords.subarray(0, sim.peCount * 4));
+  w.typedArray(sim.peStep.subarray(0, sim.peCount));
+  w.typedArray(sim.peData.subarray(0, sim.peCount));
 
   // Reverts
   w.u32(sim.reverts.length);
@@ -447,6 +449,8 @@ export function deserializeSimState(bytes: Uint8Array, content?: GameContent): S
   const pePower = r.readI16();
   const peEffect = r.readI16();
   const peCoords = r.readI16();
+  const peStep = r.readU16();
+  const peData = r.readI32();
 
   // Reverts
   const revertCount = r.u32();
@@ -635,6 +639,8 @@ export function deserializeSimState(bytes: Uint8Array, content?: GameContent): S
   sim.pePower.set(pePower);
   sim.peEffect.set(peEffect);
   sim.peCoords.set(peCoords);
+  sim.peStep.set(peStep);
+  sim.peData.set(peData);
 
   // Restore reverts
   sim.reverts.length = 0;

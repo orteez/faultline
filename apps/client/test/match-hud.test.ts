@@ -72,6 +72,7 @@ function makeMatchState(overrides: Partial<MatchStatePayload> = {}): MatchStateP
     hubs: [],
     controlPoints: [],
     pendingPowers: [],
+    sweeps: [],
     pads: [],
     activeDisaster: null,
     ...overrides,

@@ -32,6 +32,11 @@ export interface TerraformEffect extends EffectBase {
   carryUnits?: boolean;
   /** Bypasses enemy anchor zones (Undermine). Anti-wall-in still applies. */
   ignoresAnchorZones?: boolean;
+  /**
+   * A fault line (disasters, line shapes): the ground on one side moves by `delta`, on the other by `-delta`. In every
+   * stretch of `everyCells` along the line, `gapCells` at a seeded place stay put, so that there is a way through.
+   */
+  fault?: { everyCells: number; gapCells: number };
 }
 
 export interface SetTerrainEffect extends EffectBase {
@@ -50,6 +55,8 @@ export interface DamageEffect extends EffectBase {
   amount: number;
   target: "units" | "structures" | "all";
   affects: Affects;
+  /** Sweep the area over this many ticks, hitting each target once as the front reaches it (0 = instant). */
+  overTicks?: number;
   /** Chance to crater soft ground, in %. */
   craterPct?: number;
 }

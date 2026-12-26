@@ -241,6 +241,7 @@ export const POWERS: readonly Power[] = [
         amount: 200,
         target: "all",
         affects: "enemy",
+        overTicks: s(6),
       },
     ],
     counter: "The 3 s telegraph shows the path; Dozers and Freeze bridge the trench.",

@@ -46,9 +46,14 @@ export function validate(c: ContentBundle): string[] {
     if (sh.kind === "square" && sh.halfSizeM <= 0) err(where, "square size must be > 0");
     if (sh.kind === "line" && (sh.lengthM <= 0 || sh.widthM <= 0)) err(where, "line must have length and width");
     if ((e.delayTicks ?? 0) < 0) err(where, "delayTicks < 0");
+    if ((e.kind === "terraform" || e.kind === "damage") && (e.overTicks ?? 0) < 0) err(where, "overTicks < 0");
     switch (e.kind) {
       case "terraform":
         if (e.delta === 0 || Math.abs(e.delta) > 7) err(where, "terraform delta must be ±1..7");
+        if (e.fault) {
+          if (e.shape.kind !== "line") err(where, "a fault needs a line");
+          if (e.fault.gapCells < 1 || e.fault.gapCells >= e.fault.everyCells) err(where, "a fault needs gaps and wall");
+        }
         break;
       case "setTerrain":
         if (!TERRAINS.has(e.terrain)) err(where, `unknown terrain ${e.terrain}`);
@@ -79,6 +84,8 @@ export function validate(c: ContentBundle): string[] {
     if (p.ceCost <= 0 || p.ceCost > 100) err(w, "ceCost must be 1..100");
     if (p.slot === 3 && p.telegraphTicks < 60) err(w, "ultimates must telegraph ≥ 3 s (GDD)");
     if (p.counter.trim().length === 0) err(w, "every power needs a documented counter");
+    // A fault takes its gaps from the disaster stream.
+    if (p.effects.some((e) => e.kind === "terraform" && e.fault)) err(w, "faults are for disasters");
     for (let i = 0; i < p.effects.length; i++) checkEffect(`${w}.effects[${i}]`, p.effects[i]);
   }
 

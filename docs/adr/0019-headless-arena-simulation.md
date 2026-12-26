@@ -102,7 +102,7 @@ results with confidence intervals and significance tests.**
 - `fl-sim bench`:
   - One full 1v1 at ≥ 3000 ticks/s (≤ 6 s); measured 118k–185k ticks/s.
   - 200 matches ≤ 60 s on 8 cores; measured 3.3 s on 4.
-- CI (proposed): `fl-sim batch --seeds 20 --json` smoke job. It fails on errors, or if `bySlot` drifts outside 35–65%.
+- CI (proposed): `fl-sim batch --seeds 100 --json` smoke job (raised from 20 seeds, which was too few to judge a 35–65% band). It fails on errors, or if `bySlot` drifts outside 35–65%.
 
 ## Revisit when
 

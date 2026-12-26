@@ -576,7 +576,7 @@ describe("formatDisasterBanner", () => {
       visible: true,
       stage: "warning",
       title: "Incoming: Earthquake · 8 s",
-      effect: "Damages turrets and outlying structures",
+      effect: "Splits the ground: one side rises, one drops. Damages turrets and outlying structures",
       progressPct: 20,
     });
     expect(formatDisasterBanner(scene({ stage: "struck" }), false).title).toBe("Struck: Earthquake");
@@ -618,7 +618,7 @@ describe("formatDisasterBanner", () => {
     });
     expect(formatDisasterBanner(storm, false).effect).toBe("Aircraft slowed");
     expect(formatDisasterBanner(scene({ id: "meteor_shower", name: "Meteor shower" }), false).effect).toBe(
-      "Heavy damage",
+      "Heavy damage. Leaves a crystal core: destroy it for +250 Supply",
     );
   });
 

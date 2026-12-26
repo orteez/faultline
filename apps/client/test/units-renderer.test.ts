@@ -103,6 +103,7 @@ describe("UnitsRenderer", () => {
       { id: 8, type: EntityType.Unit, def: UNIT_INDEX.get("vg_flak_walker") ?? 5, flags: 0, x: 70, z: 0 },
       { id: 9, type: EntityType.Unit, def: UNIT_INDEX.get("vg_mortar_crawler") ?? 7, flags: 0, x: 80, z: 0 },
       { id: 10, type: EntityType.Unit, def: UNIT_INDEX.get("vg_titan") ?? 8, flags: 0, x: 90, z: 0 },
+      { id: 11, type: EntityType.Building, def: BUILDING_INDEX.get("crystal_core") as number, flags: 0, x: 100, z: 0 },
     ];
     snap[0] = 9;
     snap[1] = items.length;

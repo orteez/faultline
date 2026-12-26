@@ -45,6 +45,8 @@ export const StatusSlot = {
   VehicleBlock: 7,
   /** Sight reduction in percent (ADR-0033). Only written when fog is on. */
   Blind: 8,
+  /** Hit by a sweeping damage effect: `statusMag` names the sweep, so that one sweep hits an entity once. */
+  Swept: 9,
 } as const;
 
 export const RECYCLE_DELAY = 64;
