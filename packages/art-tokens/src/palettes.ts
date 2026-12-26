@@ -330,6 +330,8 @@ export interface VfxTokens {
   readonly particleScale: Readonly<Record<QualityTier, number>>;
   /** Camera shake amplitude scale; 0 when the user enables reduced motion. */
   readonly shake: { readonly terraform: number; readonly ultimate: number; readonly disaster: number };
+  /** Disaster markings (ADR-0041): bone and ink. No hue, so that they never read as a team. */
+  readonly hazard: { readonly light: Hex; readonly dark: Hex };
 }
 
 export const VFX: VfxTokens = {
@@ -346,6 +348,7 @@ export const VFX: VfxTokens = {
   rejectFlash: "#ff2a2a",
   particleScale: { low: 0.15, med: 0.4, high: 1, ultra: 2 },
   shake: { terraform: 0.15, ultimate: 0.6, disaster: 0.45 },
+  hazard: { light: "#f4f1ea", dark: "#17130f" },
 };
 
 // ---------------------------------------------------------------- UI

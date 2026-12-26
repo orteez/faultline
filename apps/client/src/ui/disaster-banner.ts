@@ -1,78 +1,85 @@
 /**
- * Environmental disaster warning & active hazard banner.
+ * Disaster banner (ADR-0041 §2): what is coming or going on, for how long, and what it really does.
  * Pure formatting helper is exported separately so unit tests stay DOM-free.
  */
-import { UI } from "@faultline/art-tokens";
-import { type MatchStateDisaster, TICK_HZ } from "@faultline/sim";
+import { UI, VFX } from "@faultline/art-tokens";
+import { TICK_HZ } from "@faultline/sim";
+import type { DisasterScene, DisasterStage } from "../render/disaster-zone.ts";
 
 export interface DisasterBannerView {
   visible: boolean;
-  phase: "none" | "warning" | "active";
-  label: string;
-  countdownText: string;
+  stage: DisasterStage | "none";
+  title: string;
+  /** What the disaster does; empty when the title says it all. */
+  effect: string;
   progressPct: number;
-  coordsText: string;
 }
 
 const STYLE_ELEMENT_ID = "fl-disaster-banner-style";
 
-export function formatDisasterBanner(disaster: MatchStateDisaster | null): DisasterBannerView {
-  if (!disaster) {
-    return {
-      visible: false,
-      phase: "none",
-      label: "",
-      countdownText: "",
-      progressPct: 0,
-      coordsText: "",
-    };
+const LASTING_TITLES: Readonly<Record<string, string>> = {
+  flash_flood: "Flood",
+  volcano: "Lava has set",
+};
+
+function effectLine(scene: DisasterScene, fog: boolean): string {
+  const warning = scene.stage === "warning";
+  switch (scene.id) {
+    case "flash_flood": {
+      if (!warning) {
+        return scene.zone.water ? "Units caught stay slowed. Water slows ground units" : "Units caught stay slowed";
+      }
+      const slow = scene.def.effects.find((e) => e.kind === "status");
+      const seconds = slow?.kind === "status" ? Math.round(slow.ticks / TICK_HZ) : 0;
+      const ground = scene.zone.low.length > 0 ? "Marked ground floods" : "No ground here will flood";
+      return `Slows all units inside for ${seconds} s, aircraft too. ${ground}`;
+    }
+    case "earthquake":
+      return "Damages turrets and outlying structures";
+    case "meteor_shower":
+      return "Heavy damage";
+    case "sandstorm":
+      return fog ? "Sight halved, aircraft slowed" : "Aircraft slowed";
+    case "volcano":
+      return warning ? "Damages everything inside" : "Ground locked, then rises";
+    default:
+      return "";
   }
-  const remainingTicks = Math.max(0, disaster.remainingTicks);
-  const totalTicks = Math.max(0, disaster.totalTicks);
-  const seconds = Math.ceil(remainingTicks / TICK_HZ);
-  const progressPct =
-    totalTicks > 0 ? Math.max(0, Math.min(100, Math.round(((totalTicks - remainingTicks) / totalTicks) * 100))) : 0;
-  const coordsText = `(${Math.round(disaster.x)}m, ${Math.round(disaster.y)}m)`;
-  if (disaster.phase === "warning") {
-    return {
-      visible: true,
-      phase: "warning",
-      label: `Incoming: ${disaster.name}`,
-      countdownText: `${seconds}s`,
-      progressPct,
-      coordsText,
-    };
+}
+
+/** `fog` is the match's fog-of-war rule, not whether this viewer has fog. */
+export function formatDisasterBanner(scene: DisasterScene | null, fog = false): DisasterBannerView {
+  if (!scene?.banner) return { visible: false, stage: "none", title: "", effect: "", progressPct: 0 };
+  const { stage, seconds, progressPct } = scene;
+  if (stage === "struck" || stage === "over") {
+    return { visible: true, stage, title: `Struck: ${scene.name}`, effect: "", progressPct };
   }
-  return {
-    visible: true,
-    phase: "active",
-    label: `Active: ${disaster.name}`,
-    countdownText: `${seconds}s left`,
-    progressPct,
-    coordsText,
-  };
+  const name = stage === "warning" ? `Incoming: ${scene.name}` : (LASTING_TITLES[scene.id] ?? scene.name);
+  return { visible: true, stage, title: `${name} · ${seconds} s`, effect: effectLine(scene, fog), progressPct };
 }
 
 export class DisasterBanner {
+  private readonly fog: boolean;
   private readonly root: HTMLElement | null = null;
-  private readonly labelEl: HTMLElement | null = null;
-  private readonly coordsEl: HTMLElement | null = null;
-  private readonly countdownEl: HTMLElement | null = null;
+  private readonly titleEl: HTMLElement | null = null;
+  private readonly effectEl: HTMLElement | null = null;
   private readonly progressFill: HTMLElement | null = null;
   private ownedStyle: HTMLStyleElement | null = null;
   private lastKey = "";
 
-  constructor() {
+  constructor(fog = false) {
+    this.fog = fog;
     if (typeof document === "undefined") {
       return;
     }
 
+    const bone = VFX.hazard.light;
     if (!document.getElementById(STYLE_ELEMENT_ID)) {
       const style = document.createElement("style");
       style.id = STYLE_ELEMENT_ID;
       style.textContent = `@keyframes fl-disaster-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgb(255 176 32 / 35%), 0 10px 28px rgb(0 0 0 / 45%); }
-  50% { box-shadow: 0 0 18px 2px rgb(255 176 32 / 65%), 0 10px 28px rgb(0 0 0 / 45%); }
+  0%, 100% { box-shadow: 0 0 0 0 ${bone}00, 0 10px 28px rgb(0 0 0 / 45%); }
+  50% { box-shadow: 0 0 16px 3px ${bone}99, 0 10px 28px rgb(0 0 0 / 45%); }
 }`;
       document.head.appendChild(style);
       this.ownedStyle = style;
@@ -84,59 +91,44 @@ export class DisasterBanner {
     root.setAttribute("aria-live", "polite");
     Object.assign(root.style, {
       position: "fixed",
-      top: "56px",
+      // Below the tutorial and network strips, which sit at about 50 px.
+      top: "92px",
       left: "50%",
       transform: "translateX(-50%)",
       zIndex: "28",
       display: "none",
       flexDirection: "column",
-      gap: "6px",
+      gap: "5px",
+      width: "max-content",
       minWidth: "280px",
       maxWidth: "min(460px, calc(100vw - 32px))",
+      boxSizing: "border-box",
       padding: "8px 14px",
       borderRadius: "10px",
-      background: "rgb(15 20 32 / 90%)",
-      border: `1px solid ${UI.accent}`,
-      color: UI.text,
-      font: "13px/1.25 system-ui, -apple-system, 'Segoe UI', sans-serif",
+      background: `${VFX.hazard.dark}eb`,
+      border: `2px solid ${bone}`,
+      color: bone,
+      font: "13px/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif",
+      textAlign: "center",
       pointerEvents: "none",
     });
 
-    const topRow = document.createElement("div");
-    Object.assign(topRow.style, {
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "space-between",
-      gap: "12px",
-    });
-
-    const labelEl = document.createElement("span");
-    Object.assign(labelEl.style, {
+    const titleEl = document.createElement("div");
+    Object.assign(titleEl.style, {
+      fontSize: "14px",
       fontWeight: "700",
       letterSpacing: "0.02em",
-    });
-
-    const metaRow = document.createElement("span");
-    Object.assign(metaRow.style, {
-      display: "flex",
-      alignItems: "center",
-      gap: "8px",
       fontVariantNumeric: "tabular-nums",
-      fontSize: "12px",
     });
-    const coordsEl = document.createElement("span");
-    coordsEl.style.color = UI.textDim;
-    const countdownEl = document.createElement("span");
-    countdownEl.style.fontWeight = "700";
-    metaRow.append(coordsEl, countdownEl);
-    topRow.append(labelEl, metaRow);
+    const effectEl = document.createElement("div");
+    effectEl.style.color = UI.text;
 
     const track = document.createElement("div");
     Object.assign(track.style, {
       width: "100%",
       height: "4px",
       borderRadius: "999px",
-      background: "rgb(255 255 255 / 12%)",
+      background: "rgb(255 255 255 / 14%)",
       overflow: "hidden",
     });
     const progressFill = document.createElement("div");
@@ -144,58 +136,37 @@ export class DisasterBanner {
       width: "0%",
       height: "100%",
       borderRadius: "999px",
-      background: UI.accent,
-      transition: "width 120ms linear",
+      background: bone,
     });
     track.appendChild(progressFill);
 
-    root.append(topRow, track);
+    root.append(titleEl, effectEl, track);
     document.body.appendChild(root);
 
     this.root = root;
-    this.labelEl = labelEl;
-    this.coordsEl = coordsEl;
-    this.countdownEl = countdownEl;
+    this.titleEl = titleEl;
+    this.effectEl = effectEl;
     this.progressFill = progressFill;
   }
 
-  update(disaster: MatchStateDisaster | null): DisasterBannerView {
-    const view = formatDisasterBanner(disaster);
-    if (!this.root || !this.labelEl || !this.coordsEl || !this.countdownEl || !this.progressFill) {
-      return view;
-    }
-    const key = `${view.visible}|${view.phase}|${view.label}|${view.countdownText}|${view.progressPct}|${view.coordsText}`;
+  update(scene: DisasterScene | null, reducedMotion = false): DisasterBannerView {
+    const view = formatDisasterBanner(scene, this.fog);
+    if (!this.root || !this.titleEl || !this.effectEl || !this.progressFill) return view;
+    // The box pulses once a second in the warning, and stands still with the match.
+    const pulsing = view.stage === "warning" && !reducedMotion;
+    const playing = scene?.moving !== false;
+    const key = `${view.visible}|${view.title}|${view.effect}|${view.progressPct}|${pulsing}|${playing}`;
     if (key === this.lastKey) return view;
     this.lastKey = key;
 
-    if (!view.visible) {
-      this.root.style.display = "none";
-      this.root.style.animation = "none";
-      return view;
-    }
-
-    this.root.style.display = "flex";
-    this.labelEl.textContent = view.label;
-    this.coordsEl.textContent = view.coordsText;
-    this.countdownEl.textContent = view.countdownText;
+    this.root.style.display = view.visible ? "flex" : "none";
+    this.root.style.animation = pulsing ? "fl-disaster-pulse 1s ease-in-out infinite" : "none";
+    this.root.style.animationPlayState = playing ? "running" : "paused";
+    if (!view.visible) return view;
+    this.titleEl.textContent = view.title;
+    this.effectEl.textContent = view.effect;
+    this.effectEl.style.display = view.effect ? "block" : "none";
     this.progressFill.style.width = `${view.progressPct}%`;
-
-    if (view.phase === "warning") {
-      this.root.style.borderColor = UI.accent;
-      this.root.style.background = "rgb(28 22 14 / 92%)";
-      this.root.style.animation = "fl-disaster-pulse 1.1s ease-in-out infinite";
-      this.labelEl.style.color = UI.accent;
-      this.countdownEl.style.color = UI.accent;
-      this.progressFill.style.background = UI.accent;
-    } else {
-      this.root.style.borderColor = UI.danger;
-      this.root.style.background = "linear-gradient(90deg, rgb(64 16 20 / 92%), rgb(12 42 56 / 92%))";
-      this.root.style.animation = "none";
-      this.labelEl.style.color = UI.danger;
-      this.countdownEl.style.color = UI.power;
-      this.progressFill.style.background = `linear-gradient(90deg, ${UI.danger}, ${UI.power})`;
-    }
-
     return view;
   }
 
