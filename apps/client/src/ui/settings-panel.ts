@@ -11,6 +11,7 @@ import {
   REBINDABLE_ACTIONS,
   rebindAction,
 } from "../input/keybinds.ts";
+import { QUALITY_SETTINGS, type QualitySetting, type Tier } from "../render/quality.ts";
 import { SHADOW_SETTINGS, type ShadowSetting } from "../render/shadow-quality.ts";
 
 export const SETTINGS_STORAGE_KEY = "faultline.settings.v1";
@@ -22,6 +23,8 @@ export interface ClientSettings {
   muted: boolean;
   reducedMotion: boolean;
   tutorialEnabled: boolean;
+  quality: QualitySetting;
+  /** An override of the quality tier's shadows and ground; `auto` follows the tier. */
   shadows: ShadowSetting;
 }
 
@@ -32,6 +35,7 @@ export const DEFAULT_CLIENT_SETTINGS: Readonly<ClientSettings> = {
   muted: false,
   reducedMotion: false,
   tutorialEnabled: true,
+  quality: "auto",
   shadows: "auto",
 };
 
@@ -44,8 +48,15 @@ const PALETTE_LABELS: Readonly<Record<TeamPaletteId, string>> = {
   tritanopia: "Tritanopia",
 };
 
+const QUALITY_LABELS: Readonly<Record<QualitySetting, string>> = {
+  auto: "Auto (recommended)",
+  low: "Low",
+  med: "Medium",
+  high: "High",
+};
+
 const SHADOW_LABELS: Readonly<Record<ShadowSetting, string>> = {
-  auto: "Auto",
+  auto: "Match quality",
   off: "Off",
   low: "Low",
   high: "High + ground detail",
@@ -90,6 +101,9 @@ function normalizeSettings(input: Partial<ClientSettings>): ClientSettings {
       typeof input.reducedMotion === "boolean" ? input.reducedMotion : DEFAULT_CLIENT_SETTINGS.reducedMotion,
     tutorialEnabled:
       typeof input.tutorialEnabled === "boolean" ? input.tutorialEnabled : DEFAULT_CLIENT_SETTINGS.tutorialEnabled,
+    quality: QUALITY_SETTINGS.includes(input.quality as QualitySetting)
+      ? (input.quality as QualitySetting)
+      : DEFAULT_CLIENT_SETTINGS.quality,
     shadows: SHADOW_SETTINGS.includes(input.shadows as ShadowSetting)
       ? (input.shadows as ShadowSetting)
       : DEFAULT_CLIENT_SETTINGS.shadows,
@@ -149,7 +163,11 @@ export class SettingsPanel {
   private readonly muteCheckbox: HTMLInputElement;
   private readonly reducedMotionCheckbox: HTMLInputElement;
   private readonly tutorialCheckbox: HTMLInputElement;
+  private readonly qualitySelect: HTMLSelectElement;
+  private readonly qualityStatus: HTMLElement;
   private readonly shadowSelect: HTMLSelectElement;
+  /** The tier being drawn, which Auto's line names. */
+  private tier: Tier | null = null;
   private readonly keybindButtons = new Map<Action, HTMLButtonElement>();
 
   private settings: ClientSettings;
@@ -312,27 +330,21 @@ export class SettingsPanel {
 
     // Graphics section
     const graphicsSection = this.makeSection("Graphics");
-    const shadowRow = document.createElement("label");
-    Object.assign(shadowRow.style, { display: "flex", alignItems: "center", justifyContent: "space-between" });
-    const shadowLabel = document.createElement("span");
-    shadowLabel.textContent = "Shadows";
-    const shadowSelect = document.createElement("select");
-    shadowSelect.dataset.setting = "shadows";
-    Object.assign(shadowSelect.style, {
-      padding: "5px 9px",
-      borderRadius: "7px",
-      border: `1px solid ${UI.panelBorder}`,
-      background: UI.panel,
-      color: UI.text,
-    });
-    for (const id of SHADOW_SETTINGS) shadowSelect.add(new Option(SHADOW_LABELS[id], id));
-    shadowSelect.addEventListener("change", () => {
-      this.updateSettings({ shadows: shadowSelect.value as ShadowSetting });
-      this.opts.onUiClick?.();
-    });
-    this.shadowSelect = shadowSelect;
-    shadowRow.append(shadowLabel, shadowSelect);
-    graphicsSection.appendChild(shadowRow);
+    this.qualitySelect = this.makeSelect(
+      graphicsSection,
+      "Quality",
+      "quality",
+      QUALITY_SETTINGS,
+      QUALITY_LABELS,
+      (id) => this.updateSettings({ quality: id }),
+    );
+    this.qualityStatus = document.createElement("div");
+    this.qualityStatus.dataset.qualityStatus = "";
+    Object.assign(this.qualityStatus.style, { color: UI.textDim, fontSize: "12px", textAlign: "right" });
+    graphicsSection.appendChild(this.qualityStatus);
+    this.shadowSelect = this.makeSelect(graphicsSection, "Shadows", "shadows", SHADOW_SETTINGS, SHADOW_LABELS, (id) =>
+      this.updateSettings({ shadows: id }),
+    );
 
     // Accessibility & Hints section
     const accessSection = this.makeSection("Accessibility & Hints");
@@ -450,6 +462,12 @@ export class SettingsPanel {
     this.syncKeybinds();
   }
 
+  /** Says where Auto stands. */
+  setTier(tier: Tier): void {
+    this.tier = tier;
+    this.syncQualityStatus();
+  }
+
   dispose(): void {
     this.stopCapture();
     this.root.remove();
@@ -493,7 +511,45 @@ export class SettingsPanel {
     this.muteCheckbox.checked = this.settings.muted;
     this.reducedMotionCheckbox.checked = this.settings.reducedMotion;
     this.tutorialCheckbox.checked = this.settings.tutorialEnabled;
+    this.qualitySelect.value = this.settings.quality;
     this.shadowSelect.value = this.settings.shadows;
+    this.syncQualityStatus();
+  }
+
+  private syncQualityStatus(): void {
+    const auto = this.settings.quality === "auto" && this.tier !== null;
+    this.qualityStatus.textContent = auto ? `Auto · now ${QUALITY_LABELS[this.tier as Tier]}` : "";
+  }
+
+  private makeSelect<T extends string>(
+    section: HTMLElement,
+    text: string,
+    setting: string,
+    values: readonly T[],
+    labels: Readonly<Record<T, string>>,
+    onChange: (value: T) => void,
+  ): HTMLSelectElement {
+    const row = document.createElement("label");
+    Object.assign(row.style, { display: "flex", alignItems: "center", justifyContent: "space-between" });
+    const label = document.createElement("span");
+    label.textContent = text;
+    const select = document.createElement("select");
+    select.dataset.setting = setting;
+    Object.assign(select.style, {
+      padding: "5px 9px",
+      borderRadius: "7px",
+      border: `1px solid ${UI.panelBorder}`,
+      background: UI.panel,
+      color: UI.text,
+    });
+    for (const id of values) select.add(new Option(labels[id], id));
+    select.addEventListener("change", () => {
+      onChange(select.value as T);
+      this.opts.onUiClick?.();
+    });
+    row.append(label, select);
+    section.appendChild(row);
+    return select;
   }
 
   private syncKeybinds(): void {

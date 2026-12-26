@@ -5,7 +5,7 @@
 - **Deciders:** WS-REN, WS-UX, WS-SIM, project owner
 - **Related:** [ADR-0006](0006-sim-worker-and-render-bridge.md), [ADR-0007](0007-rendering-threejs-webgpu.md),
   [ADR-0013](0013-versioning-and-release.md), [ADR-0015](0015-performance-budgets-quality-tiers.md),
-  [ADR-0033](0033-deterministic-fog-of-war.md), ADR-0040 (quality tiers, PR #69), [EXPERIENCE.md](../plan/EXPERIENCE.md)
+  [ADR-0033](0033-deterministic-fog-of-war.md), [ADR-0040](0040-graphics-quality-tiers-one-ladder.md), [EXPERIENCE.md](../plan/EXPERIENCE.md)
   J10 and §5
 
 ## Context

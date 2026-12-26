@@ -183,7 +183,7 @@ Off-critical-path but long-lead (start early, in parallel): style target art (wk
 
 | In scope | Out of scope |
 |---|---|
-| Quality auto-tier low/med/high/ultra with runtime adaptation | Phones |
+| Quality auto-tier low/med/high with runtime adaptation ([ADR-0040](../adr/0040-graphics-quality-tiers-one-ladder.md)) | Phones; an ultra tier (waits for bloom or similar) |
 | Shader/pipeline warmup, zero hitches > 50 ms in matches | |
 | Accessibility checklist complete ([EXPERIENCE §5](./EXPERIENCE.md)) | |
 | PWA: offline vs AI, install prompt | |

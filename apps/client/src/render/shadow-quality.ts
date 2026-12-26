@@ -1,5 +1,6 @@
 /**
- * The "Shadows" setting and what Auto does with it (ADR-0015, shadows only). Pure.
+ * The "Shadows" setting and what Auto does with it (ADR-0015, shadows only). Pure. The ladder that the setting
+ * overrides is in `quality.ts`.
  *
  * Auto starts from the GPU it finds and steps down when frames are slow. Something else may set the pace: a 50 Hz screen,
  * a battery saver's 30 fps, a busy CPU. Then turning shadows off gains nothing, so they come back, and only a clearly
@@ -11,9 +12,13 @@ export type ShadowLevel = Exclude<ShadowSetting, "auto">;
 
 export const SHADOW_MAP_SIZE: Readonly<Record<ShadowLevel, number>> = { off: 0, low: 1024, high: 2048 };
 
+export function isSoftwareGpu(gpu: string): boolean {
+  return /swiftshader|llvmpipe|softpipe|software/i.test(gpu);
+}
+
 /** Where Auto starts, from the GPU's self-description (empty when the browser does not say). */
 export function startingShadowLevel(gpu: string): ShadowLevel {
-  if (/swiftshader|llvmpipe|softpipe|software/i.test(gpu)) return "off";
+  if (isSoftwareGpu(gpu)) return "off";
   if (/nvidia|geforce|radeon (rx|pro)|\barc\b.*\ba\d{3}|apple m\d+ (pro|max|ultra)/i.test(gpu)) return "high";
   return "low";
 }

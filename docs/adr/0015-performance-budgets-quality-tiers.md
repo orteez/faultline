@@ -46,6 +46,9 @@ Sim budget: **≤ 400 simulated entities** (units + projectiles with state + bui
 
 ### 3. Quality tiers: low / med / high / ultra
 
+> The tier table below is superseded by [ADR-0040](0040-graphics-quality-tiers-one-ladder.md) §1: there is no *ultra* yet, and particles and MSAA are the same at every
+> tier. The budgets still hold. Its §3 says how this section's adaptation rules will change.
+
 | Setting | low | med | high | ultra |
 |---|---|---|---|---|
 | Render scale (DPR cap) | 0.75 × 1.0 | 1.0 × 1.5 | 1.0 × 2.0 | native |
