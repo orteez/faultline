@@ -13,10 +13,13 @@ export type BuildChannel = "local" | "preview" | "playtest" | "release";
 export interface BuildMeta {
   readonly channel: BuildChannel;
   readonly ref: string;
+  /** The client package's version, set by the build. */
+  readonly version?: string;
   readonly formUrl: string;
 }
 
 export interface BuildEnv {
+  VITE_APP_VERSION?: string;
   VITE_BUILD_CHANNEL?: string;
   VITE_BUILD_REF?: string;
   VITE_PLAYTEST_FORM_URL?: string;
@@ -25,6 +28,7 @@ export interface BuildEnv {
 export interface FeedbackContext {
   channel: BuildChannel;
   ref: string;
+  version?: string;
   backend: string;
   transport: string;
   seed?: number;
@@ -37,27 +41,29 @@ export function resolveBuildMeta(env: BuildEnv = {}): BuildMeta {
     rawChannel === "preview" || rawChannel === "playtest" || rawChannel === "release" ? rawChannel : "local";
   const ref = env.VITE_BUILD_REF?.trim() || "dev";
   const formUrl = env.VITE_PLAYTEST_FORM_URL?.trim() || DEFAULT_PLAYTEST_FORM_URL;
-  return { channel, ref, formUrl };
+  const version = env.VITE_APP_VERSION?.trim();
+  return version ? { channel, ref, formUrl, version } : { channel, ref, formUrl };
 }
 
 export function formatBadgeLabel(meta: BuildMeta): string {
   const shortRef = meta.ref.length > 10 ? meta.ref.slice(0, 7) : meta.ref;
+  const version = meta.version ? `v${meta.version} · ` : "";
   switch (meta.channel) {
     case "preview":
-      return `PR Preview · ${shortRef} · Feedback`;
+      return `PR Preview · ${version}${shortRef} · Feedback`;
     case "playtest":
-      return `Playtest · ${shortRef} · Feedback`;
+      return `Playtest · ${version}${shortRef} · Feedback`;
     case "release":
-      return `Feedback (${shortRef})`;
+      return `Feedback (${version}${shortRef})`;
     case "local":
-      return "Dev Build · Feedback";
+      return `Dev Build · ${version}Feedback`;
   }
 }
 
 export function buildPlaytestFeedbackUrl(baseUrl: string, ctx: FeedbackContext): string {
   const url = new URL(baseUrl);
   const shortRef = ctx.ref.length > 12 ? ctx.ref.slice(0, 7) : ctx.ref;
-  url.searchParams.set("build", `${ctx.channel} (${shortRef})`);
+  url.searchParams.set("build", `${ctx.channel} (${ctx.version ? `v${ctx.version}, ` : ""}${shortRef})`);
   const envParts = [ctx.backend, ctx.transport];
   if (ctx.seed !== undefined) envParts.push(`seed=${ctx.seed}`);
   url.searchParams.set("environment", envParts.join(" · "));
@@ -110,6 +116,7 @@ export class PlaytestBadge {
       link.href = buildPlaytestFeedbackUrl(opts.meta.formUrl, {
         channel: opts.meta.channel,
         ref: opts.meta.ref,
+        version: opts.meta.version,
         backend: opts.backend,
         transport: opts.transport,
         seed: opts.seed,

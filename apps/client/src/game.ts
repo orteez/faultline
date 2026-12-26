@@ -2,6 +2,7 @@
  * Lazy-loaded game view (three.js). Kept out of the boot chunk so the shell paints
  * and the sim worker starts generating the map while three downloads.
  */
+
 import type { BiomeId } from "@faultline/art-tokens";
 import { CommandKind, type MatchDescriptor } from "@faultline/protocol";
 import {
@@ -39,6 +40,7 @@ import {
   saveActiveMatch,
 } from "./net/index.ts";
 import { createPlayerLabel, lobbySlotNames, queueSlotNames } from "./net/player-name.ts";
+import { DEFAULT_API_URL, DEFAULT_RELAY_URL } from "./net/server-urls.ts";
 import { FrameClock } from "./perf/frame-clock.ts";
 import { FrameStats } from "./perf/frame-stats.ts";
 import { PerfHud } from "./perf/perf-hud.ts";
@@ -186,7 +188,7 @@ export async function startGame(
   const fogRule = opts.fog === true;
   const relay = opts.relay;
   const session = opts.session;
-  const apiClient = new ApiClient({ baseUrl: opts.apiUrl ?? "http://localhost:8081" });
+  const apiClient = new ApiClient({ baseUrl: opts.apiUrl ?? DEFAULT_API_URL });
   const isReplay = Boolean(opts.replay);
   const isBench = opts.isBench === true;
   const playerTeams = new Uint8Array(8);
@@ -672,7 +674,7 @@ export async function startGame(
         ...(names?.length ? { names } : {}),
       });
     }
-    nextUrl.searchParams.set("api", opts.apiUrl ?? "http://localhost:8081");
+    nextUrl.searchParams.set("api", opts.apiUrl ?? DEFAULT_API_URL);
     nextUrl.searchParams.set("map", overrideMapId ?? mapId);
     if (overrideMode) nextUrl.searchParams.set("mode", overrideMode);
     nextUrl.searchParams.set("leader", leaderId);
@@ -763,7 +765,7 @@ export async function startGame(
   const coverHint = new CoverHint();
   const bounties = new BountyPopups();
   const multiplayerPanel = new MultiplayerPanel({
-    defaultRelayUrl: "ws://localhost:8080/ws",
+    defaultRelayUrl: DEFAULT_RELAY_URL,
     inMatch: Boolean(relay),
     onUiClick: () => gameSfx.play("uiClick"),
     defaultLeader: leaderId,
@@ -851,7 +853,7 @@ export async function startGame(
         nextUrl.searchParams.set("relay", relayTarget);
         nextUrl.searchParams.set("spectate", "1");
         nextUrl.searchParams.set("map", grant?.descriptor.map.id ?? mapId);
-        nextUrl.searchParams.set("api", opts.apiUrl ?? "http://localhost:8081");
+        nextUrl.searchParams.set("api", opts.apiUrl ?? DEFAULT_API_URL);
         location.href = nextUrl.toString();
       })();
     },
@@ -1047,7 +1049,7 @@ export async function startGame(
         onShareReplay: async () => {
           try {
             const id = replay.id ?? (await apiClient.uploadReplay(replay.file, REPLAY_CONTENT_TYPE)).id;
-            const shareUrl = `${location.origin}${location.pathname}?replayId=${encodeURIComponent(id)}&t=${sim.cur[0] ?? 0}&api=${encodeURIComponent(opts.apiUrl ?? "http://localhost:8081")}`;
+            const shareUrl = `${location.origin}${location.pathname}?replayId=${encodeURIComponent(id)}&t=${sim.cur[0] ?? 0}&api=${encodeURIComponent(opts.apiUrl ?? DEFAULT_API_URL)}`;
             try {
               await navigator.clipboard?.writeText(shareUrl);
             } catch {

@@ -47,6 +47,19 @@ function starterMaps(): Plugin {
   };
 }
 
+const VERSION: string = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).version;
+
+/** Writes version.json beside the page, so anyone can ask a deployed site what it is running. */
+function versionFile(): Plugin {
+  return {
+    name: "faultline-version-file",
+    generateBundle() {
+      const source = JSON.stringify({ version: VERSION, ref: process.env.VITE_BUILD_REF || "dev" });
+      this.emitFile({ type: "asset", fileName: "version.json", source });
+    },
+  };
+}
+
 /**
  * Set FAULTLINE_COI=1 to serve with COOP/COEP headers (crossOriginIsolated → the
  * SharedArrayBuffer snapshot path). Default is OFF to match portal embeds (itch,
@@ -59,7 +72,8 @@ const coiHeaders = coi
 
 export default defineConfig({
   base: "./",
-  plugins: [starterMaps()],
+  plugins: [starterMaps(), versionFile()],
+  define: { "import.meta.env.VITE_APP_VERSION": JSON.stringify(VERSION) },
   server: { headers: coiHeaders },
   preview: { headers: coiHeaders },
   worker: { format: "es" },
