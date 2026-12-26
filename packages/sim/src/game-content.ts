@@ -146,6 +146,7 @@ export interface ContentRules {
     readonly mudSlowPct: number;
     readonly forestCoverPct: number;
   };
+  readonly crystals: { readonly coreSupply: number; readonly cellSupply: number };
   win: { readonly controlPointsToHold: number; readonly controlPointsTotal: number; readonly holdTicks: number };
   /** Optional sim tuning overrides (see SimTuning). */
   sim?: Partial<SimTuning>;
@@ -295,6 +296,10 @@ export class CompiledContent {
   readonly holdTicks: number;
   readonly hubDef: number;
   readonly tunnelDef: number;
+  /** The neutral building that pays out when destroyed, -1 if the content has none. */
+  readonly crystalCoreDef: number;
+  readonly crystalCoreSupply: number;
+  readonly crystalCellSupply: number;
   readonly seedPodDef: number;
   readonly anchorCells: number;
 
@@ -517,6 +522,9 @@ export class CompiledContent {
     if (hub === undefined) throw new Error('content: needs a building with id "hub"');
     this.hubDef = hub;
     this.tunnelDef = this.buildingIndex.get("tunnel") ?? -1;
+    this.crystalCoreDef = this.buildingIndex.get("crystal_core") ?? -1;
+    this.crystalCoreSupply = r.crystals.coreSupply;
+    this.crystalCellSupply = r.crystals.cellSupply;
     this.seedPodDef = this.buildingIndex.get("seed_pod") ?? -1;
   }
 

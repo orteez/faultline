@@ -48,6 +48,7 @@ import { PlayerTable } from "./players.ts";
 import { SeparationGrid, SpatialGrid } from "./spatial.ts";
 import { MatchStats } from "./stats.ts";
 import {
+  breakCrystals,
   combatSystem,
   completeStructure,
   economySystem,
@@ -128,6 +129,8 @@ export type SimEvent =
       reason: TerraformReason;
       cost: number;
     }
+  /** Crystal broken open: `player` got `amount` Supply for what stood at (cx, cy). */
+  | { type: "bounty"; player: number; amount: number; cx: number; cy: number }
   | { type: "power"; player: number; power: string; cx: number; cy: number }
   /** One slice of a sweeping terrain effect: the cells whose height it just changed. `source` is a power or disaster id. */
   | { type: "earthworks"; player: number; source: string; delta: number; cells: number[] }
@@ -800,6 +803,7 @@ export class Sim {
         ev.reason = res.reason;
         ev.cost = res.cost;
         if (res.ok) {
+          breakCrystals(this, cells, p);
           this.stats.terraformEdits[p]++;
           this.stats.terraformCells[p] += res.changed;
           this.stats.supplySpent[p] += res.cost;

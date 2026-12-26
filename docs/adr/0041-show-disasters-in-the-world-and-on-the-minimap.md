@@ -23,7 +23,7 @@ a timer and a minimap overlay, "visible to all equally".
 | Flash flood | nothing else | Low ground turns to water for 60 s, then to mud for 90 s. World and minimap show both as ordinary terrain |
 | Earthquake | nothing else | Ground in a 4 m strip steps up one level and back after 0.5 s. Turrets hit lose health |
 | Volcano | nothing else | The strip turns to bedrock for 45 s, then rises one level with a crystal patch |
-| Meteor shower | nothing else | A crater, damage, and a crystal core in **a player's team colour** (see below) |
+| Meteor shower | nothing else | A crater, damage, and a neutral crystal core, drawn as crystal |
 | Sandstorm | nothing else | Nothing, except that sight shrinks when fog of war is on |
 
 Changed ground also gets the usual fresh-dirt tint. No renderer and no minimap code reads `activeDisaster`.
@@ -61,8 +61,7 @@ file is not read by the sim. Crystal Marsh lists a storm there that can never co
 - The earthquake hurts **turrets and power-spawned structures only**. A hub's five sockets are at most 13 m away, so
   they are always spared with it; its turrets are at 25.5 m. The two height changes cancel out: 1 s later nothing had
   changed in 715 of 724 strikes. On Overgrown City in Light this is the only disaster.
-- The meteor shower is **one** meteor. The remaining 20 s are empty. Nothing in the sim lets a player claim its crystal
-  core.
+- The meteor shower is **one** meteor. The remaining 20 s are empty.
 - The sandstorm halves sight only with fog of war on, which is off by default. Without it, it only slows aircraft.
 
 **Limits that matter here**
@@ -129,7 +128,7 @@ therefore counts as struck,** without waiting for it.
 | Flood, after | "Units caught stay slowed. Water slows ground units", or only the first sentence if there is no water inside now |
 | Earthquake, warning | "Splits the ground: one side rises, one drops. Damages turrets and outlying structures" |
 | Earthquake, after | "The ground is splitting. Go round through the gaps" |
-| Meteor | "Heavy damage" |
+| Meteor | "Heavy damage. Leaves a crystal core: destroy it for +250 Supply" |
 | Sandstorm | "Sight halved, aircraft slowed" with fog of war, "Aircraft slowed" without |
 | Volcano, warning | "Damages everything inside" |
 
@@ -236,8 +235,9 @@ warning does not stutter.
 
 PR 1 also changes `makeDisaster` and the coordinate checks in `apps/client/test/multiplayer-panel.test.ts`.
 
-**Its own small bug-fix PR:** neutral entities get `RELATION_COLORS.neutral`. Today owner 255 is taken modulo six team
-colours, so the crystal core has slot 3's green, in the world and on the minimap.
+**Amended 2026-12-25: the crystal core pays.** Ordered to, units attack it; the player whose hit destroys it gets
+250 Supply at once (`rules.crystals`). No unit picks it as a target by itself. It is drawn as a cluster of shards in the neutral
+grey that everything unowned has.
 
 **Cut, possible later:** rain over the flood, sand streaks, a nudge when an earthquake warning starts, ambient loops, a
 look for the volcano.

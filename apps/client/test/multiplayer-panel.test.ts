@@ -618,7 +618,7 @@ describe("formatDisasterBanner", () => {
     });
     expect(formatDisasterBanner(storm, false).effect).toBe("Aircraft slowed");
     expect(formatDisasterBanner(scene({ id: "meteor_shower", name: "Meteor shower" }), false).effect).toBe(
-      "Heavy damage",
+      "Heavy damage. Leaves a crystal core: destroy it for +250 Supply",
     );
   });
 

@@ -78,6 +78,7 @@ import { ReplayStore } from "./replay/replay-store.ts";
 import type { SimClient, WorldInfo } from "./sim-client.ts";
 import { TelemetryLogger } from "./telemetry/telemetry.ts";
 import { CELL_SIZE, LEVEL_HEIGHT, makeTerrainPalette, type TerrainView } from "./terrain-mesh.ts";
+import { BountyPopups } from "./ui/bounty-popups.ts";
 import { CoverHint, unitsInCover } from "./ui/cover-hint.ts";
 import { DisasterBanner } from "./ui/disaster-banner.ts";
 import { MatchHud, type MatchMode } from "./ui/match-hud.ts";
@@ -516,6 +517,17 @@ export async function startGame(
         }
         continue;
       }
+      if (ev.type === "bounty") {
+        const wx = (ev.cx + 0.5) * CELL_SIZE;
+        const wz = (ev.cy + 0.5) * CELL_SIZE;
+        if (ev.player === localPlayer || fog.isAlly(ev.player) || fog.seesPoint(wx, wz)) {
+          const wy = groundAt(wx, wz);
+          bounties.add(wx, wy + 2, wz, ev.amount, performance.now());
+          juice.sim.emitEdit(wx, wy, wz, 0, -1);
+          gameSfx.play("cpCapture");
+        }
+        continue;
+      }
       if (ev.type === "power") {
         const x = (ev.cx + 0.5) * CELL_SIZE;
         const z = (ev.cy + 0.5) * CELL_SIZE;
@@ -721,6 +733,7 @@ export async function startGame(
 
   const disasterBanner = new DisasterBanner(fogRule);
   const coverHint = new CoverHint();
+  const bounties = new BountyPopups();
   const multiplayerPanel = new MultiplayerPanel({
     defaultRelayUrl: "ws://localhost:8080/ws",
     inMatch: Boolean(relay),
@@ -1276,6 +1289,7 @@ export async function startGame(
     const disasterState = session?.matchEnd ? null : sim.matchState;
     const disaster = disasters.update(disasterState, drawnTick, shown, now, rts.settings.reducedMotion);
     disasterBanner.update(disaster, rts.settings.reducedMotion);
+    bounties.update(now, camera, rts.settings.reducedMotion);
     combatVfx.updateBeams(
       session?.matchEnd ? [] : sim.matchState?.sweeps,
       drawnTick,

@@ -53,6 +53,7 @@ const Archetype = {
   Walker: 7,
   Artillery: 8,
   Titan: 9,
+  Crystal: 10,
 } as const;
 type ArchetypeId = (typeof Archetype)[keyof typeof Archetype];
 
@@ -81,6 +82,7 @@ export const UNIT_SHAPES: readonly UnitShape[] = [
   { type: EntityType.Unit, archetype: "walker", size: [2.0, 2.2, 2.0], capacity: 512, hoverHeight: 0 },
   { type: EntityType.Unit, archetype: "artillery", size: [2.4, 1.9, 3.1], capacity: 512, hoverHeight: 0 },
   { type: EntityType.Unit, archetype: "titan", size: [4.2, 5.2, 3.8], capacity: 128, hoverHeight: 0 },
+  { type: EntityType.Building, archetype: "crystal", size: [4.2, 3.6, 4.2], capacity: 64, hoverHeight: 0 },
 ];
 
 const UNIT_ARCHETYPE_BY_DEF: Uint8Array = (() => {
@@ -120,7 +122,8 @@ const BUILDING_ARCHETYPE_BY_DEF: Uint8Array = (() => {
   for (let i = 0; i < BUILDINGS.length; i++) {
     const b = BUILDINGS[i];
     if (!b) continue;
-    arr[i] = b.slot === "turret" || b.id === "seed_pod" ? Archetype.Turret : Archetype.Building;
+    if (b.id === "crystal_core") arr[i] = Archetype.Crystal;
+    else arr[i] = b.slot === "turret" || b.id === "seed_pod" ? Archetype.Turret : Archetype.Building;
   }
   return arr;
 })();
@@ -636,6 +639,18 @@ function buildArchetypeGeometry(archetype: ArchetypeId, height: number): BufferG
           box(2.1, 0.58, 1.65, -0.15, 2.24, -0.15),
           box(1.5, 0.92, 0.85, 0, 0.72, 1.25),
           cyl(0.28, 0.36, 1.05, 8, 0.95, 2.28, -0.75),
+        ],
+        height,
+      );
+    case Archetype.Crystal:
+      // A cluster of pointed shards on a low rock: nothing anybody built.
+      return mergeGeometries(
+        [
+          cyl(1.8, 2.1, 0.5, 6, 0, 0.25, 0),
+          cyl(0, 1.1, 3.2, 5, 0, 2.0, 0),
+          cyl(0, 0.75, 2.3, 5, 1.15, 1.4, 0.35, 0, 0, -0.45),
+          cyl(0, 0.65, 2.0, 5, -1.1, 1.3, -0.4, 0.2, 0, 0.5),
+          cyl(0, 0.55, 1.7, 5, -0.15, 1.15, 1.15, 0.55, 0, 0),
         ],
         height,
       );

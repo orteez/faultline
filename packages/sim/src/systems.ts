@@ -56,6 +56,29 @@ function addSupply(sim: Sim, p: number, amount: number): void {
   sim.stats.supplyEarned[p] += amount;
 }
 
+// ------------------------------------------------------------------ crystals
+
+/** Pays `player` for crystal broken at (cx, cy). Nobody is paid for what a disaster or an expiry breaks. */
+function payBounty(sim: Sim, player: number, supply: number, cx: number, cy: number): void {
+  if (player < 0 || player >= sim.config.players || supply <= 0) return;
+  addSupply(sim, player, supply * 65536);
+  sim.stats.supplyFromCrystals[player] += supply;
+  sim.events.push({ type: "bounty", player, amount: supply, cx, cy });
+}
+
+/**
+ * Shatters the crystal cells among `cells` into open ground and pays `player` once for the lot. A cell pays only
+ * while it is still crystal, so nothing is paid twice.
+ */
+export function breakCrystals(sim: Sim, cells: readonly number[], player: number): void {
+  const w = sim.world;
+  const broken = cells.filter((c) => w.terrain[c] === TerrainType.Crystal);
+  if (broken.length === 0) return;
+  writeTerrain(sim, Int32Array.from(broken), null, TerrainType.Grass);
+  const at = broken[broken.length >> 1];
+  payBounty(sim, player, broken.length * sim.content.crystalCellSupply, at % w.width, (at / w.width) | 0);
+}
+
 // ------------------------------------------------------------------ lifecycle
 
 /** Applies a structure's completion effects (pop, power, anchor zones, LP rate). */
@@ -90,7 +113,12 @@ export function removeEntity(sim: Sim, id: number, killer: number): void {
   const S = sim.stats;
   const p = e.owner[id];
   const def = e.def[id];
-  const credit = killer >= 0 && killer < sim.config.players && P.team[killer] !== e.team[id];
+  // A neutral entity is nobody's kill: it counts for no statistic and no leader points.
+  const credit =
+    killer >= 0 && killer < sim.config.players && e.team[id] !== NEUTRAL_PLAYER && P.team[killer] !== e.team[id];
+  // The player whose damage takes a core to 0 gets it: hits land one at a time, in a fixed order.
+  if (e.type[id] === EntityType.Building && def === c.crystalCoreDef)
+    payBounty(sim, killer, c.crystalCoreSupply, e.posX[id] >> CELL_POS_SHIFT, e.posY[id] >> CELL_POS_SHIFT);
   let value = 0;
   if (e.isUnit(id)) {
     if (p < sim.config.players) {
@@ -182,7 +210,7 @@ export function damageEntity(sim: Sim, t: number, dmg: number, attacker: number,
   e.hp[t] -= dmg;
   e.lastHit[t] = sim.tick;
   const S = sim.stats;
-  if (attacker >= 0 && attacker < sim.config.players) {
+  if (attacker >= 0 && attacker < sim.config.players && e.team[t] !== NEUTRAL_PLAYER) {
     if (dtype >= 0) S.damageByType[attacker * 4 + dtype] += dmg;
     else S.damageByPowers[attacker] += dmg;
     if (unitDef >= 0) S.damageByUnit[attacker * S.nUnits + unitDef] += dmg;
@@ -329,7 +357,8 @@ function acquire(sim: Sim, id: number, radius: number, mask: number): number {
       const b = by * g.bx + bx;
       if ((g.teams[b] & enemyBits) === 0) continue;
       for (let j = g.head[b]; j >= 0; j = g.next[j]) {
-        if (e.team[j] === myTeam || !e.alive[j]) continue;
+        // Neutral things (crystal cores) are only ever attacked on a player's order.
+        if (e.team[j] === myTeam || e.team[j] === NEUTRAL_PLAYER || !e.alive[j]) continue;
         if (fog && !sim.vis.has(myTeam, cellOf(sim, j))) continue;
         let penalty = 0;
         if (e.isUnit(j)) {
@@ -460,6 +489,7 @@ export function combatSystem(sim: Sim): void {
       if (tick < e.cooldown[id]) continue;
       e.cooldown[id] = tick + atk;
       const tIsUnit = e.isUnit(t);
+      const tNeutral = e.team[t] === NEUTRAL_PLAYER;
       const armor = tIsUnit ? c.uArmor[e.def[t]] : ArmorClass.Structure;
       let d = Math.trunc((dmg * c.matrix[dtype * 4 + armor]) / 100);
       if (isUnit && e.statusUntil[base + StatusSlot.DamageBuff] > tick)
@@ -476,7 +506,7 @@ export function combatSystem(sim: Sim): void {
       const finalDmg = Math.max(d, 1);
       damageEntity(sim, t, finalDmg, e.owner[id], dtype, isUnit ? def : -1);
       const targetKilled = !e.alive[t];
-      if (isUnit && e.alive[id]) {
+      if (isUnit && e.alive[id] && !tNeutral) {
         grantUnitXp(sim, id, finalDmg + (targetKilled ? 100 : 0));
       }
       if (
@@ -487,6 +517,8 @@ export function combatSystem(sim: Sim): void {
       ) {
         const tCell = (e.posY[t] >> CELL_POS_SHIFT) * W + (e.posX[t] >> CELL_POS_SHIFT);
         applyTerraform(w, [tCell], -1, { player: NEUTRAL_PLAYER, charge: false });
+        // A shell that lands beside crystal shatters it: nothing can stand on the crystal itself.
+        breakCrystals(sim, cellsInSquare(w, tCell % W, (tCell / W) | 0, 1), e.owner[id]);
       }
       if (targetKilled) {
         e.target[id] = NO_ENTITY;
@@ -880,13 +912,15 @@ function dozerEdit(sim: Sim, id: number): void {
   const cy = e.jobY[id];
   const r = e.jobRadius[id];
   const delta = e.jobDelta[id];
-  const res = applyTerraform(sim.world, cellsInSquare(sim.world, cx, cy, r), delta, {
+  const cells = cellsInSquare(sim.world, cx, cy, r);
+  const res = applyTerraform(sim.world, cells, delta, {
     player: p,
     charge: sim.config.chargeTerraform,
     baseCost: sim.content.dozerCost,
     teams: sim.players.team,
   });
   if (res.ok) {
+    breakCrystals(sim, cells, p);
     sim.stats.terraformEdits[p]++;
     sim.stats.terraformCells[p] += res.changed;
     sim.stats.supplySpent[p] += res.cost;
@@ -1022,6 +1056,8 @@ function powerTerraform(sim: Sim, p: number, cells: number[], delta: number, ign
     player: ignoreAnchors ? NEUTRAL_PLAYER : p,
     charge: false,
   });
+  // Digging breaks crystal; raising the ground carries it up.
+  if (delta < 0) breakCrystals(sim, cells, p);
   if (res.ok && p < sim.config.players) {
     sim.stats.terraformEdits[p]++;
     sim.stats.terraformCells[p] += res.changed;
@@ -1147,6 +1183,7 @@ function executeEffect(sim: Sim, i: number): boolean {
     case "damage": {
       if (disaster && cells.length === 0) return false;
       if (steps > 1) cells = sweepSlice(sim, ef.shape, cells, i, steps, 1);
+      if (!global && !disaster && p < sim.config.players) breakCrystals(sim, cells, p);
       if (!global || disaster) stampCells(sim, cells);
       const useStamp = !global || disaster !== null;
       const bonus = leader >= 0 ? c.lExplosiveStructurePct[leader] : 0;
@@ -1366,6 +1403,7 @@ function sweepTerraform(
   if (applyTerraform(w, cells, delta, opts).reason === "walls_in_hub") {
     for (const c of cells) applyTerraform(w, [c], delta, opts);
   }
+  if (delta < 0) breakCrystals(sim, cells, p);
   const changed = cells.filter((c, j) => w.heights[c] !== before[j]);
   if (changed.length === 0) return;
   if (p < sim.config.players) {
