@@ -268,7 +268,7 @@ export function castPowers(view: BotView, plan: Plan): void {
         e.kind === "damage" ||
         (e.kind === "status" && e.affects === "enemy") ||
         (e.kind === "terraform" && e.delta < 0) ||
-        e.kind === "setTerrain",
+        (e.kind === "setTerrain" && e.terrain !== "forest"),
     );
     let target: CellPoint | null = harmful ? enemyAt : front;
     if (pw.targeting === "global" || pw.targeting === "self") target = front;
@@ -343,6 +343,7 @@ export function followBuildOrder(view: BotView, plan: Plan, order: readonly stri
     const n = (want.get(b) ?? 0) + 1;
     want.set(b, n);
     if (count(view, b) < n) {
+      if (b === "extractor" && !view.myHubs().some((h) => view.hasFreeNode(h))) continue;
       tryBuild(view, plan, b);
       return false;
     }
