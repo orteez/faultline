@@ -1113,6 +1113,7 @@ export class MatchHud {
         ref.def.maxPerPlayer !== undefined && (ownedBuildingCounts.get(ref.def.id) ?? 0) >= ref.def.maxPerPlayer;
       const enabled = hasCompletedHub && slotFree && canAfford && !maxed;
       ref.button.disabled = !enabled;
+      ref.button.dataset.lacks = player && !canAfford && !maxed ? "supply" : "";
       ref.button.style.opacity = enabled ? "1" : "0.48";
       ref.button.style.cursor = enabled ? "pointer" : "not-allowed";
       ref.cost.textContent = maxed ? "MAX" : `${ref.def.costSupply}S`;
@@ -1136,6 +1137,7 @@ export class MatchHud {
       const cost = DEFAULT_TUNING.tierUpgradeCostSupply[player.tier - 1] ?? 0;
       const canUpgrade = hasCompletedHub && player.power >= reqPower && player.supply >= cost;
       this.upgradeBtn.disabled = !canUpgrade;
+      this.upgradeBtn.dataset.lacks = player.supply < cost ? "supply" : "";
       this.upgradeBtn.style.opacity = canUpgrade ? "1" : "0.48";
       this.upgradeBtn.style.cursor = canUpgrade ? "pointer" : "not-allowed";
       this.upgradeBtn.textContent = `Upgrade → T${player.tier + 1} · ${cost}S · ${reqPower}P`;
@@ -1153,6 +1155,7 @@ export class MatchHud {
       const popOk = player !== null && player.popUsed + ref.def.pop <= player.popCap;
       const enabled = hasProducer && tierOk && afford && popOk;
       ref.button.disabled = !enabled;
+      ref.button.dataset.lacks = player && !afford ? "supply" : "";
       ref.button.style.opacity = enabled ? "1" : "0.45";
       ref.button.style.cursor = enabled ? "pointer" : "not-allowed";
       const q = queueCounts.get(ref.def.id) ?? 0;
