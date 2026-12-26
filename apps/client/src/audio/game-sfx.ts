@@ -1,40 +1,129 @@
 /**
- * Zero-asset procedural WebAudio synthesizer for Faultline gameplay SFX.
- * Lazily boots AudioContext on first audible play, fails silently in headless/SSR
- * environments, and throttles high-frequency cues so large battles never clip.
+ * What the game hears: turns cues, shots, deaths, terrain edits and disasters into sounds on `AudioEngine`. Every
+ * sound is synthesized (`sounds.ts`). The AudioContext boots on the first click or key, and the whole thing is a
+ * silent no-op where there is no WebAudio.
  */
+import { type DamageType, UNITS } from "@faultline/content";
+import { EntityType } from "@faultline/sim";
+import { blastSize, type Death, DeathWatcher, damageTypeOf } from "../render/combat-fx-events.ts";
+import { BlastSize } from "../render/combat-fx-sim.ts";
+import { AudioEngine, type PlayOptions } from "./engine.ts";
+import { Intensity, type Listener, place } from "./mix.ts";
+import type { SoundId } from "./sounds.ts";
 
 export type GameSfxKind =
+  | "uiClick"
+  | "select"
   | "orderAck"
-  | "shot"
-  | "explosion"
+  | "attackOrder"
   | "buildStart"
   | "buildComplete"
+  | "deny"
+  | "noSupply"
   | "powerCast"
   | "telegraphWarning"
+  | "disasterWarning"
   | "cpCapture"
   | "victory"
-  | "defeat"
-  | "uiClick";
+  | "defeat";
 
 export const GAME_SFX_THROTTLE_MS: Readonly<Record<GameSfxKind, number>> = {
+  uiClick: 40,
+  select: 90,
   orderAck: 80,
-  shot: 90,
-  explosion: 120,
+  attackOrder: 80,
   buildStart: 80,
   buildComplete: 120,
+  deny: 150,
+  noSupply: 250,
   powerCast: 150,
   telegraphWarning: 400,
+  disasterWarning: 2000,
   cpCapture: 250,
   victory: 500,
   defeat: 500,
-  uiClick: 40,
 };
+
+/** How often one battlefield sound may start; anything faster only adds mud. */
+const FIELD_THROTTLE_MS: Partial<Record<SoundId, number>> = {
+  rifle: 55,
+  autogun: 90,
+  rocket: 150,
+  cannon: 140,
+  artillery: 300,
+  energy: 100,
+  acid: 80,
+  turret: 120,
+  hitBullet: 70,
+  hitBlast: 110,
+  hitEnergy: 100,
+  hitAcid: 100,
+  dieInfantry: 70,
+  dieVehicle: 110,
+  dieHeavy: 160,
+  dieBuilding: 180,
+  dieHub: 400,
+  raise: 180,
+  lower: 180,
+  ramp: 180,
+};
+
+const IMPACTS: Readonly<Record<DamageType, SoundId>> = {
+  ballistic: "hitBullet",
+  explosive: "hitBlast",
+  energy: "hitEnergy",
+  acid: "hitAcid",
+};
+
+const DEATHS: Readonly<Record<BlastSize, SoundId>> = {
+  [BlastSize.Infantry]: "dieInfantry",
+  [BlastSize.Vehicle]: "dieVehicle",
+  [BlastSize.Heavy]: "dieHeavy",
+  [BlastSize.Building]: "dieBuilding",
+  [BlastSize.Hub]: "dieHub",
+};
+
+const STRIKES: Readonly<Record<string, SoundId>> = {
+  earthquake: "quake",
+  meteor_shower: "meteor",
+  volcano: "eruption",
+  flash_flood: "flood",
+  sandstorm: "sandstorm",
+};
+
+/** Seconds between a shot and its impact: the tracer's flight. */
+const TRACER_FLIGHT_S = 0.14;
+/** A match whose tick has not moved for this long is paused or stalled: its guns are silent. */
+const STILL_MS = 300;
+
+export function weaponSound(type: number, def: number): SoundId {
+  if (type !== EntityType.Unit && type !== EntityType.Dozer) return "turret";
+  const unit = UNITS[def];
+  if (!unit) return "rifle";
+  if (unit.role === "artillery" || unit.role === "super") return "artillery";
+  const damage = damageTypeOf(type, def);
+  if (damage === "energy") return "energy";
+  if (damage === "acid") return "acid";
+  if (damage === "explosive") return unit.armor === "infantry" ? "rocket" : "cannon";
+  return unit.armor === "infantry" ? "rifle" : "autogun";
+}
 
 export interface GameSfxLevels {
   masterVolume?: number;
   sfxVolume?: number;
+  ambientVolume?: number;
   muted?: boolean;
+}
+
+/** One frame's view of the match. */
+export interface AudioFrame {
+  dt: number;
+  nowMs: number;
+  listener: Listener;
+  /** The unfiltered snapshot being drawn, for deaths. */
+  all: Int32Array;
+  /** Whether the player is watching an entity. */
+  sees: (owner: number, x: number, z: number) => boolean;
 }
 
 /** Pure helper returning true when a cue played too recently to trigger again. */
@@ -61,18 +150,24 @@ function nowMilliseconds(): number {
 export class GameSfx {
   private _masterVolume = 0.7;
   private _sfxVolume = 0.8;
+  private _ambientVolume = 0.6;
   muted = false;
 
-  private ctx: AudioContext | null = null;
-  private noiseBuf: AudioBuffer | null = null;
-  private readonly lastPlayed = new Map<GameSfxKind, number>();
+  private engine: AudioEngine | null = null;
+  private listener: Listener = { x: 0, z: 0, yaw: 0, distance: 95 };
+  private readonly lastPlayed = new Map<GameSfxKind | SoundId, number>();
+  private readonly deaths = new DeathWatcher();
+  private readonly intensity = new Intensity();
+  private tick = -1;
+  private tickAtMs = 0;
+  private nowMs = 0;
 
   get masterVolume(): number {
     return this._masterVolume;
   }
 
   set masterVolume(value: number) {
-    this._masterVolume = clampUnit(value, this._masterVolume);
+    this.setLevels({ masterVolume: value });
   }
 
   get sfxVolume(): number {
@@ -80,7 +175,11 @@ export class GameSfx {
   }
 
   set sfxVolume(value: number) {
-    this._sfxVolume = clampUnit(value, this._sfxVolume);
+    this.setLevels({ sfxVolume: value });
+  }
+
+  get ambientVolume(): number {
+    return this._ambientVolume;
   }
 
   setLevels(levels: GameSfxLevels): void {
@@ -90,192 +189,176 @@ export class GameSfx {
     if (levels.sfxVolume !== undefined) {
       this._sfxVolume = clampUnit(levels.sfxVolume, this._sfxVolume);
     }
+    if (levels.ambientVolume !== undefined) {
+      this._ambientVolume = clampUnit(levels.ambientVolume, this._ambientVolume);
+    }
     if (levels.muted !== undefined) {
       this.muted = levels.muted;
     }
+    this.applyLevels();
   }
 
-  private ensureContext(): AudioContext | null {
-    if (this.muted || this._masterVolume * this._sfxVolume <= 0) return null;
-    if (this.ctx) {
-      if (this.ctx.state === "suspended") {
-        try {
-          const maybePromise = this.ctx.resume();
-          if (maybePromise && typeof maybePromise.catch === "function") {
-            void maybePromise.catch(() => {});
-          }
-        } catch {
-          // Ignore resume rejections in restricted/headless contexts.
-        }
-      }
-      return this.ctx;
-    }
-    if (typeof globalThis === "undefined") return null;
-    const host = globalThis as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext };
-    const Ctor = host.AudioContext ?? host.webkitAudioContext;
-    if (!Ctor) return null;
-    try {
-      const ctx = new Ctor();
-      if (ctx.state === "suspended") {
-        try {
-          const maybePromise = ctx.resume();
-          if (maybePromise && typeof maybePromise.catch === "function") {
-            void maybePromise.catch(() => {});
-          }
-        } catch {
-          // Ignore resume rejections.
-        }
-      }
-      this.ctx = ctx;
-      this.noiseBuf = this.createNoiseBuffer(ctx);
-      return ctx;
-    } catch {
-      return null;
-    }
+  private applyLevels(): void {
+    this.engine?.setLevels({
+      master: this.muted ? 0 : this._masterVolume,
+      sfx: this._sfxVolume,
+      ambient: this._ambientVolume,
+    });
   }
 
-  private createNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
-    try {
-      const len = Math.max(1, Math.floor(ctx.sampleRate * 0.5));
-      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-      const ch = buf.getChannelData(0);
-      let s = 0x51a7f3b9;
-      for (let i = 0; i < len; i++) {
-        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-        ch[i] = s / 0x80000000 - 1;
+  private ensureEngine(): AudioEngine | null {
+    if (this.muted || this._masterVolume <= 0) return null;
+    if (!this.engine) {
+      const host = globalThis as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext };
+      const Ctor = host.AudioContext ?? host.webkitAudioContext;
+      if (!Ctor) return null;
+      try {
+        this.engine = new AudioEngine(new Ctor());
+        this.applyLevels();
+        this.engine.startLoops();
+        this.engine.prewarm();
+      } catch {
+        return null;
       }
-      return buf;
-    } catch {
-      return null;
     }
+    this.resume();
+    return this.engine;
   }
 
-  /** Plays a synthesized cue if not muted or throttled. Returns true when scheduled. */
-  play(kind: GameSfxKind, nowMs: number = nowMilliseconds()): boolean {
-    const level = this.muted ? 0 : this._masterVolume * this._sfxVolume;
-    if (level <= 0) return false;
+  private resume(): void {
+    const ctx = this.engine?.ctx as AudioContext | undefined;
+    if (ctx?.state === "suspended") void ctx.resume()?.catch(() => {});
+  }
 
-    const minInterval = GAME_SFX_THROTTLE_MS[kind];
-    const prev = this.lastPlayed.get(kind) ?? Number.NEGATIVE_INFINITY;
-    if (shouldThrottleSound(prev, nowMs, minInterval)) return false;
+  /**
+   * Boots audio on the first gesture, as browsers require, silences a hidden tab, and answers a press on a command
+   * button that is greyed out.
+   */
+  attach(doc: Document): void {
+    const gesture = (): void => {
+      this.ensureEngine();
+    };
+    doc.addEventListener(
+      "pointerdown",
+      (event) => {
+        gesture();
+        const button = (event.target as Element | null)?.closest?.("button");
+        if (button?.disabled) this.play(button.dataset.lacks === "supply" ? "noSupply" : "deny");
+      },
+      true,
+    );
+    doc.addEventListener("keydown", gesture, true);
+    doc.addEventListener("visibilitychange", () => {
+      if (doc.hidden) void (this.engine?.ctx as AudioContext | undefined)?.suspend?.()?.catch(() => {});
+      else this.resume();
+    });
+  }
 
-    const ctx = this.ensureContext();
-    if (!ctx) return false;
-
-    this.lastPlayed.set(kind, nowMs);
+  private emit(id: SoundId, throttle: GameSfxKind | SoundId, interval: number, nowMs: number, options?: PlayOptions) {
+    if (this.muted || this._masterVolume * this._sfxVolume <= 0) return false;
+    const prev = this.lastPlayed.get(throttle) ?? Number.NEGATIVE_INFINITY;
+    if (shouldThrottleSound(prev, nowMs, interval)) return false;
+    const engine = this.ensureEngine();
+    if (!engine) return false;
     try {
-      this.synthesize(ctx, kind, ctx.currentTime, level);
-      return true;
+      if (!engine.play(id, options)) return false;
     } catch {
       return false;
     }
+    this.lastPlayed.set(throttle, nowMs);
+    return true;
   }
 
-  private tone(
-    ctx: AudioContext,
-    type: OscillatorType,
-    startTime: number,
-    duration: number,
-    freqStart: number,
-    freqEnd: number,
-    peakGain: number,
-  ): void {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(Math.max(20, freqStart), startTime);
-    if (freqEnd !== freqStart) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), startTime + duration);
-    }
-    gain.gain.setValueAtTime(Math.max(0.0001, peakGain), startTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(startTime);
-    osc.stop(startTime + duration + 0.015);
+  /** A cue that is not anywhere on the map. Returns true when scheduled. */
+  play(kind: GameSfxKind, nowMs: number = nowMilliseconds()): boolean {
+    return this.emit(kind, kind, GAME_SFX_THROTTLE_MS[kind], nowMs);
   }
 
-  private noiseBurst(
-    ctx: AudioContext,
-    startTime: number,
-    duration: number,
-    filterType: BiquadFilterType,
-    freqStart: number,
-    freqEnd: number,
-    q: number,
-    peakGain: number,
-  ): void {
-    if (!this.noiseBuf) return;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuf;
-    const filter = ctx.createBiquadFilter();
-    filter.type = filterType;
-    filter.frequency.setValueAtTime(Math.max(30, freqStart), startTime);
-    if (freqEnd !== freqStart) {
-      filter.frequency.exponentialRampToValueAtTime(Math.max(30, freqEnd), startTime + duration);
-    }
-    filter.Q.setValueAtTime(q, startTime);
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(Math.max(0.0001, peakGain), startTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
-    src.connect(filter).connect(gain).connect(ctx.destination);
-    src.start(startTime);
-    src.stop(startTime + duration + 0.02);
+  /** A sound at a point on the ground, quieter and panned by where the camera looks. */
+  playAt(id: SoundId, x: number, z: number, nowMs: number = nowMilliseconds(), gain = 1, delay = 0): boolean {
+    const at = place(x, z, this.listener);
+    if (!at) return false;
+    return this.emit(id, id, FIELD_THROTTLE_MS[id] ?? 0, nowMs, {
+      gain: at.gain * gain,
+      pan: at.pan,
+      rate: 0.92 + Math.random() * 0.16,
+      delay,
+    });
   }
 
-  private synthesize(ctx: AudioContext, kind: GameSfxKind, t: number, vol: number): void {
-    switch (kind) {
-      case "uiClick":
-        this.tone(ctx, "triangle", t, 0.032, 1100, 620, 0.1 * vol);
-        break;
-      case "orderAck":
-        this.tone(ctx, "sine", t, 0.055, 520, 620, 0.13 * vol);
-        this.tone(ctx, "triangle", t + 0.04, 0.065, 780, 920, 0.11 * vol);
-        break;
-      case "shot":
-        this.tone(ctx, "sine", t, 0.055, 680, 175, 0.12 * vol);
-        this.noiseBurst(ctx, t, 0.065, "bandpass", 1800, 720, 1.1, 0.14 * vol);
-        break;
-      case "explosion":
-        this.tone(ctx, "sine", t, 0.38, 120, 28, 0.32 * vol);
-        this.tone(ctx, "triangle", t, 0.24, 92, 34, 0.18 * vol);
-        this.noiseBurst(ctx, t, 0.42, "lowpass", 950, 140, 0.8, 0.28 * vol);
-        break;
-      case "buildStart":
-        this.tone(ctx, "triangle", t, 0.08, 240, 110, 0.16 * vol);
-        this.tone(ctx, "triangle", t + 0.075, 0.1, 320, 185, 0.14 * vol);
-        this.noiseBurst(ctx, t, 0.09, "bandpass", 980, 540, 1.5, 0.08 * vol);
-        break;
-      case "buildComplete":
-        this.tone(ctx, "sine", t, 0.14, 523.25, 523.25, 0.13 * vol);
-        this.tone(ctx, "sine", t + 0.07, 0.16, 659.25, 659.25, 0.13 * vol);
-        this.tone(ctx, "triangle", t + 0.14, 0.24, 783.99, 783.99, 0.15 * vol);
-        break;
-      case "powerCast":
-        this.tone(ctx, "sawtooth", t, 0.34, 210, 840, 0.1 * vol);
-        this.tone(ctx, "sine", t + 0.04, 0.38, 420, 1080, 0.14 * vol);
-        this.noiseBurst(ctx, t, 0.32, "bandpass", 420, 2200, 2.2, 0.12 * vol);
-        break;
-      case "telegraphWarning":
-        this.tone(ctx, "square", t, 0.11, 660, 620, 0.11 * vol);
-        this.tone(ctx, "triangle", t + 0.16, 0.11, 495, 465, 0.12 * vol);
-        this.tone(ctx, "square", t + 0.32, 0.13, 660, 600, 0.11 * vol);
-        break;
-      case "cpCapture":
-        this.tone(ctx, "triangle", t, 0.22, 587.33, 587.33, 0.14 * vol);
-        this.tone(ctx, "sine", t + 0.12, 0.38, 880, 880, 0.16 * vol);
-        this.tone(ctx, "sine", t + 0.12, 0.38, 440, 440, 0.1 * vol);
-        break;
-      case "victory":
-        this.tone(ctx, "triangle", t, 0.18, 523.25, 523.25, 0.15 * vol);
-        this.tone(ctx, "triangle", t + 0.12, 0.18, 659.25, 659.25, 0.15 * vol);
-        this.tone(ctx, "triangle", t + 0.24, 0.2, 783.99, 783.99, 0.16 * vol);
-        this.tone(ctx, "sine", t + 0.36, 0.52, 1046.5, 1046.5, 0.18 * vol);
-        break;
-      case "defeat":
-        this.tone(ctx, "triangle", t, 0.26, 440, 420, 0.14 * vol);
-        this.tone(ctx, "triangle", t + 0.22, 0.28, 349.23, 330, 0.14 * vol);
-        this.tone(ctx, "sine", t + 0.44, 0.5, 293.66, 261.63, 0.16 * vol);
-        break;
+  /** A visible shot, muzzle to target. Matches `CombatVfx.onShot`. */
+  shot = (
+    type: number,
+    def: number,
+    x0: number,
+    _y0: number,
+    z0: number,
+    x1: number,
+    _y1: number,
+    z1: number,
+  ): void => {
+    // Judged by the last frame's clock, not this instant's: a slow frame is not a paused match.
+    if (this.nowMs - this.tickAtMs > STILL_MS) return;
+    const now = nowMilliseconds();
+    const near = place(x0, z0, this.listener);
+    if (near) this.intensity.add(0.012 * near.gain);
+    this.playAt(weaponSound(type, def), x0, z0, now);
+    this.playAt(IMPACTS[damageTypeOf(type, def)], x1, z1, now, 1, TRACER_FLIGHT_S);
+  };
+
+  frame(frame: AudioFrame): void {
+    this.listener = frame.listener;
+    this.nowMs = frame.nowMs;
+    const tick = frame.all[0] as number;
+    if (tick !== this.tick) {
+      this.tick = tick;
+      this.tickAtMs = frame.nowMs;
     }
+    this.deaths.observe(frame.all, frame.sees, this.die);
+    this.engine?.setIntensity(this.intensity.update(frame.dt));
+  }
+
+  private readonly die = (death: Readonly<Death>): void => {
+    const size = blastSize(death.type, death.def);
+    // A structure whose time ran out only crumbles.
+    this.playAt(DEATHS[size], death.x, death.z, this.nowMs, death.expired ? 0.35 : 1);
+    const near = death.expired ? null : place(death.x, death.z, this.listener);
+    if (near) this.intensity.add(0.07 * near.gain);
+  };
+
+  /**
+   * A terrain edit: the player's own is always heard, at least a little; others only as far as the view reaches.
+   * A refused edit says why.
+   */
+  terraform(edit: { ok: boolean; reason: string; delta: number; x: number; z: number; mine: boolean }): void {
+    if (!edit.ok) {
+      if (edit.mine) this.play(edit.reason === "insufficient_supply" ? "noSupply" : "deny");
+      return;
+    }
+    const id: SoundId = edit.delta > 0 ? "raise" : edit.delta < 0 ? "lower" : "ramp";
+    if (!edit.mine) {
+      this.playAt(id, edit.x, edit.z);
+      return;
+    }
+    const at = place(edit.x, edit.z, this.listener);
+    const now = nowMilliseconds();
+    this.emit(id, id, FIELD_THROTTLE_MS[id] ?? 0, now, { gain: Math.max(0.5, at?.gain ?? 0), pan: at?.pan ?? 0 });
+  }
+
+  disaster(phase: "warning" | "active" | "ended", disasterId: string): void {
+    if (phase === "warning") {
+      this.play("disasterWarning");
+      return;
+    }
+    const id = STRIKES[disasterId];
+    if (phase === "active" && id) this.emit(id, id, 1000, nowMilliseconds());
+  }
+
+  /** Drops what is sounding and forgets the field: for a catch-up, seek or rejoin. */
+  clear(): void {
+    this.deaths.reset();
+    this.intensity.value = 0;
+    this.engine?.setIntensity(0);
+    this.engine?.stopAll();
   }
 }

@@ -20,6 +20,7 @@ export interface ClientSettings {
   teamPalette: TeamPaletteId;
   masterVolume: number;
   sfxVolume: number;
+  ambientVolume: number;
   muted: boolean;
   reducedMotion: boolean;
   tutorialEnabled: boolean;
@@ -32,6 +33,7 @@ export const DEFAULT_CLIENT_SETTINGS: Readonly<ClientSettings> = {
   teamPalette: "default",
   masterVolume: 0.7,
   sfxVolume: 0.8,
+  ambientVolume: 0.6,
   muted: false,
   reducedMotion: false,
   tutorialEnabled: true,
@@ -96,6 +98,7 @@ function normalizeSettings(input: Partial<ClientSettings>): ClientSettings {
     teamPalette: palette,
     masterVolume: clampUnit(input.masterVolume, DEFAULT_CLIENT_SETTINGS.masterVolume),
     sfxVolume: clampUnit(input.sfxVolume, DEFAULT_CLIENT_SETTINGS.sfxVolume),
+    ambientVolume: clampUnit(input.ambientVolume, DEFAULT_CLIENT_SETTINGS.ambientVolume),
     muted: typeof input.muted === "boolean" ? input.muted : DEFAULT_CLIENT_SETTINGS.muted,
     reducedMotion:
       typeof input.reducedMotion === "boolean" ? input.reducedMotion : DEFAULT_CLIENT_SETTINGS.reducedMotion,
@@ -160,6 +163,8 @@ export class SettingsPanel {
   private readonly masterValue: HTMLElement;
   private readonly sfxSlider: HTMLInputElement;
   private readonly sfxValue: HTMLElement;
+  private readonly ambientSlider: HTMLInputElement;
+  private readonly ambientValue: HTMLElement;
   private readonly muteCheckbox: HTMLInputElement;
   private readonly reducedMotionCheckbox: HTMLInputElement;
   private readonly tutorialCheckbox: HTMLInputElement;
@@ -322,11 +327,17 @@ export class SettingsPanel {
     this.sfxSlider = sfxRow.slider;
     this.sfxValue = sfxRow.readout;
 
+    const ambientRow = this.makeSliderRow("Ambience & drums", 0, 100, (val) => {
+      this.updateSettings({ ambientVolume: val / 100 });
+    });
+    this.ambientSlider = ambientRow.slider;
+    this.ambientValue = ambientRow.readout;
+
     const muteRow = this.makeCheckboxRow("Mute all audio", (checked) => {
       this.updateSettings({ muted: checked });
     });
     this.muteCheckbox = muteRow.checkbox;
-    audioSection.append(masterRow.row, sfxRow.row, muteRow.row);
+    audioSection.append(masterRow.row, sfxRow.row, ambientRow.row, muteRow.row);
 
     // Graphics section
     const graphicsSection = this.makeSection("Graphics");
@@ -508,6 +519,9 @@ export class SettingsPanel {
     const sfxPct = Math.round(this.settings.sfxVolume * 100);
     this.sfxSlider.value = String(sfxPct);
     this.sfxValue.textContent = `${sfxPct}%`;
+    const ambientPct = Math.round(this.settings.ambientVolume * 100);
+    this.ambientSlider.value = String(ambientPct);
+    this.ambientValue.textContent = `${ambientPct}%`;
     this.muteCheckbox.checked = this.settings.muted;
     this.reducedMotionCheckbox.checked = this.settings.reducedMotion;
     this.tutorialCheckbox.checked = this.settings.tutorialEnabled;

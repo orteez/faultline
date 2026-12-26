@@ -1271,6 +1271,7 @@ export class MatchHud {
       const blocker = buildBlocker(ref.def, player, hub, ownedBuildingCounts.get(ref.def.id) ?? 0);
       const enabled = blocker === null;
       ref.button.disabled = !enabled;
+      ref.button.dataset.lacks = player && player.supply < ref.def.costSupply ? "supply" : "";
       ref.button.style.opacity = enabled ? "1" : "0.55";
       ref.button.style.cursor = enabled ? "pointer" : "not-allowed";
       ref.cost.textContent = blocker ?? `${ref.def.costSupply}S`;
@@ -1295,6 +1296,7 @@ export class MatchHud {
       const cost = DEFAULT_TUNING.tierUpgradeCostSupply[player.tier - 1] ?? 0;
       const canUpgrade = hasCompletedHub && player.power >= reqPower && player.supply >= cost;
       this.upgradeBtn.disabled = !canUpgrade;
+      this.upgradeBtn.dataset.lacks = player.supply < cost ? "supply" : "";
       this.upgradeBtn.style.opacity = canUpgrade ? "1" : "0.48";
       this.upgradeBtn.style.cursor = canUpgrade ? "pointer" : "not-allowed";
       this.upgradeBtn.textContent = `Upgrade to Tier ${player.tier + 1} · ${cost} Supply · ${reqPower} Power`;
@@ -1311,6 +1313,7 @@ export class MatchHud {
       const blocker = trainBlocker(ref.def, player, hasProducer);
       const enabled = blocker === null;
       ref.button.disabled = !enabled;
+      ref.button.dataset.lacks = player && player.supply < ref.def.costSupply ? "supply" : "";
       ref.button.style.opacity = enabled ? "1" : "0.55";
       ref.button.style.cursor = enabled ? "pointer" : "not-allowed";
       const tierPrefix = ref.def.tier > 1 ? `T${ref.def.tier} ` : "";

@@ -76,6 +76,7 @@ function state(tick: number, me: Partial<MatchStatePlayer> = {}, holdSince = [-1
     pendingPowers: [],
     pads: [],
     activeDisaster: null,
+    sweeps: [],
   };
 }
 
