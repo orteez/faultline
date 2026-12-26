@@ -6,7 +6,7 @@
  */
 import { BIOMES, TOON_RAMPS } from "@faultline/art-tokens";
 import { MAX_ENTITIES } from "@faultline/sim";
-import { attribute, mix } from "three/tsl";
+import { attribute, mix, vec3 } from "three/tsl";
 import {
   type BufferGeometry,
   InstancedBufferAttribute,
@@ -21,6 +21,8 @@ export interface ModelMesh {
   readonly spec: ModelSpec;
   readonly mesh: InstancedMesh;
   readonly team: InstancedBufferAttribute;
+  /** How white each instance is from a hit, 0..1. */
+  readonly flash: InstancedBufferAttribute;
   /** Top of the model above the ground (m), at full height. */
   readonly top: number;
 }
@@ -37,6 +39,7 @@ export function modelMaterial(light: ToonLight, faction: ModelSpec["faction"]): 
   const material = toonMaterial(light, "unit", TOON_RAMPS[faction]);
   const paint = attribute("paint", "vec4");
   material.colorNode = mix(paint.rgb, attribute("teamColor", "vec3").mul(paint.r), paint.a);
+  material.emissiveNode = vec3(attribute("hitFlash", "float"));
   return material;
 }
 
@@ -110,6 +113,8 @@ export class ModelLibrary {
     const capacity = this.opts.capacity ?? MAX_ENTITIES;
     const team = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
     geometry.setAttribute("teamColor", team);
+    const flash = new InstancedBufferAttribute(new Float32Array(capacity), 1);
+    geometry.setAttribute("hitFlash", flash);
     const mesh = new InstancedMesh(geometry, material, capacity);
     mesh.name = `model:${spec.file}_lod${lod}`;
     mesh.frustumCulled = false;
@@ -129,7 +134,7 @@ export class ModelLibrary {
     mesh.visible = false;
     this.parent.add(mesh);
     const top = (geometry.boundingBox?.max.y ?? 0) * spec.scale + spec.hover;
-    const entry: ModelMesh = { spec, mesh, team, top };
+    const entry: ModelMesh = { spec, mesh, team, flash, top };
     lods[lod] = entry;
     this.meshes.push(entry);
   }

@@ -23,7 +23,7 @@ a timer and a minimap overlay, "visible to all equally".
 | Flash flood | nothing else | Low ground turns to water for 60 s, then to mud for 90 s. World and minimap show both as ordinary terrain |
 | Earthquake | nothing else | Ground in a 4 m strip steps up one level and back after 0.5 s. Turrets hit lose health |
 | Volcano | nothing else | The strip turns to bedrock for 45 s, then rises one level with a crystal patch |
-| Meteor shower | nothing else | A crater, damage, and a crystal core in **a player's team colour** (see below) |
+| Meteor shower | nothing else | A crater, damage, and a neutral crystal core, drawn as crystal |
 | Sandstorm | nothing else | Nothing, except that sight shrinks when fog of war is on |
 
 Changed ground also gets the usual fresh-dirt tint. No renderer and no minimap code reads `activeDisaster`.
@@ -61,8 +61,7 @@ file is not read by the sim. Crystal Marsh lists a storm there that can never co
 - The earthquake hurts **turrets and power-spawned structures only**. A hub's five sockets are at most 13 m away, so
   they are always spared with it; its turrets are at 25.5 m. The two height changes cancel out: 1 s later nothing had
   changed in 715 of 724 strikes. On Overgrown City in Light this is the only disaster.
-- The meteor shower is **one** meteor. The remaining 20 s are empty. Nothing in the sim lets a player claim its crystal
-  core.
+- The meteor shower is **one** meteor. The remaining 20 s are empty.
 - The sandstorm halves sight only with fog of war on, which is off by default. Without it, it only slows aircraft.
 
 **Limits that matter here**
@@ -120,14 +119,16 @@ therefore counts as struck,** without waiting for it.
 | Flood, until the water goes | none: the water shows itself | steady | "Flood · 41 s" and its effect |
 | Volcano, until it rises | none | steady | "Lava has set · 30 s": "Ground locked, then rises" |
 | Sandstorm, until it ends | none | frame, steady | "Sandstorm / blizzard · 32 s" and its effect |
-| Earthquake and meteor, after 1 s | none: no danger is left | none | hidden after 3 s |
+| Earthquake, until the ground stops | `hit`, fading in its last second | steady | "Earthquake · 3 s" and its effect |
+| Meteor, after 1 s | none: no danger is left | none | hidden after 3 s |
 
 | Disaster | Effect line |
 |---|---|
 | Flood, warning | "Slows all units inside for 60 s, aircraft too. Marked ground floods" or, when `low` is empty, "… No ground here will flood" |
 | Flood, after | "Units caught stay slowed. Water slows ground units", or only the first sentence if there is no water inside now |
-| Earthquake | "Damages turrets and outlying structures" |
-| Meteor | "Heavy damage" |
+| Earthquake, warning | "Splits the ground: one side rises, one drops. Damages turrets and outlying structures" |
+| Earthquake, after | "The ground is splitting. Go round through the gaps" |
+| Meteor | "Heavy damage. Leaves a crystal core: destroy it for +250 Supply" |
 | Sandstorm | "Sight halved, aircraft slowed" with fog of war, "Aircraft slowed" without |
 | Volcano, warning | "Damages everything inside" |
 
@@ -234,8 +235,9 @@ warning does not stutter.
 
 PR 1 also changes `makeDisaster` and the coordinate checks in `apps/client/test/multiplayer-panel.test.ts`.
 
-**Its own small bug-fix PR:** neutral entities get `RELATION_COLORS.neutral`. Today owner 255 is taken modulo six team
-colours, so the crystal core has slot 3's green, in the world and on the minimap.
+**Amended 2026-12-25: the crystal core pays.** Ordered to, units attack it; the player whose hit destroys it gets
+250 Supply at once (`rules.crystals`). No unit picks it as a target by itself. It is drawn as a cluster of shards in the neutral
+grey that everything unowned has.
 
 **Cut, possible later:** rain over the flood, sand streaks, a nudge when an earthquake warning starts, ambient loops, a
 look for the volcano.
@@ -244,6 +246,12 @@ look for the volcano.
 
 Should the content match its names, with several meteors and an earthquake that lasts? **It blocks nothing here.** That
 would change content or the sim, in work of its own. Until then the picture shows what really happens.
+
+**Amended 2026-12-25: the earthquake lasts.** The two height changes no longer cancel out. Over 4 s, from the first
+end of the line to the second, an 8 m strip splits: one side rises a level and the other drops one, except for a seeded
+gap in every 20 m. The ground changes only inside `hit` (the 10 m damage line covers the strip), so the zone is still
+what the disaster hits; which cells stay as gaps is drawn at the strike and is not shown beforehand. The zone therefore
+stays while the ground changes. A truth test compares the changed cells with `hit`.
 
 ## Alternatives considered
 

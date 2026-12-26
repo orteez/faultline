@@ -11,11 +11,13 @@ import {
   EntityType,
   MAX_ENTITIES,
   type MatchStatePayload,
+  type MatchStateSweep,
   NO_ENTITY,
   SNAPSHOT_HEADER,
   SNAPSHOT_STRIDE,
   SnapEntityFlag,
   SnapField,
+  SWEEP_STEP_TICKS,
 } from "@faultline/sim";
 import {
   BoxGeometry,
@@ -23,7 +25,9 @@ import {
   CircleGeometry,
   Color,
   CylinderGeometry,
+  DoubleSide,
   Float32BufferAttribute,
+  Group,
   InstancedBufferAttribute,
   InstancedMesh,
   Matrix4,
@@ -35,6 +39,7 @@ import {
   Vector3,
 } from "three/webgpu";
 import type { EntityInterpolator } from "./interpolation.ts";
+import { type Projectile, projectileFor } from "./projectiles.ts";
 import { colorSlot, type GroundSampler, teamColorsLinear } from "./units-renderer.ts";
 
 export const TRACER_FIRE_INTERVAL_S = 0.35;
@@ -43,6 +48,26 @@ export const MAX_TRACERS = 128;
 export const MAX_CONTROL_POINTS = 5;
 export const MAX_PADS = 16;
 export const MAX_TELEGRAPHS = 16;
+export const MAX_BEAMS = 4;
+
+/** The powers whose sweep is a beam from the sky. */
+const BEAM_POWERS: ReadonlySet<string> = new Set(["rook_orbital_lance"]);
+const BEAM_HEIGHT = 60;
+
+/**
+ * Where a beam stands at `drawnTick`, in metres, or null before it starts and after it ends. Everything comes from
+ * the posted sweep, so it is right after a reconnect or a seek.
+ */
+export function beamFront(sweep: MatchStateSweep, drawnTick: number): { x: number; z: number } | null {
+  const elapsed = drawnTick - sweep.startTick;
+  if (elapsed < 0 || elapsed >= sweep.totalTicks) return null;
+  // The first slice is cut at `startTick`, so the beam is one slice ahead of the clock.
+  const along = Math.min(1, (elapsed + SWEEP_STEP_TICKS) / sweep.totalTicks) * sweep.lengthM;
+  const dx = sweep.cx === sweep.cx2 && sweep.cy === sweep.cy2 ? 1 : sweep.cx2 - sweep.cx;
+  const dy = sweep.cy2 - sweep.cy;
+  const length = Math.hypot(dx, dy);
+  return { x: sweep.cx * 2 + 1 + (dx / length) * along, z: sweep.cy * 2 + 1 + (dy / length) * along };
+}
 
 const FALLBACK_SIGNATURE_HEX = "#ffb020";
 const PAD_RING_RADIUS = 3.8;
@@ -86,6 +111,10 @@ export class TracerPool {
   readonly z1: Float32Array;
   readonly age: Float32Array;
   readonly owner: Uint8Array;
+  /** Seconds in flight, height of the arc (m), and what fired it. */
+  readonly life: Float32Array;
+  readonly arc: Float32Array;
+  readonly shot: (Projectile | null)[];
   activeCount = 0;
 
   private readonly lastFireAt: Float32Array;
@@ -107,20 +136,24 @@ export class TracerPool {
     this.z1 = new Float32Array(this.capacity);
     this.age = new Float32Array(this.capacity);
     this.owner = new Uint8Array(this.capacity);
+    this.life = new Float32Array(this.capacity);
+    this.arc = new Float32Array(this.capacity);
+    this.shot = new Array<Projectile | null>(this.capacity).fill(null);
     this.lastFireAt = new Float32Array(maxAttackerId).fill(Number.NEGATIVE_INFINITY);
   }
 
-  /** Advance tracer ages and expire finished bolts. */
-  advance(dt: number): void {
+  /** Advance tracer ages and expire finished ones, telling `onArrive` the slot of each. */
+  advance(dt: number, onArrive?: (slot: number) => void): void {
     const safeDt = dt > 0 && Number.isFinite(dt) ? dt : 0;
     this.clock += safeDt;
     let alive = 0;
     for (let i = 0; i < this.capacity; i++) {
       if (this.active[i] === 0) continue;
       const nextAge = (this.age[i] as number) + safeDt;
-      if (nextAge >= this.lifetimeSec) {
+      if (nextAge >= (this.life[i] as number)) {
         this.active[i] = 0;
         this.age[i] = 0;
+        onArrive?.(i);
       } else {
         this.age[i] = nextAge;
         alive++;
@@ -139,9 +172,11 @@ export class TracerPool {
     y1: number,
     z1: number,
     owner: number,
+    shot: Projectile | null = null,
   ): boolean {
     if (attackerId >= 0 && attackerId < this.lastFireAt.length) {
-      if (this.clock - (this.lastFireAt[attackerId] as number) < this.fireIntervalSec) {
+      const interval = shot?.intervalSec ?? this.fireIntervalSec;
+      if (this.clock - (this.lastFireAt[attackerId] as number) < interval - 1e-4) {
         return false;
       }
       this.lastFireAt[attackerId] = this.clock;
@@ -159,6 +194,12 @@ export class TracerPool {
     this.z1[slot] = z1;
     this.age[slot] = 0;
     this.owner[slot] = owner & 0xff;
+    const dist = Math.hypot(x1 - x0, y1 - y0, z1 - z0);
+    this.life[slot] = shot
+      ? Math.min(shot.maxSec, Math.max(shot.minSec, shot.minSec + dist / shot.speed))
+      : this.lifetimeSec;
+    this.arc[slot] = shot ? Math.min(14, dist * shot.arc) : 0;
+    this.shot[slot] = shot;
     return true;
   }
 
@@ -273,11 +314,16 @@ export type ShotListener = (
   x1: number,
   y1: number,
   z1: number,
+  attackerId: number,
 ) => void;
+
+/** A projectile reached (x, y, z). */
+export type ImpactListener = (shot: Projectile, x: number, y: number, z: number) => void;
 
 export class CombatVfx {
   /** Called for each tracer as it is fired, so for shots between entities in the snapshot only. */
   onShot: ShotListener | null = null;
+  onImpact: ImpactListener | null = null;
   readonly tracers = new TracerPool({ capacity: MAX_TRACERS });
   readonly tracerMesh: InstancedMesh;
   readonly padMesh: InstancedMesh;
@@ -297,6 +343,12 @@ export class CombatVfx {
 
   private readonly teleRingGeom: RingGeometry;
   private readonly teleDiscGeom: CircleGeometry;
+
+  /** A bone core inside an amber sheath, with a scorch disc: flat, and neither team red nor team blue. */
+  readonly beams: Group[] = [];
+  private readonly beamGeom: CylinderGeometry;
+  private readonly beamDiscGeom: CircleGeometry;
+  private readonly beamMats: MeshBasicNodeMaterial[];
 
   private readonly idToIndex = new Int32Array(MAX_ENTITIES).fill(-1);
   private readonly neutralColor = new Color(UI.text);
@@ -425,6 +477,63 @@ export class CombatVfx {
       parent.add(ring, fill);
       this.telegraphs.push({ ring, fill, ringMat, fillMat });
     }
+
+    // 5. Sweep beams.
+    this.beamGeom = new CylinderGeometry(1, 1, BEAM_HEIGHT, 12, 1, true);
+    this.beamGeom.translate(0, BEAM_HEIGHT / 2, 0);
+    this.beamDiscGeom = new CircleGeometry(1, 24);
+    this.beamDiscGeom.rotateX(-Math.PI / 2);
+    const flat = (color: string, opacity: number) =>
+      new MeshBasicNodeMaterial({ color, transparent: true, opacity, depthWrite: false, side: DoubleSide });
+    this.beamMats = [
+      flat(VFX.hazard.light, 0.95),
+      flat(FALLBACK_SIGNATURE_HEX, 0.45),
+      flat(FALLBACK_SIGNATURE_HEX, 0.7),
+    ];
+    const [core, sheath, scorch] = this.beamMats as [
+      MeshBasicNodeMaterial,
+      MeshBasicNodeMaterial,
+      MeshBasicNodeMaterial,
+    ];
+    for (let i = 0; i < MAX_BEAMS; i++) {
+      const beam = new Group();
+      beam.name = `vfx:beam:${i}`;
+      beam.visible = false;
+      const inner = new Mesh(this.beamGeom, core);
+      inner.scale.set(0.9, 1, 0.9);
+      const outer = new Mesh(this.beamGeom, sheath);
+      outer.scale.set(2.2, 1, 2.2);
+      const disc = new Mesh(this.beamDiscGeom, scorch);
+      disc.scale.set(4, 1, 4);
+      disc.position.y = 0.3;
+      for (const m of [inner, outer, disc]) m.renderOrder = 7;
+      beam.add(inner, outer, disc);
+      parent.add(beam);
+      this.beams.push(beam);
+    }
+  }
+
+  /** Stands a beam on the front of every beam sweep the viewer may see. `canSee` answers for a point in metres. */
+  updateBeams(
+    sweeps: readonly MatchStateSweep[] | undefined,
+    drawnTick: number,
+    ground: GroundSampler,
+    canSee: (player: number, x: number, z: number) => boolean,
+    reducedMotion: boolean,
+  ): void {
+    let n = 0;
+    for (const sweep of sweeps ?? []) {
+      if (n >= this.beams.length || !BEAM_POWERS.has(sweep.powerId)) continue;
+      const at = beamFront(sweep, drawnTick);
+      if (!at || !canSee(sweep.player, at.x, at.z)) continue;
+      const beam = this.beams[n++] as Group;
+      // A slow swell of the width; still with reduced motion.
+      const swell = reducedMotion ? 1 : 1 + 0.12 * Math.sin(drawnTick * 0.9);
+      beam.scale.set(swell, 1, swell);
+      beam.position.set(at.x, ground(at.x, at.z), at.z);
+      beam.visible = true;
+    }
+    for (let i = n; i < this.beams.length; i++) (this.beams[i] as Group).visible = false;
   }
 
   update(
@@ -448,7 +557,7 @@ export class CombatVfx {
   }
 
   private updateTracers(dt: number, snapshot: Int32Array, interp: EntityInterpolator, ground: GroundSampler): void {
-    this.tracers.advance(dt);
+    this.tracers.advance(dt, this.arrive);
 
     const n = snapshot[1] as number;
     const lookup = this.idToIndex;
@@ -478,9 +587,16 @@ export class CombatVfx {
       const ty =
         ground(tx, tz) + muzzleLift(snapshot[to + SnapField.Type] as number, snapshot[to + SnapField.Def] as number);
 
-      if (this.tracers.tryFire(id, ax, ay, az, tx, ty, tz, owner)) {
-        const type = snapshot[o + SnapField.Type] as number;
-        this.onShot?.(type, snapshot[o + SnapField.Def] as number, ax, ay, az, tx, ty, tz);
+      const type = snapshot[o + SnapField.Type] as number;
+      const def = snapshot[o + SnapField.Def] as number;
+      const shot = projectileFor(type, def);
+      // The shot leaves the end of the barrel, not the middle of the hull.
+      const flat = Math.hypot(tx - ax, tz - az);
+      const reach = flat > 0.01 ? Math.min(shot.reach, flat / 2) / flat : 0;
+      const mx = ax + (tx - ax) * reach;
+      const mz = az + (tz - az) * reach;
+      if (this.tracers.tryFire(id, mx, ay, mz, tx, ty, tz, owner, shot)) {
+        this.onShot?.(type, def, mx, ay, mz, tx, ty, tz, id);
       }
     }
 
@@ -494,7 +610,6 @@ export class CombatVfx {
     const matArr = this.tracerMesh.instanceMatrix.array as Float32Array;
     const colArr = this.tracerColorAttr.array as Float32Array;
     const team = this.teamRgb;
-    const invLife = pool.lifetimeSec > 0 ? 1 / pool.lifetimeSec : 1;
 
     let count = 0;
     for (let i = 0; i < pool.capacity; i++) {
@@ -508,17 +623,21 @@ export class CombatVfx {
       const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
       if (dist < 0.01) continue;
 
-      const invDist = 1 / dist;
-      this.dir.set(dx * invDist, dy * invDist, dz * invDist);
+      const shot = pool.shot[i] ?? null;
+      const arc = pool.arc[i] as number;
+      const t = Math.min(1, Math.max(0, (pool.age[i] as number) / (pool.life[i] as number)));
+      // Along the line, plus the parabola; the bolt lies along the direction of flight.
+      const rise = dy + arc * 4 * (1 - 2 * t);
+      this.dir.set(dx, rise, dz).normalize();
       this.quat.setFromUnitVectors(this.zAxis, this.dir);
 
-      const boltLen = Math.min(dist, Math.max(1.4, dist * 0.4));
-      const travel = Math.max(0, dist - boltLen);
-      const t = Math.min(1, Math.max(0, (pool.age[i] as number) * invLife));
-      const midDist = boltLen * 0.5 + travel * t;
-
-      this.pos.set(ax + this.dir.x * midDist, ay + this.dir.y * midDist, az + this.dir.z * midDist);
-      this.scale.set(1, 1, boltLen);
+      const boltLen = Math.min(dist, shot ? shot.length : Math.max(1.4, dist * 0.4));
+      // The bolt's ends stay between muzzle and target.
+      const along = boltLen * 0.5 + Math.max(0, dist - boltLen) * t;
+      const k = along / dist;
+      this.pos.set(ax + dx * k, ay + dy * k + arc * 4 * t * (1 - t), az + dz * k);
+      const width = shot?.width ?? 1;
+      this.scale.set(width, width, boltLen);
       this.mat.compose(this.pos, this.quat, this.scale);
       this.mat.toArray(matArr, count * 16);
 
@@ -669,6 +788,12 @@ export class CombatVfx {
     }
   }
 
+  private readonly arrive = (slot: number): void => {
+    const pool = this.tracers;
+    const shot = pool.shot[slot];
+    if (shot) this.onImpact?.(shot, pool.x1[slot] as number, pool.y1[slot] as number, pool.z1[slot] as number);
+  };
+
   /** Drops the tracers in flight. */
   clearTracers(): void {
     this.tracers.clear();
@@ -707,6 +832,11 @@ export class CombatVfx {
     }
     this.teleRingGeom.dispose();
     this.teleDiscGeom.dispose();
+
+    for (const beam of this.beams) beam.removeFromParent();
+    for (const m of this.beamMats) m.dispose();
+    this.beamGeom.dispose();
+    this.beamDiscGeom.dispose();
   }
 }
 

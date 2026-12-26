@@ -31,6 +31,7 @@ import {
   PROD_QUEUE_MAX,
   SLOTS_PER_HUB,
   SNAPSHOT_STATE_INTERVAL_TICKS,
+  SWEEP_STEP_TICKS,
   TICK_MS,
 } from "./constants.ts";
 import { DisasterPhase, disasterModeName, disasterRadiusM } from "./disasters.ts";
@@ -41,6 +42,7 @@ import { LoopbackRelay } from "./loopback.ts";
 import { Sim, type SimConfig } from "./sim.ts";
 import { initShared, publishShared, SNAPSHOT_BYTES, writeSnapshot } from "./snapshot.ts";
 import { deserializeSimState, serializeSimState } from "./state-snapshot.ts";
+import { sweepSteps } from "./systems.ts";
 import type {
   FromWorker,
   MatchStateControlPoint,
@@ -51,6 +53,7 @@ import type {
   MatchStatePendingPower,
   MatchStatePlayer,
   MatchStateSocket,
+  MatchStateSweep,
   RecordedCheckpoint,
   RecordedTurn,
   TerrainPayload,
@@ -1022,7 +1025,8 @@ function buildMatchState(s: Sim): MatchStatePayload {
   const pendingPowers: MatchStatePendingPower[] = [];
   for (let i = 0; i < s.peCount; i++) {
     const due = s.peTick[i];
-    if (due < s.tick) continue;
+    // What has begun to sweep is no longer a telegraph.
+    if (due < s.tick || s.peStep[i] > 0) continue;
     const pi = s.pePower[i];
     if (pi < 0 || pi >= c.powers.length) continue;
     const pw = c.powers[pi];
@@ -1047,6 +1051,25 @@ function buildMatchState(s: Sim): MatchStatePayload {
       radiusM,
       remainingTicks: due - s.tick,
       totalTicks: Math.max(1, pw.telegraph + (eff?.delayTicks ?? 0)),
+    });
+  }
+
+  const sweeps: MatchStateSweep[] = [];
+  for (let i = 0; i < s.peCount; i++) {
+    const pw = c.powers[s.pePower[i]];
+    const eff = pw?.effects[s.peEffect[i]];
+    if (eff?.kind !== "terraform" || eff.shape.kind !== "line" || sweepSteps(eff) < 2) continue;
+    const player = s.pePlayer[i];
+    sweeps.push({
+      powerId: pw.def.id,
+      player,
+      cx: s.peCoords[i * 4],
+      cy: s.peCoords[i * 4 + 1],
+      cx2: s.peCoords[i * 4 + 2],
+      cy2: s.peCoords[i * 4 + 3],
+      lengthM: eff.shape.lengthM,
+      startTick: s.peStep[i] === 0 ? s.peTick[i] : s.peTick[i] - s.peStep[i] * SWEEP_STEP_TICKS,
+      totalTicks: sweepSteps(eff) * SWEEP_STEP_TICKS,
     });
   }
 
@@ -1089,6 +1112,7 @@ function buildMatchState(s: Sim): MatchStatePayload {
     hubs,
     controlPoints,
     pendingPowers,
+    sweeps,
     pads,
     activeDisaster,
   };

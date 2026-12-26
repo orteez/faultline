@@ -10,6 +10,8 @@ export class MatchStats {
   readonly nPowers: number;
   /** Supply earned (Q16.16 summed in float64 — exact for any realistic match). */
   readonly supplyEarned: Float64Array;
+  /** Whole Supply paid out by crystals (also part of `supplyEarned`). */
+  readonly supplyFromCrystals: Float64Array;
   /** Whole Supply spent (buildings, units, upgrades, Dozer edits). */
   readonly supplySpent: Float64Array;
   readonly unitsBuilt: Uint32Array;
@@ -43,6 +45,7 @@ export class MatchStats {
     this.nBuildings = nBuildings;
     this.nPowers = nPowers;
     this.supplyEarned = new Float64Array(players);
+    this.supplyFromCrystals = new Float64Array(players);
     this.supplySpent = new Float64Array(players);
     this.unitsBuilt = new Uint32Array(players * nUnits);
     this.unitsLost = new Uint32Array(players * nUnits);

@@ -29,11 +29,26 @@ export class Facing {
   private readonly z = new Float32Array(MAX_ENTITIES);
   private readonly kind = new Int32Array(MAX_ENTITIES).fill(-1);
 
+  /** The last heading of entity `id`, also after it is gone. */
+  last(id: number): number {
+    return this.yaw[id] ?? 0;
+  }
+
   /**
    * The heading of entity `id` this frame. `kind` identifies what the id holds (a recycled id starts over), `rest`
    * is the heading of a newcomer, and `aimX`/`aimZ` the position of its target (NaN when it has none).
    */
-  update(id: number, kind: number, x: number, z: number, aimX: number, aimZ: number, rest: number, dt: number): number {
+  update(
+    id: number,
+    kind: number,
+    x: number,
+    z: number,
+    aimX: number,
+    aimZ: number,
+    rest: number,
+    dt: number,
+    rate = TURN_RATE,
+  ): number {
     if (id < 0 || id >= MAX_ENTITIES) return rest;
     const dx = x - (this.x[id] as number);
     const dz = z - (this.z[id] as number);
@@ -52,7 +67,7 @@ export class Facing {
     const aimed = !Number.isNaN(aimX) && (aimX !== x || aimZ !== z);
     if (aimed) this.goal[id] = yawTowards(aimX - x, aimZ - z);
     const goal = this.goal[id] as number;
-    const yaw = fresh && aimed ? goal : turn(this.yaw[id] as number, goal, TURN_RATE * dt);
+    const yaw = fresh && aimed ? goal : turn(this.yaw[id] as number, goal, rate * dt);
     this.yaw[id] = yaw;
     return yaw;
   }

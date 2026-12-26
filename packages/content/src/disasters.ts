@@ -48,13 +48,12 @@ export const DISASTERS: readonly DisasterDef[] = [
     durationTicks: s(4),
     warning: "Screen shake and cracks spreading across the ground",
     effects: [
-      { kind: "terraform", shape: { kind: "line", lengthM: 120, widthM: 4 }, delta: 1, overTicks: s(4) },
       {
         kind: "terraform",
-        shape: { kind: "line", lengthM: 120, widthM: 4 },
-        delta: -1,
+        shape: { kind: "line", lengthM: 120, widthM: 8 },
+        delta: 1,
         overTicks: s(4),
-        delayTicks: 10,
+        fault: { everyCells: 10, gapCells: 4 },
       },
       {
         kind: "damage",

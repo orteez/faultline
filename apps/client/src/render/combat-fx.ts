@@ -6,7 +6,7 @@
  * sprites, with no post-processing (ADR-0007, ADR-0015).
  */
 import { type BiomeId, FACTION_IDS, LIGHT_RIG } from "@faultline/art-tokens";
-import { UNITS } from "@faultline/content";
+import { type DamageType, UNITS } from "@faultline/content";
 import { EntityType } from "@faultline/sim";
 import { attribute, dot, float, max, normalWorld, oneMinus, step, uv, vec3 } from "three/tsl";
 import {
@@ -27,10 +27,11 @@ import {
   RingGeometry,
   Vector3,
 } from "three/webgpu";
-import { blastSize, type Death, DeathWatcher, DustTrails, damageTypeOf } from "./combat-fx-events.ts";
-import { CombatFxSim, Curve, type ParticlePool } from "./combat-fx-sim.ts";
+import { blastSize, type Death, DeathWatcher, DustTrails } from "./combat-fx-events.ts";
+import { BlastSize, CombatFxSim, Curve, type ParticlePool } from "./combat-fx-sim.ts";
 import type { FogView } from "./fog-view.ts";
 import type { EntityInterpolator } from "./interpolation.ts";
+import type { Projectile } from "./projectiles.ts";
 import type { GroundSampler } from "./units-renderer.ts";
 
 export interface CombatFxOptions {
@@ -39,7 +40,17 @@ export interface CombatFxOptions {
   factionOf: (player: number) => number;
   onWater: (x: number, z: number) => boolean;
   rand?: () => number;
+  /** Something big happened at (x, z): the camera may kick. */
+  onShake?: (intensity: number, x: number, z: number) => void;
+  /** An entity the player was watching has died. */
+  onDeath?: (death: Readonly<Death>) => void;
 }
+
+/** Camera kick (m) by blast size; small things do not shake it. */
+const SHAKE = [0, 0, 0.55, 0.5, 0.9] as const;
+/** An artillery hit's, and the shortest time between two of them (s). */
+const SHELL_SHAKE = 0.15;
+const SHELL_SHAKE_GAP_S = 0.6;
 
 /** One frame's inputs. */
 export interface CombatFxFrame {
@@ -214,6 +225,8 @@ export class CombatFx {
   private readonly forward = new Vector3();
   private fog: FogView | null = null;
   private ground: GroundSampler | null = null;
+  private clock = 0;
+  private lastShake = Number.NEGATIVE_INFINITY;
 
   private readonly options: CombatFxOptions;
 
@@ -252,6 +265,7 @@ export class CombatFx {
     this.fog = frame.fog;
     this.ground = frame.ground;
     this.sim.reducedMotion = frame.reducedMotion;
+    this.clock += frame.dt;
     this.sim.update(frame.dt, frame.ground);
     this.deaths.observe(frame.all, this.sees, this.die);
     this.trails.observe(frame.shown, frame.interp, this.options.onWater, this.puff);
@@ -263,13 +277,18 @@ export class CombatFx {
     this.rings.upload(null, null);
   }
 
-  /** A shot the player can see, from the attacker's muzzle to its target. */
-  shot = (type: number, def: number, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): void => {
-    const damage = damageTypeOf(type, def);
-    const role = type === EntityType.Unit || type === EntityType.Dozer ? UNITS[def]?.role : undefined;
-    const heavy = role === "artillery" || role === "super";
+  /** A shot the player can see leaves (x0, y0, z0). */
+  shot = (damage: DamageType, heavy: boolean, x0: number, y0: number, z0: number): void => {
     this.sim.muzzle(x0, y0, z0, damage, heavy);
-    this.sim.impact(x1, y1, z1, damage, heavy);
+  };
+
+  /** Its projectile arrives. It may have flown on into fog, where nothing is drawn. */
+  hit = (shot: Projectile, x: number, y: number, z: number): void => {
+    if (this.fog && !this.fog.seesPoint(x, z)) return;
+    this.sim.impact(x, y, z, shot.damage, shot.heavy);
+    if (!shot.shakes || this.clock - this.lastShake < SHELL_SHAKE_GAP_S) return;
+    this.lastShake = this.clock;
+    this.options.onShake?.(SHELL_SHAKE, x, z);
   };
 
   /** Drops every effect, and forgets what was on the field: for a catch-up, resync or rejoin. */
@@ -291,6 +310,7 @@ export class CombatFx {
 
   private readonly die = (death: Readonly<Death>): void => {
     const ground = (this.ground as GroundSampler)(death.x, death.z);
+    this.options.onDeath?.(death);
     if (death.expired) {
       this.sim.crumble(death.x, ground, death.z);
       return;
@@ -298,7 +318,9 @@ export class CombatFx {
     const unit = death.type === EntityType.Unit || death.type === EntityType.Dozer ? UNITS[death.def] : undefined;
     const faction = unit?.faction ?? FACTION_IDS[this.options.factionOf(death.owner)] ?? "vanguard";
     const lift = unit?.armor === "air" ? 3.2 : 0;
-    this.sim.explode(death.x, ground + lift, death.z, blastSize(death.type, death.def), faction);
+    const size = blastSize(death.type, death.def);
+    this.sim.explode(death.x, ground + lift, death.z, size, faction);
+    if (size >= BlastSize.Heavy) this.options.onShake?.(SHAKE[size], death.x, death.z);
   };
 
   private readonly puff = (x: number, z: number, dx: number, dz: number): void => {

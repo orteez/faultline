@@ -75,6 +75,20 @@ export interface MatchStateControlPoint {
   progressPct: number;
 }
 
+export interface MatchStateSweep {
+  powerId: string;
+  player: number;
+  /** The line's two points in cells: it runs `lengthM` from the first toward the second. */
+  cx: number;
+  cy: number;
+  cx2: number;
+  cy2: number;
+  lengthM: number;
+  /** Tick of the first slice. */
+  startTick: number;
+  totalTicks: number;
+}
+
 export interface MatchStatePendingPower {
   powerId: string;
   leaderId: string;
@@ -106,6 +120,8 @@ export interface MatchStatePayload {
   hubs: MatchStateHub[];
   controlPoints: MatchStateControlPoint[];
   pendingPowers: MatchStatePendingPower[];
+  /** Line-shaped terraform effects that sweep over time, from their telegraph until their last slice. */
+  sweeps: MatchStateSweep[];
   pads: MatchStatePad[];
   activeDisaster: MatchStateDisaster | null;
 }
