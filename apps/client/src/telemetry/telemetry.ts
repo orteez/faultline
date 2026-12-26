@@ -56,11 +56,18 @@ export type TelemetryEvent =
   | (TelemetryEnvelope & {
       t: "perf";
       fpsP50: number;
+      /** Between drawn frames, GPU time included. */
+      frameMeanMs: number;
+      frameP90Ms: number;
       frameP95Ms: number;
+      /** The main thread's share. */
+      cpuP95Ms: number;
       simTickP95Ms: number;
       remeshP95Ms: number;
       entities: number;
       longTasks: number;
+      /** The shadow level drawn. */
+      shadows: string;
     })
   | (TelemetryEnvelope & {
       t: "terraform";
@@ -239,14 +246,7 @@ export class TelemetryLogger {
     this.push({ ...this.base("match_end"), mode, durationTicks, result });
   }
 
-  recordPerf(p: {
-    fpsP50: number;
-    frameP95Ms: number;
-    simTickP95Ms: number;
-    remeshP95Ms: number;
-    entities: number;
-    longTasks: number;
-  }): void {
+  recordPerf(p: Omit<Extract<TelemetryEvent, { t: "perf" }>, keyof TelemetryEnvelope>): void {
     this.push({ ...this.base("perf"), ...p });
   }
 
