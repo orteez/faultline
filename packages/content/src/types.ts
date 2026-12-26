@@ -156,6 +156,19 @@ export type UnitRole =
   | "super";
 export type ArmorClass = "infantry" | "vehicle" | "air" | "structure";
 export type DamageType = "ballistic" | "explosive" | "energy" | "acid";
+export type UnitTrait =
+  | "capturer"
+  | "antiAirOnly"
+  | "groundOnly"
+  | "flying"
+  | "makesCraters"
+  | "flattensForest"
+  | "swimsFloods"
+  | "entrench"
+  | "fieldRepair"
+  | "concussive"
+  | "bioRegen"
+  | "corrosive";
 
 export interface UnitDef {
   id: string;
@@ -183,7 +196,7 @@ export interface UnitDef {
   canTerraform?: boolean;
   /** Max alive per player (super units: 1). 0 = unlimited. */
   maxAlive?: number;
-  traits?: string[];
+  traits?: UnitTrait[];
 }
 
 export type BuildingSlot = "pad" | "socket" | "turret" | "none";

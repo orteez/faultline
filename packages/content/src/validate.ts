@@ -9,6 +9,20 @@ export interface ContentBundle {
 }
 
 const TERRAINS = new Set(["grass", "forest", "water", "mud", "bedrock", "crystal"]);
+const UNIT_TRAITS = new Set([
+  "capturer",
+  "antiAirOnly",
+  "groundOnly",
+  "flying",
+  "makesCraters",
+  "flattensForest",
+  "swimsFloods",
+  "entrench",
+  "fieldRepair",
+  "concussive",
+  "bioRegen",
+  "corrosive",
+]);
 const HEX = /^#[0-9A-F]{6}$/;
 const ID = /^[a-z][a-z0-9_]*$/;
 
@@ -115,6 +129,7 @@ export function validate(c: ContentBundle): string[] {
     if (u.hp <= 0 || u.pop <= 0 || u.speedCmps <= 0 || u.costSupply <= 0) err(w, "hp/pop/speed/cost must be > 0");
     if (u.buildTicks < 5 * 20 || u.buildTicks > 15 * 20) err(w, "build time must be 5–15 s (GDD)");
     if (u.role === "super" && u.maxAlive !== 1) err(w, "super units are one at a time");
+    for (const tr of u.traits ?? []) if (!UNIT_TRAITS.has(tr)) err(w, `unknown trait ${tr}`);
   }
   // Mirrored roles: every role exists for every faction.
   for (const role of new Set(c.units.map((u) => u.role)))

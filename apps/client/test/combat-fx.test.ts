@@ -461,4 +461,17 @@ describe("CombatFx", () => {
     frame(snapshot(3, []));
     expect(fx.sim.liveCount).toBe(0);
   });
+
+  it("emits subtle welding sparks on Dozer fieldRepair and suppresses glows under reduced motion", () => {
+    const full = new CombatFxSim(seeded());
+    full.repair(10, 1, 10);
+    expect(full.glow.count).toBe(1);
+    expect(full.solid.count).toBe(4);
+
+    const calm = new CombatFxSim(seeded());
+    calm.reducedMotion = true;
+    calm.repair(10, 1, 10);
+    expect(calm.glow.count).toBe(0);
+    expect(calm.solid.count).toBe(2);
+  });
 });

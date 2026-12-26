@@ -10,6 +10,11 @@
 import { length } from "@faultline/fixed";
 import {
   CELL_POS_SHIFT,
+  CONCUSSIVE_SLOW_PCT,
+  CONCUSSIVE_SLOW_TICKS,
+  CORRODED_DAMAGE_BONUS_PCT,
+  CORRODED_TICKS,
+  ENTRENCH_DAMAGE_REDUCTION_PCT,
   GRID_SHIFT,
   MAX_PROJECTILES,
   NEUTRAL_PLAYER,
@@ -22,7 +27,7 @@ import { EntityType, NO_ENTITY, StatusSlot } from "./entities.ts";
 import { ArmorClass, UnitFlag } from "./game-content.ts";
 import { cellsInSquare } from "./heightfield.ts";
 import type { Sim } from "./sim.ts";
-import { breakCrystals, damageEntity, grantUnitXp } from "./systems.ts";
+import { breakCrystals, damageEntity, grantUnitXp, isEntrenched } from "./systems.ts";
 import { applyTerraform } from "./terraform.ts";
 import { TerrainType } from "./terrain.ts";
 
@@ -34,6 +39,8 @@ export const ShotFlag = {
   /** Aimed at something in the air: it bursts there and hurts nothing on the ground. */
   Air: 4,
   Crater: 8,
+  Concussive: 16,
+  Corrosive: 32,
 } as const;
 
 const EXPLOSIVE = 1;
@@ -138,7 +145,10 @@ export function launch(
   let flight = Math.max(1, Math.trunc((dist + speed - 1) / speed));
   if (lobbed) flight = Math.max(flight, c.lobbedMinTicks);
   const air = isAirUnit(sim, t);
-  const crater = isUnit && !air && (c.uFlags[e.def[id]] & UnitFlag.MakesCraters) !== 0;
+  const uFlags = isUnit ? c.uFlags[e.def[id]] : 0;
+  const crater = !air && (uFlags & UnitFlag.MakesCraters) !== 0;
+  const concussive = (uFlags & UnitFlag.Concussive) !== 0;
+  const corrosive = (uFlags & UnitFlag.Corrosive) !== 0;
   const base = id * STATUS_SLOTS;
   const leader = e.owner[id] < sim.config.players ? sim.players.leader[e.owner[id]] : -1;
   s.x0[i] = x0;
@@ -156,7 +166,9 @@ export function launch(
     (lobbed ? ShotFlag.Lobbed : 0) |
     (isUnit ? ShotFlag.ByUnit : 0) |
     (air ? ShotFlag.Air : 0) |
-    (crater ? ShotFlag.Crater : 0);
+    (crater ? ShotFlag.Crater : 0) |
+    (concussive ? ShotFlag.Concussive : 0) |
+    (corrosive ? ShotFlag.Corrosive : 0);
   s.damage[i] = damage;
   s.damageType[i] = damageType;
   s.buffPct[i] =
@@ -200,9 +212,32 @@ function hit(sim: Sim, i: number, t: number, share: number): number {
     d -= Math.trunc((d * c.hgDamageReductionPct) / 100);
   if (unit && inForestCover(sim, t)) d -= Math.trunc((d * c.forestCoverPct) / 100);
   if (unit && e.burrowed[t] !== 0) d -= Math.trunc((d * 20) / 100);
+  if (unit && isEntrenched(sim, t)) d -= Math.trunc((d * ENTRENCH_DAMAGE_REDUCTION_PCT) / 100);
+  if (e.statusUntil[t * STATUS_SLOTS + StatusSlot.Corroded] > sim.tick)
+    d += Math.trunc((d * CORRODED_DAMAGE_BONUS_PCT) / 100);
   const dealt = Math.max(d, 1);
   const byUnit = (s.flags[i] & ShotFlag.ByUnit) !== 0;
   damageEntity(sim, t, dealt, s.owner[i], dtype, byUnit ? s.def[i] : -1);
+  if (!neutral && e.alive[t]) {
+    const flags = s.flags[i];
+    if ((flags & ShotFlag.Concussive) !== 0 && unit && !isAirUnit(sim, t)) {
+      const slowSlot = t * STATUS_SLOTS + StatusSlot.Slow;
+      const until = sim.tick + CONCUSSIVE_SLOW_TICKS;
+      if (e.statusUntil[slowSlot] > sim.tick) {
+        if (e.statusUntil[slowSlot] < until) e.statusUntil[slowSlot] = until;
+        if (e.statusMag[slowSlot] < CONCUSSIVE_SLOW_PCT) e.statusMag[slowSlot] = CONCUSSIVE_SLOW_PCT;
+      } else {
+        e.statusUntil[slowSlot] = until;
+        e.statusMag[slowSlot] = CONCUSSIVE_SLOW_PCT;
+      }
+    }
+    if ((flags & ShotFlag.Corrosive) !== 0) {
+      const corrSlot = t * STATUS_SLOTS + StatusSlot.Corroded;
+      const until = sim.tick + CORRODED_TICKS;
+      if (e.statusUntil[corrSlot] < until) e.statusUntil[corrSlot] = until;
+      e.statusMag[corrSlot] = CORRODED_DAMAGE_BONUS_PCT;
+    }
+  }
   if (neutral) return 0;
   return dealt + (e.alive[t] ? 0 : 100);
 }

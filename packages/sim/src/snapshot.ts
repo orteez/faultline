@@ -9,9 +9,10 @@
  *   then entityCount records of SNAPSHOT_STRIDE words:
  *     id | type | owner | posX | posY | hp | maxHp | def | flags | targetId
  */
-import { MAX_ENTITIES, MAX_PLAYERS } from "./constants.ts";
-import { NO_ENTITY } from "./entities.ts";
+import { MAX_ENTITIES, MAX_PLAYERS, STATUS_SLOTS } from "./constants.ts";
+import { NO_ENTITY, StatusSlot } from "./entities.ts";
 import type { Sim } from "./sim.ts";
+import { isEntrenched } from "./systems.ts";
 
 export const SNAPSHOT_HEADER = 4 + MAX_PLAYERS;
 export const SNAPSHOT_STRIDE = 10;
@@ -35,6 +36,9 @@ export const SnapEntityFlag = {
   Building: 1,
   Engaged: 2,
   Terraforming: 4,
+  Entrenched: 8,
+  Corroded: 16,
+  Slowed: 32,
 } as const;
 
 /** Writes the snapshot into `out`; returns words used. */
@@ -56,10 +60,14 @@ export function writeSnapshot(sim: Sim, out: Int32Array, hash = 0): number {
     out[o + 5] = e.hp[id];
     out[o + 6] = e.maxHp[id];
     out[o + 7] = e.def[id];
+    const base = id * STATUS_SLOTS;
     out[o + 8] =
       (e.buildLeft[id] > 0 ? SnapEntityFlag.Building : 0) |
       (e.engaged[id] ? SnapEntityFlag.Engaged : 0) |
-      (e.jobProgress[id] > 0 ? SnapEntityFlag.Terraforming : 0);
+      (e.jobProgress[id] > 0 ? SnapEntityFlag.Terraforming : 0) |
+      (isEntrenched(sim, id) ? SnapEntityFlag.Entrenched : 0) |
+      (e.statusUntil[base + StatusSlot.Corroded] > sim.tick ? SnapEntityFlag.Corroded : 0) |
+      (e.statusUntil[base + StatusSlot.Slow] > sim.tick ? SnapEntityFlag.Slowed : 0);
     out[o + 9] = e.engaged[id] ? e.target[id] : NO_ENTITY;
     o += SNAPSHOT_STRIDE;
     n++;

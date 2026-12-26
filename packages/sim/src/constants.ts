@@ -4,7 +4,7 @@
  */
 
 /** Bump on any determinism-affecting change (logic, constants, LUTs, iteration order). */
-export const SIM_VERSION = 10;
+export const SIM_VERSION = 11;
 
 /** Fixed simulation rate. */
 export const TICK_HZ = 20;
@@ -94,7 +94,33 @@ export const SWEEP_STEP_TICKS = 4;
 export const PROD_QUEUE_MAX = 5;
 
 /** Status effect slots per entity (see StatusSlot in entities.ts). */
-export const STATUS_SLOTS = 10;
+export const STATUS_SLOTS = 11;
+
+// ------------------------------------------------------------------ faction unit traits (SIM_VERSION 11)
+
+/** Consecutive stationary ticks (`moving === 0`) required for Vanguard `entrench` units to dig in (2 s). */
+export const ENTRENCH_TICKS = 40;
+/** Incoming weapon damage reduction while entrenched, in %. */
+export const ENTRENCH_DAMAGE_REDUCTION_PCT = 25;
+/** Weapon range bonus while entrenched, in Q16.16 metres (+2 m). */
+export const ENTRENCH_RANGE_BONUS_Q16 = 2 * 65536;
+
+/** Vanguard Dozer `fieldRepair` reach in Q16.16 metres (6 m) and integer HP restored per second (every 20 ticks). */
+export const FIELD_REPAIR_RANGE_Q16 = 6 * 65536;
+export const FIELD_REPAIR_HP = 25;
+
+/** Vanguard Hammer Tank `concussive` hit slow (%) and duration (2 s at 20 Hz). */
+export const CONCUSSIVE_SLOW_PCT = 25;
+export const CONCUSSIVE_SLOW_TICKS = 40;
+
+/** Verdant `bioRegen` out-of-combat delay (5 s), percent of `maxHp` restored per second, and minimum HP/s. */
+export const BIO_REGEN_DELAY_TICKS = 100;
+export const BIO_REGEN_PCT = 1;
+export const BIO_REGEN_MIN_HP = 3;
+
+/** Verdant `corrosive` weapon impact debuff duration (3 s) and bonus weapon damage taken (%). */
+export const CORRODED_TICKS = 60;
+export const CORRODED_DAMAGE_BONUS_PCT = 8;
 
 // ------------------------------------------------------------------ fog of war (ADR-0033, SIM_VERSION 7)
 

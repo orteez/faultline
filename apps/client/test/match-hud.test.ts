@@ -1,5 +1,8 @@
-import { POWERS, RULES } from "@faultline/content";
+import { POWERS, RULES, UNITS } from "@faultline/content";
 import {
+  CORRODED_DAMAGE_BONUS_PCT,
+  ENTRENCH_DAMAGE_REDUCTION_PCT,
+  FIELD_REPAIR_HP,
   type MatchStateHub,
   type MatchStatePayload,
   type MatchStatePlayer,
@@ -9,12 +12,15 @@ import {
 } from "@faultline/sim";
 import { describe, expect, it } from "vitest";
 import {
+  describeUnitTrait,
   findBestProducer,
   findFreeSocket,
   findPlayerHub,
   formatControlSummary,
   formatMatchClock,
+  formatUnitTooltip,
   powerAvailability,
+  unitTraitTags,
 } from "../src/ui/match-hud.ts";
 
 function emptySockets(): MatchStateSocket[] {
@@ -261,5 +267,32 @@ describe("match-hud pure helpers", () => {
     );
     expect(early.holdingTeam).toBe(0);
     expect(early.holdSec).toBe(Math.ceil((RULES.sim.controlWinAfterTick - (4600 + holdTicks + 50)) / 20));
+  });
+
+  it("surfaces Vanguard and Verdant mechanical traits in unit tags and tooltips", () => {
+    const unitById = (id: string) => {
+      const def = UNITS.find((u) => u.id === id);
+      if (!def) throw new Error(`missing unit ${id}`);
+      return def;
+    };
+
+    expect(describeUnitTrait("capturer")).toBeNull();
+    expect(unitTraitTags(unitById("vg_rifle_squad"))).toEqual(["Dug-In"]);
+    expect(unitTraitTags(unitById("vg_dozer"))).toEqual(["Field Repair"]);
+    expect(unitTraitTags(unitById("vg_hammer_tank"))).toEqual(["Concussive"]);
+    expect(unitTraitTags(unitById("vd_thorn_swarm"))).toEqual(["Bio-Regen"]);
+    expect(unitTraitTags(unitById("vd_carapace"))).toEqual(["Bio-Regen", "Corrosive"]);
+
+    const rifleTip = formatUnitTooltip(unitById("vg_rifle_squad"));
+    expect(rifleTip).toContain("Rifle squad · T1 · 100 Supply");
+    expect(rifleTip).toContain(`Dug-In: after 2s still, −${ENTRENCH_DAMAGE_REDUCTION_PCT}% damage taken & +2m range`);
+
+    const dozerTip = formatUnitTooltip(unitById("vg_dozer"));
+    expect(dozerTip).toContain("Terraformer");
+    expect(dozerTip).toContain(`Field Repair: while idle, repairs nearby vehicle/structure (+${FIELD_REPAIR_HP} HP/s)`);
+
+    const carapaceTip = formatUnitTooltip(unitById("vd_carapace"));
+    expect(carapaceTip).toContain("Bio-Regen:");
+    expect(carapaceTip).toContain(`Corrosive Acid: hits corrode targets (+${CORRODED_DAMAGE_BONUS_PCT}% damage taken`);
   });
 });

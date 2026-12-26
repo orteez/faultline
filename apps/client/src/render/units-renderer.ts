@@ -42,6 +42,7 @@ import { motionClass, type Pose, TURN_BY_CLASS, UnitMotion } from "./unit-motion
 import { type Wreck, type WreckPose, Wrecks } from "./wrecks.ts";
 
 const CONSTRUCTION_SCALE_Y = 0.55;
+export const ENTRENCHED_SCALE_Y = 0.82;
 const AIR_HOVER_HEIGHT = 3.2;
 /** How much white a hit adds, and under reduced motion. A building is large, so it takes a fraction. */
 const FLASH_STRENGTH = 0.3;
@@ -377,7 +378,12 @@ export class UnitsRenderer {
         const i = records[k] as number;
         const o = SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE;
         const flags = cur[o + SnapField.Flags] as number;
-        const scaleY = (flags & SnapEntityFlag.Building) !== 0 ? CONSTRUCTION_SCALE_Y : 1;
+        const scaleY =
+          (flags & SnapEntityFlag.Building) !== 0
+            ? CONSTRUCTION_SCALE_Y
+            : (flags & SnapEntityFlag.Entrenched) !== 0
+              ? ENTRENCHED_SCALE_Y
+              : 1;
         const p = this.posed(cur, interp, i, ground, dt);
         writePoseMatrix(
           mat,
@@ -418,7 +424,12 @@ export class UnitsRenderer {
         const i = list[k] as number;
         const o = SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE;
         const flags = cur[o + SnapField.Flags] as number;
-        const scaleY = (flags & SnapEntityFlag.Building) !== 0 ? CONSTRUCTION_SCALE_Y : 1;
+        const scaleY =
+          (flags & SnapEntityFlag.Building) !== 0
+            ? CONSTRUCTION_SCALE_Y
+            : (flags & SnapEntityFlag.Entrenched) !== 0
+              ? ENTRENCHED_SCALE_Y
+              : 1;
         const p = this.posed(cur, interp, i, ground, dt);
         writePoseMatrix(
           mat,

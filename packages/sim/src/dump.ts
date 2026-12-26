@@ -151,6 +151,7 @@ export function dumpState(sim: Sim): StateDump {
     "entities.xp",
     "entities.vetRank",
     "entities.burrowed",
+    "entities.stillTicks",
     "entities.linkEntity",
     "entities.ageTicks",
     "entities.seenX",

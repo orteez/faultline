@@ -11,9 +11,16 @@
 import type { Effect, Shape } from "@faultline/content";
 import { isqrt, length, mix32 } from "@faultline/fixed";
 import {
+  BIO_REGEN_DELAY_TICKS,
+  BIO_REGEN_MIN_HP,
+  BIO_REGEN_PCT,
   CELL_POS_SHIFT,
   CHUNK_SHIFT,
   DOZER_INTERRUPT_TICKS,
+  ENTRENCH_RANGE_BONUS_Q16,
+  ENTRENCH_TICKS,
+  FIELD_REPAIR_HP,
+  FIELD_REPAIR_RANGE_Q16,
   GRID_SHIFT,
   MAX_HEIGHT,
   NEUTRAL_PLAYER,
@@ -47,6 +54,18 @@ function cellOf(sim: Sim, id: number): number {
 
 function statusActive(sim: Sim, id: number, slot: number): boolean {
   return sim.world.entities.statusUntil[id * STATUS_SLOTS + slot] > sim.tick;
+}
+
+/** True when `id` is a stationary, unstunned Vanguard `entrench` unit that has stood still for at least `ENTRENCH_TICKS`. */
+export function isEntrenched(sim: Sim, id: number): boolean {
+  const e = sim.world.entities;
+  return (
+    e.isUnit(id) &&
+    (sim.content.uFlags[e.def[id]] & UnitFlag.Entrench) !== 0 &&
+    e.moving[id] === 0 &&
+    e.statusUntil[id * STATUS_SLOTS + StatusSlot.Stun] <= sim.tick &&
+    e.stillTicks[id] >= ENTRENCH_TICKS
+  );
 }
 
 function addSupply(sim: Sim, p: number, amount: number): void {
@@ -329,6 +348,7 @@ function loseHiddenTarget(sim: Sim, id: number, t: number, isUnit: boolean): boo
     e.targetX[id] = e.seenX[id] * 2 * 65536 + 65536;
     e.targetY[id] = e.seenY[id] * 2 * 65536 + 65536;
     e.moving[id] = 1;
+    e.stillTicks[id] = 0;
     e.stuck[id] = 0;
     // An explicit Attack becomes a plain Move; AttackMove and Idle already settle to Idle on arrival.
     if (e.order[id] === Order.Attack) e.order[id] = Order.Move;
@@ -436,6 +456,10 @@ export function combatSystem(sim: Sim): void {
       continue;
     }
     const base = id * STATUS_SLOTS;
+    if (isUnit && isEntrenched(sim, id)) {
+      range += ENTRENCH_RANGE_BONUS_Q16;
+      if (range > sight) sight = range;
+    }
     if (e.statusUntil[base + StatusSlot.RangeBuff] > tick)
       range += Math.trunc((range * e.statusMag[base + StatusSlot.RangeBuff]) / 100);
 
@@ -467,6 +491,7 @@ export function combatSystem(sim: Sim): void {
         e.targetX[id] = e.jobX[id] * 2 * 65536 + 65536;
         e.targetY[id] = e.jobY[id] * 2 * 65536 + 65536;
         e.moving[id] = 1;
+        e.stillTicks[id] = 0;
       }
       continue;
     }
@@ -478,6 +503,7 @@ export function combatSystem(sim: Sim): void {
     const eff = myH > tH ? range + Math.trunc((range * c.hgRangePct) / 100) : range;
     if (d2 <= eff * eff) {
       e.engaged[id] = 1;
+      if (isUnit) e.moving[id] = 0;
       if (tick < e.cooldown[id]) continue;
       e.cooldown[id] = tick + atk;
       let speed: number;
@@ -505,6 +531,7 @@ export function combatSystem(sim: Sim): void {
     e.targetX[id] = e.posX[t];
     e.targetY[id] = e.posY[t];
     e.moving[id] = 1;
+    e.stillTicks[id] = 0;
   }
 }
 
@@ -813,6 +840,14 @@ export function movementSystem(sim: Sim): void {
     const cell = (e.posY[id] >> CELL_POS_SHIFT) * W + (e.posX[id] >> CELL_POS_SHIFT);
     const terrain = w.terrain[cell];
     const isInfantry = c.uArmor[def] === ArmorClass.Infantry;
+    const flags = c.uFlags[def];
+    if ((flags & UnitFlag.Entrench) !== 0) {
+      if (e.moving[id] === 0 && e.statusUntil[base + StatusSlot.Stun] <= tick) {
+        if (e.stillTicks[id] < 65535) e.stillTicks[id]++;
+      } else {
+        e.stillTicks[id] = 0;
+      }
+    }
     const canBurrow = isInfantry && leader >= 0 && c.lInfantryBurrow[leader] !== 0;
     if (canBurrow) {
       if (e.moving[id] === 0 && e.engaged[id] === 0 && (e.lastHit[id] < 0 || tick >= e.lastHit[id] + 60)) {
@@ -828,6 +863,9 @@ export function movementSystem(sim: Sim): void {
       if (e.statusUntil[base + StatusSlot.Heal] > tick) heal += e.statusMag[base + StatusSlot.Heal];
       if (leader >= 0 && terrain === TerrainType.Forest) heal += c.lForestHealPerSec[leader];
       if (e.burrowed[id] !== 0) heal += 3;
+      if ((flags & UnitFlag.BioRegen) !== 0 && (e.lastHit[id] < 0 || tick - e.lastHit[id] >= BIO_REGEN_DELAY_TICKS)) {
+        heal += Math.max(BIO_REGEN_MIN_HP, Math.trunc((e.maxHp[id] * BIO_REGEN_PCT) / 100));
+      }
       if (heal > 0) e.hp[id] = Math.min(e.maxHp[id], e.hp[id] + heal);
     }
     if (e.order[id] === Order.Terraform) {
@@ -844,6 +882,14 @@ export function movementSystem(sim: Sim): void {
         continue;
       }
       e.moving[id] = 1;
+    } else if (
+      everySecond &&
+      (flags & UnitFlag.FieldRepair) !== 0 &&
+      e.moving[id] === 0 &&
+      e.jobProgress[id] === 0 &&
+      e.statusUntil[base + StatusSlot.Stun] <= tick
+    ) {
+      fieldRepair(sim, id);
     }
     if (!e.moving[id] || e.engaged[id]) continue;
     if (e.statusUntil[base + StatusSlot.Stun] > tick || e.statusUntil[base + StatusSlot.Root] > tick) continue;
@@ -905,6 +951,63 @@ function dozerEdit(sim: Sim, id: number): void {
   e.jobProgress[id] = 0;
   e.jobX[id] = 0;
   e.jobY[id] = 0;
+}
+
+function fieldRepair(sim: Sim, id: number): void {
+  const e = sim.world.entities;
+  const c = sim.content;
+  const x = e.posX[id];
+  const y = e.posY[id];
+  const myTeam = e.team[id];
+  const r2 = FIELD_REPAIR_RANGE_Q16 * FIELD_REPAIR_RANGE_Q16;
+  const hw = e.highWater;
+  let best = NO_ENTITY;
+  let bestHp = 1;
+  let bestMaxHp = 1;
+  let bestD2 = Number.POSITIVE_INFINITY;
+  for (let j = 0; j < hw; j++) {
+    if (j === id || !e.alive[j] || e.team[j] !== myTeam) continue;
+    const hp = e.hp[j];
+    const maxHp = e.maxHp[j];
+    if (hp <= 0 || maxHp <= 0 || hp >= maxHp) continue;
+    const t = e.type[j];
+    if (t === EntityType.Unit || t === EntityType.Dozer) {
+      if (c.uArmor[e.def[j]] !== ArmorClass.Vehicle) continue;
+    } else if (t !== EntityType.Hub && t !== EntityType.Building) {
+      continue;
+    }
+    const dx = e.posX[j] - x;
+    const dy = e.posY[j] - y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 > r2) continue;
+    if (best === NO_ENTITY) {
+      best = j;
+      bestHp = hp;
+      bestMaxHp = maxHp;
+      bestD2 = d2;
+      continue;
+    }
+    const lhs = hp * bestMaxHp;
+    const rhs = bestHp * maxHp;
+    if (lhs < rhs || (lhs === rhs && d2 < bestD2)) {
+      best = j;
+      bestHp = hp;
+      bestMaxHp = maxHp;
+      bestD2 = d2;
+    }
+  }
+  if (best === NO_ENTITY) return;
+  const amount = Math.min(FIELD_REPAIR_HP, e.maxHp[best] - e.hp[best]);
+  e.hp[best] += amount;
+  sim.events.push({
+    type: "repair",
+    dozer: id,
+    target: best,
+    player: e.owner[id],
+    amount,
+    x: e.posX[best],
+    y: e.posY[best],
+  });
 }
 
 // ------------------------------------------------------------------ powers
@@ -1197,7 +1300,10 @@ function executeEffect(sim: Sim, i: number): boolean {
         const s = id * STATUS_SLOTS + slot;
         if (e.statusUntil[s] < until) e.statusUntil[s] = until;
         e.statusMag[s] = ef.magnitude;
-        if (slot === StatusSlot.Stun || slot === StatusSlot.Root) e.engaged[id] = 0;
+        if (slot === StatusSlot.Stun || slot === StatusSlot.Root) {
+          e.engaged[id] = 0;
+          if (slot === StatusSlot.Stun) e.stillTicks[id] = 0;
+        }
       }
       return false;
     }
@@ -1428,6 +1534,7 @@ function knockback(sim: Sim, id: number, cx: number, cy: number, metres: number)
   if (isBlockingTerrain(w.terrain[to]) || Math.abs(w.heights[to] - w.heights[from]) > 1) return;
   e.posX[id] = nx;
   e.posY[id] = ny;
+  e.stillTicks[id] = 0;
 }
 
 // ------------------------------------------------------------------ objectives
