@@ -98,7 +98,7 @@ export const NORMAL: Profile = {
   armyCap: 4200,
   counters: true,
   aircraft: false,
-  artillery: 0.6,
+  artillery: 1,
   dozers: 1,
   cappers: 2,
   contestAt: 3,
@@ -124,7 +124,7 @@ export const HARD: Profile = {
   armyCap: Number.POSITIVE_INFINITY,
   counters: true,
   aircraft: true,
-  artillery: 1,
+  artillery: 2.2,
   dozers: 2,
   cappers: 2,
   contestAt: 3,
@@ -147,7 +147,7 @@ export const BRUTAL: Profile = {
   maxHubs: 3,
   attackValue: 3000,
   flankShare: 0.35,
-  artillery: 2.2,
+  artillery: 3,
   // A second Foundry as soon as the second base can feed it.
   expansion: [
     "extractor",
