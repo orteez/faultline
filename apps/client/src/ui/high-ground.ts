@@ -82,8 +82,14 @@ export function heightReadout(
   const reduction = RULES.terrain.highGroundDamageReductionPct;
   if (fight.above > 0 || fight.below > 0) {
     return fight.above >= fight.below
-      ? { level: "good", text: `▲ High ground: ${fight.above} of yours shoot with +${range}% range` }
-      : { level: "danger", text: `▼ Shooting uphill: ${fight.below} of yours deal ${reduction}% less damage` };
+      ? {
+          level: "good",
+          text: `▲ High ground: ${fight.above} of yours ${fight.above === 1 ? "shoots" : "shoot"} with +${range}% range`,
+        }
+      : {
+          level: "danger",
+          text: `▼ Shooting uphill: ${fight.below} of yours ${fight.below === 1 ? "deals" : "deal"} ${reduction}% less damage`,
+        };
   }
   if (selected === null || cursor === null || cursor === selected) return null;
   const diff = cursor - selected;
