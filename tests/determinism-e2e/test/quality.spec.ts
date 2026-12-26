@@ -5,6 +5,7 @@
 import { CommandKind } from "@faultline/protocol";
 import { SNAPSHOT_HEADER, SNAPSHOT_STRIDE, SnapField } from "@faultline/sim";
 import { expect, type Page, test } from "@playwright/test";
+import { needsWebgl2 } from "./webgl2.ts";
 
 const CLIENT = "http://127.0.0.1:4174/";
 const TIERS = ["low", "med", "high"] as const;
@@ -18,6 +19,7 @@ const TABLE = {
 const VIEWPORT = { width: 640, height: 400 };
 
 test.use({ viewport: VIEWPORT, deviceScaleFactor: 2 });
+test.beforeEach(({ page }) => needsWebgl2(page));
 
 /** The snapshot's layout (`[tick, count, …]`, then one record per entity) and the command, for the page. */
 const SNAPSHOT = {
