@@ -64,6 +64,8 @@ Distant chunks (tier-dependent) use a merged 2×2-cell-decimated mesh.
 | UI overlays, decals, health bars (1 instanced draw) | ≤ 20 | — |
 | **Total** | **≤ 250** | **≤ 750k** |
 
+> The tier table below is superseded by [ADR-0040](0040-graphics-quality-tiers-one-ladder.md) §1, which says what each tier draws.
+
 **Quality tiers** (selected at startup from GPU tier probe + 3 s frame-time sample,
 adjusted at runtime; full policy in ADR-0015):
 

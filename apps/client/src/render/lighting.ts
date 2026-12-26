@@ -12,39 +12,34 @@ import {
   type WebGPURenderer,
 } from "three/webgpu";
 import { LEVEL_HEIGHT, MAX_LEVEL } from "../terrain-mesh.ts";
+import type { Gpu } from "./quality.ts";
 import { fitShadow, lightBasis, type ShadowFit, type Vec3, type ViewRay } from "./shadow-fit.ts";
-import {
-  AutoShadows,
-  SHADOW_MAP_SIZE,
-  type ShadowLevel,
-  type ShadowSetting,
-  startingShadowLevel,
-} from "./shadow-quality.ts";
+import { SHADOW_MAP_SIZE, type ShadowLevel } from "./shadow-quality.ts";
 import { biomeLight, type ToonLight } from "./toon-material.ts";
 
 /** The tallest thing above the highest ground: a titan, or an aircraft's hover height. */
 const HEADROOM = 7;
-const AUTO_WINDOW_FRAMES = 120;
 
-/** What the GPU calls itself; empty when the browser does not say. */
-export function gpuName(renderer: WebGPURenderer): string {
+/** What the browser says about the GPU. */
+export function gpuInfo(renderer: WebGPURenderer): Gpu {
   const backend = renderer.backend as unknown as {
     gl?: WebGL2RenderingContext;
-    device?: { adapterInfo?: { vendor?: string; architecture?: string; description?: string } };
+    device?: {
+      adapterInfo?: { vendor?: string; architecture?: string; description?: string; isFallbackAdapter?: boolean };
+    };
   };
   if (backend.gl) {
     const ext = backend.gl.getExtension("WEBGL_debug_renderer_info");
-    return ext ? String(backend.gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : "";
+    return { name: ext ? String(backend.gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : "", fallback: false };
   }
   const info = backend.device?.adapterInfo;
-  return info ? `${info.vendor ?? ""} ${info.architecture ?? ""} ${info.description ?? ""}` : "";
+  const name = info ? `${info.vendor ?? ""} ${info.architecture ?? ""} ${info.description ?? ""}` : "";
+  return { name: name.trim(), fallback: info?.isFallbackAdapter === true };
 }
 
 export class SceneLighting {
   readonly light: ToonLight;
   readonly sun: DirectionalLight;
-  private readonly auto: AutoShadows;
-  private setting: ShadowSetting;
   private applied: ShadowLevel | null = null;
   private readonly basis = lightBasis(LIGHT_RIG.sunAzimuthDeg, LIGHT_RIG.sunElevationDeg);
   private readonly ground: { width: number; depth: number; minY: number; maxY: number };
@@ -57,7 +52,7 @@ export class SceneLighting {
     biomeId: BiomeId,
     worldW: number,
     worldD: number,
-    setting: ShadowSetting,
+    level: ShadowLevel,
   ) {
     const biome = BIOMES[biomeId];
     scene.background = new Color(biome.sky);
@@ -67,38 +62,27 @@ export class SceneLighting {
     scene.add(this.sun, this.sun.target);
     renderer.shadowMap.enabled = true;
     this.ground = { width: worldW, depth: worldD, minY: -LEVEL_HEIGHT, maxY: MAX_LEVEL * LEVEL_HEIGHT + HEADROOM };
-    this.setting = setting;
-    this.auto = new AutoShadows(startingShadowLevel(gpuName(renderer)));
-    this.apply();
+    this.setLevel(level);
     this.place([0, 0, 0], [this.basis.toSun[0], this.basis.toSun[1], this.basis.toSun[2]]);
   }
 
   get level(): ShadowLevel {
-    return this.setting === "auto" ? this.auto.level : this.setting;
+    return this.applied as ShadowLevel;
   }
 
-  setSetting(setting: ShadowSetting): void {
-    if (setting === this.setting) return;
-    this.setting = setting;
-    this.auto.restart();
-    this.apply();
-  }
-
-  /** Once per drawn frame, after the camera has moved. `intervals` feeds Auto. */
-  update(camera: PerspectiveCamera, nowMs: number, intervals: (limit: number) => readonly number[]): void {
-    if (this.setting === "auto" && this.auto.update(nowMs, () => intervals(AUTO_WINDOW_FRAMES))) this.apply();
-    const level = this.level;
-    if (level === "off") return;
-    camera.updateMatrixWorld();
-    this.fit(fitShadow(this.viewRays(camera), this.ground, this.basis, SHADOW_MAP_SIZE[level], camera.far));
-  }
-
-  private apply(): void {
-    const level = this.level;
+  setLevel(level: ShadowLevel): void {
     if (level === this.applied) return;
     this.applied = level;
     this.sun.castShadow = level !== "off";
     if (level !== "off") this.sun.shadow.mapSize.set(SHADOW_MAP_SIZE[level], SHADOW_MAP_SIZE[level]);
+  }
+
+  /** Once per drawn frame, after the camera has moved. */
+  update(camera: PerspectiveCamera): void {
+    const level = this.level;
+    if (level === "off") return;
+    camera.updateMatrixWorld();
+    this.fit(fitShadow(this.viewRays(camera), this.ground, this.basis, SHADOW_MAP_SIZE[level], camera.far));
   }
 
   private viewRays(camera: PerspectiveCamera): ViewRay[] {

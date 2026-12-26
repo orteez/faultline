@@ -46,9 +46,17 @@ import { CombatFx } from "./render/combat-fx.ts";
 import { CombatVfx } from "./render/combat-vfx.ts";
 import { HealthBars } from "./render/health-bars.ts";
 import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpolation.ts";
-import { SceneLighting } from "./render/lighting.ts";
+import { gpuInfo, SceneLighting } from "./render/lighting.ts";
 import { ModelLibrary } from "./render/model-library.ts";
 import { loadModel } from "./render/model-loader.ts";
+import {
+  applyQuality,
+  type Drawn,
+  Quality,
+  type QualityTarget,
+  qualityFromUrl,
+  watchPixelRatio,
+} from "./render/quality.ts";
 import { TerraformGhost } from "./render/terraform-ghost.ts";
 import { TerraformJuice } from "./render/terraform-juice.ts";
 import { TerrainRenderer } from "./render/terrain-renderer.ts";
@@ -110,6 +118,9 @@ export interface StartGameOptions {
   /** The world has been drawn for the first time. */
   onFirstFrame?: () => void;
 }
+
+/** How many of the latest intervals Auto judges by. */
+const AUTO_WINDOW_FRAMES = 120;
 
 export interface GameHandle {
   backend: string;
@@ -214,14 +225,23 @@ export async function startGame(
   let keybinds = loadKeybinds();
 
   const { renderer, backend } = await createRenderer(canvas);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  // `?quality=` holds for this page load and is not saved; a change in the settings ends it.
+  let urlQuality = qualityFromUrl(params);
+  const gpu = gpuInfo(renderer);
+  const quality = new Quality(gpu, urlQuality ?? settings.quality, settings.shadows);
+  let screenRatio = window.devicePixelRatio;
+  watchPixelRatio(window, (ratio) => {
+    screenRatio = ratio;
+  });
+  let drawn: Drawn = quality.drawn(screenRatio);
+  renderer.setPixelRatio(drawn.ratio);
   renderer.setSize(window.innerWidth, window.innerHeight, false);
 
   const worldW = info.width * CELL_SIZE;
   const worldH = info.height * CELL_SIZE;
 
   const scene = new Scene();
-  const lighting = new SceneLighting(scene, renderer, biomeId, worldW, worldH, settings.shadows);
+  const lighting = new SceneLighting(scene, renderer, biomeId, worldW, worldH, drawn.shadows);
 
   const camera = new PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.5, 2000);
   const rts = new RtsCamera(camera, canvas, worldW, worldH);
@@ -244,6 +264,7 @@ export async function startGame(
 
   const perf = new FrameStats(300);
   perf.backend = backend;
+  perf.tier = drawn.tier;
   perf.transport = sim.transport;
   const telemetry = new TelemetryLogger({ contentVersion: info.contentVersion, tier: perf.tier });
   const readyMs = Math.max(0, performance.now() - bootStartMs);
@@ -266,6 +287,7 @@ export async function startGame(
       telemetry.recordSetting("reducedMotion", enabled);
     },
     exportTelemetryJson: () => telemetry.exportJson(sim.cur[0] ?? 0, true) ?? "{}",
+    quality: () => ({ drawn, gpu: gpu.name }),
   });
 
   // ---------------------------------------------------------------- terrain + units + readability VFX
@@ -312,6 +334,25 @@ export async function startGame(
     centre: [worldW / 2, worldH / 2],
   });
   const healthBars = new HealthBars(scene);
+  const qualityTarget: QualityTarget = {
+    get pixelRatio() {
+      return renderer.getPixelRatio();
+    },
+    setPixelRatio: (ratio) => renderer.setPixelRatio(ratio),
+    setShadows: (level) => {
+      lighting.setLevel(level);
+      units.setBlobShadows(level === "off");
+    },
+    setGround: (ground) => terrain.setDetail(ground === "full"),
+  };
+  /** Before a frame is drawn: moves Auto on, applies what it says, and tells whoever shows the tier. */
+  const applyTier = (now: number): void => {
+    drawn = quality.update(now, screenRatio, () => perf.recentIntervalMs(AUTO_WINDOW_FRAMES));
+    applyQuality(drawn, qualityTarget);
+    if (perf.tier === drawn.tier) return;
+    perf.tier = telemetry.tier = drawn.tier;
+    settingsPanel.setTier(drawn.tier);
+  };
   const combatVfx = new CombatVfx(scene);
   const tickClock = new TickClock();
   const history = new SnapshotHistory();
@@ -788,13 +829,19 @@ export async function startGame(
   });
 
   const settingsPanel = new SettingsPanel({
-    initialSettings: settings,
+    initialSettings: { ...settings, quality: urlQuality ?? settings.quality },
     initialKeybinds: keybinds,
     onSettingsChange: (next) => {
-      settings = next;
-      saveClientSettings(next);
+      // The panel shows `?quality=` while it holds. Changing another setting must not save it.
+      const chosen = next.quality !== (urlQuality ?? settings.quality);
+      if (chosen) urlQuality = null;
+      const saved = { ...next, quality: chosen ? next.quality : settings.quality };
+      if (chosen) telemetry.recordSetting("quality", saved.quality);
+      if (saved.shadows !== settings.shadows) telemetry.recordSetting("shadows", saved.shadows);
+      settings = saved;
+      saveClientSettings(saved);
+      quality.set(urlQuality ?? saved.quality, saved.shadows);
       units.setTeamPalette(next.teamPalette);
-      lighting.setSetting(next.shadows);
       minimap.setTeamPalette(next.teamPalette);
       matchHudRef?.setTeamPalette(next.teamPalette);
       gameSfx.setLevels({
@@ -1079,7 +1126,11 @@ export async function startGame(
       replayBar,
     };
 
+  settingsPanel.setTier(drawn.tier);
+
   window.addEventListener("resize", () => {
+    // Zooming changes the ratio and the size.
+    screenRatio = window.devicePixelRatio;
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -1122,6 +1173,7 @@ export async function startGame(
       if (firstFrame && !warmed) {
         // A page that has drawn nothing yet builds its shaders now rather than after the catch-up.
         warmed = true;
+        applyTier(now);
         rts.update(0);
         void renderer.compileAsync(scene, camera);
       }
@@ -1139,6 +1191,7 @@ export async function startGame(
       fpsTime = 0;
     }
     const t0 = performance.now();
+    applyTier(now);
     rts.update(dt);
     input.update(dt);
 
@@ -1154,8 +1207,6 @@ export async function startGame(
       minimap.setFog(fog);
     }
     interp.update(pair.from, shown, pair.alpha);
-    units.setBlobShadows(lighting.level === "off");
-    terrain.setDetail(lighting.level === "high");
     units.viewDistance = rts.distance;
     units.update(shown, interp, groundAt, dt);
     healthBars.update(shown, interp, groundAt, input.selection, camera.quaternion, units.tops);
@@ -1217,7 +1268,7 @@ export async function startGame(
     replayBar?.update(cur[0] ?? 0);
     minimap.render(shown, shownState, rts.targetX, rts.targetZ, 36, now);
 
-    lighting.update(camera, now, (n) => perf.recentIntervalMs(n));
+    lighting.update(camera);
     renderer.render(scene, camera);
     if (firstFrame) {
       firstFrame = false;
