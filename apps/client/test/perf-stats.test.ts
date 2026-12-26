@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { FrameClock } from "../src/perf/frame-clock.ts";
 import { FrameStats } from "../src/perf/frame-stats.ts";
-import { perfText } from "../src/perf/perf-hud.ts";
+import { perfText, qualityText } from "../src/perf/perf-hud.ts";
+import { Quality } from "../src/render/quality.ts";
 
 describe("FL-034 FrameStats (ring buffer, percentiles, JSON export)", () => {
   it("tracks p50/p95/p99, EWMA, long tasks, and ring-buffer wraparound", () => {
@@ -113,5 +114,21 @@ describe("FrameClock", () => {
     clock.reset();
     expect(clock.frame(61_000)).toBeNull();
     expect(clock.frame(61_016)).toBe(16);
+  });
+});
+
+describe("the panel's quality lines (ADR-0040 §6)", () => {
+  it("say what is drawn and on what GPU, and the export never holds the GPU's name", () => {
+    const quality = new Quality({ name: "amd rdna-2", fallback: false }, "auto", "auto");
+    expect(qualityText({ drawn: quality.drawn(1.5), gpu: "amd rdna-2" })).toBe(
+      "quality   auto · med (rung 1 of 4)\n          ratio 1.5 of 1.5 · shadows 1024\n          ground lite\ngpu       amd rdna-2",
+    );
+    quality.set("low", "auto");
+    expect(qualityText({ drawn: quality.drawn(2), gpu: "" })).toBe(
+      "quality   fixed · low (rung 4 of 4)\n          ratio 1 of 2 · shadows off\n          ground lite\ngpu       not told",
+    );
+    const stats = new FrameStats(16);
+    frame(stats, 16.7);
+    expect(stats.exportJson()).not.toContain("rdna");
   });
 });

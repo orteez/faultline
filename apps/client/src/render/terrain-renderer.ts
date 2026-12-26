@@ -158,6 +158,10 @@ export class TerrainRenderer {
     this.materials[0] = full ? this.landMaterials.full : this.landMaterials.lite;
   }
 
+  get detail(): boolean {
+    return this.materials[0] === this.landMaterials.full;
+  }
+
   /** Dims what the local team cannot see. The mesh still shows the true terrain (ADR-0033 §7). */
   setFog(fog: FogView): void {
     fog.shade(this.fogData);

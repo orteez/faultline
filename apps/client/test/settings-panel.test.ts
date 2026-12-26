@@ -130,6 +130,7 @@ describe("client settings persistence", () => {
       muted: true,
       reducedMotion: true,
       tutorialEnabled: false,
+      quality: "med" as const,
       shadows: "low" as const,
     };
     saveClientSettings(custom, store);
@@ -146,6 +147,7 @@ describe("client settings persistence", () => {
         muted: "yes",
         reducedMotion: true,
         tutorialEnabled: 0,
+        quality: "ultra",
         shadows: "ultra",
       }),
     });
@@ -156,6 +158,7 @@ describe("client settings persistence", () => {
       muted: false,
       reducedMotion: true,
       tutorialEnabled: true,
+      quality: "auto",
       shadows: "auto",
     });
 
@@ -186,4 +189,15 @@ describe("client settings persistence", () => {
     expect(loadClientSettings(broken)).toEqual(DEFAULT_CLIENT_SETTINGS);
     expect(() => saveClientSettings({ ...DEFAULT_CLIENT_SETTINGS }, broken)).not.toThrow();
   });
+});
+
+describe("the Quality setting (ADR-0040 §5)", () => {
+  it.each(["off", "low", "high", "auto"] as const)(
+    "reads a file saved before it as Auto, keeping shadows %s",
+    (shadows) => {
+      const store = memoryStore({ [SETTINGS_STORAGE_KEY]: JSON.stringify({ shadows, muted: true }) });
+      expect(loadClientSettings(store)).toEqual({ ...DEFAULT_CLIENT_SETTINGS, shadows, muted: true });
+      expect(DEFAULT_CLIENT_SETTINGS.quality).toBe("auto");
+    },
+  );
 });

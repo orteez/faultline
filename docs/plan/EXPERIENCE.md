@@ -99,7 +99,7 @@ Principles: one new concept per 30–45 s; teach by doing, max 12 words per hint
 
 | Item | Requirement |
 |---|---|
-| Quality auto-tier | First launch: GPU adapter info + 2 s micro-benchmark during loading → low/med/high/ultra. Runtime: if p95 frame > 18 ms for 5 s, step down (particles → shadows → resolution scale → terrain LOD); step up after 60 s headroom. Never changes mid-ultimate. User override persists. |
+| Quality auto-tier | First launch: GPU adapter info + 2 s micro-benchmark during loading → low/med/high/ultra. Runtime: if p95 frame > 18 ms for 5 s, step down (particles → shadows → resolution scale → terrain LOD); step up after 60 s headroom. Never changes mid-ultimate. User override persists. The tiers and their order are now in [ADR-0040](../adr/0040-graphics-quality-tiers-one-ladder.md). |
 | No shader hitches | All pipelines/programs from CI-generated warmup list compiled during loading/tutorial intro; WebGPU async pipeline creation; KPI: 0 frames > 50 ms attributable to compile |
 | Memory | ≤ 1 GB tab (Safari/iOS kill threshold); texture budget per tier |
 | Loading | Real progress bar (bytes + compile steps), gameplay tips, leader art; cancelable |

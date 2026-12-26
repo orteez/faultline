@@ -5,6 +5,8 @@
  * Displays a sparkline of the intervals between frames, live percentiles with CPU time beside them, a reduced-motion
  * toggle (FL-036), and one-click JSON export buttons for perf and opt-in telemetry (FL-038).
  */
+import type { Drawn } from "../render/quality.ts";
+import { SHADOW_MAP_SIZE } from "../render/shadow-quality.ts";
 import type { FrameStats, PerfSummary } from "./frame-stats.ts";
 
 export interface PerfHudOptions {
@@ -13,6 +15,13 @@ export interface PerfHudOptions {
   getReducedMotion: () => boolean;
   setReducedMotion: (enabled: boolean) => void;
   exportTelemetryJson?: () => string;
+  /** What is drawn now, and the GPU. Shown only: the GPU's name goes into no export. */
+  quality?: () => QualityReadout;
+}
+
+export interface QualityReadout {
+  drawn: Drawn;
+  gpu: string;
 }
 
 const SPARK_W = 196;
@@ -21,6 +30,19 @@ const BUDGET_MS = 16.7;
 /** ADR-0015's "over budget". Intervals at 60 Hz sit a little to both sides of 16.7. */
 const OVER_BUDGET_MS = 18;
 const MAX_GRAPH_MS = 33.4;
+
+const ratio = (n: number): number => Math.round(n * 100) / 100;
+
+/** The panel's lines about the quality drawn (ADR-0040 §6). */
+export function qualityText({ drawn: d, gpu }: QualityReadout): string {
+  const shadows = d.shadows === "off" ? "off" : SHADOW_MAP_SIZE[d.shadows];
+  return (
+    `quality   ${d.setting === "auto" ? "auto" : "fixed"} · ${d.tier} (rung ${d.rung} of 4)\n` +
+    `          ratio ${ratio(d.ratio)} of ${ratio(d.screenRatio)} · shadows ${shadows}\n` +
+    `          ground ${d.ground}\n` +
+    `gpu       ${gpu || "not told"}`
+  );
+}
 
 /** The panel's text. */
 export function perfText(s: PerfSummary): string {
@@ -39,6 +61,7 @@ export function perfText(s: PerfSummary): string {
 
 export class PerfHud {
   private readonly stats: FrameStats;
+  private readonly quality: (() => QualityReadout) | undefined;
   private readonly root: HTMLElement;
   private readonly pre: HTMLPreElement;
   private readonly ctx: CanvasRenderingContext2D | null;
@@ -47,6 +70,7 @@ export class PerfHud {
 
   constructor(opts: PerfHudOptions) {
     this.stats = opts.stats;
+    this.quality = opts.quality;
     this.visible = opts.initialVisible;
 
     const root = document.createElement("aside");
@@ -86,7 +110,7 @@ export class PerfHud {
     root.appendChild(canvas);
 
     const pre = document.createElement("pre");
-    Object.assign(pre.style, { margin: "0", whiteSpace: "pre" });
+    Object.assign(pre.style, { margin: "0", whiteSpace: "pre-wrap" });
     root.appendChild(pre);
 
     // Reduced motion toggle (FL-036 accessibility).
@@ -140,7 +164,8 @@ export class PerfHud {
   render(nowMs: number): void {
     if (!this.visible || nowMs - this.lastDrawMs < 100) return;
     this.lastDrawMs = nowMs;
-    this.pre.textContent = perfText(this.stats.summary());
+    const quality = this.quality ? `\n${qualityText(this.quality())}` : "";
+    this.pre.textContent = perfText(this.stats.summary()) + quality;
     this.drawSparkline();
   }
 
