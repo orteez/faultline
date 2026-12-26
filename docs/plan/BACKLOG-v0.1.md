@@ -71,4 +71,11 @@ Found after the v0.1 tickets were done, and not counted in the summary above.
 
 | ID | Title | WS | Status | Done when |
 |---|---|---|---|---|
-| FL-041 | WebKit: 1085 ms from open to control after a 12 s drop, limit 1000 ms ([ADR-0036](../adr/0036-keep-the-running-sim-across-a-socket-drop.md), [ADR-0039](../adr/0039-reconnect-on-a-new-path.md)) | NET | to do | the cause is known, from the hand-back times the drop tool will record, and a full run has no sample over the limit |
+| FL-041 | WebKit: up to 1088 ms from open to control after a 10 or 12 s drop, limit 1000 ms ([ADR-0036](../adr/0036-keep-the-running-sim-across-a-socket-drop.md), [ADR-0039](../adr/0039-reconnect-on-a-new-path.md)) | NET | to do | the cause below is confirmed or ruled out, and a full run has no sample over the limit |
+
+**FL-041, what the hand-back times show** (full run on `eb77e29`, 4 of 48 WebKit samples over the limit in two runs, all after a
+takeover). In 16 samples, the first order left 124 to 938 ms after the open, mostly at multiples of about 147 ms (151, 299,
+445, 591, 737, 883). That looks like a page that draws about 7 frames a second, with the hand-back and the first order
+each waiting for a frame. Playwright's WebKit seems to draw in software here (load average about 10 during its samples, 1 in
+Firefox), so a real Safari with a GPU may not have the problem. **Not confirmed.** To check: repeat the WebKit samples with
+drawing turned off, or on the lowest quality tier of ADR-0040, and measure the frame interval in the samples.
