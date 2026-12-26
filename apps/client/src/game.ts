@@ -8,6 +8,7 @@ import {
   CHUNK,
   EntityType,
   FLAG_ATTACK_MOVE,
+  NEUTRAL_PLAYER,
   NO_ENTITY,
   SNAPSHOT_HEADER,
   SNAPSHOT_INTS,
@@ -494,8 +495,26 @@ export async function startGame(
       .catch(() => {});
   };
 
+  let lastEarthworksSfx = 0;
   sim.onEvents = (events) => {
     for (const ev of events) {
+      if (ev.type === "earthworks") {
+        // Dust follows the sweep: at both ends of the slice. Disasters (no player) are public.
+        const ally = ev.player === NEUTRAL_PLAYER || fog.isAlly(ev.player);
+        for (const cell of [ev.cells[0], ev.cells[ev.cells.length - 1]]) {
+          if (cell === undefined) continue;
+          const wx = ((cell % info.width) + 0.5) * CELL_SIZE;
+          const wz = (Math.floor(cell / info.width) + 0.5) * CELL_SIZE;
+          if (!ally && !fog.seesPoint(wx, wz)) continue;
+          juice.sim.emitEdit(wx, groundAt(wx, wz), wz, 0, ev.delta);
+          const now = performance.now();
+          if (now - lastEarthworksSfx > 400) {
+            lastEarthworksSfx = now;
+            sfx.play(sfxKindForEvent(true, ev.delta));
+          }
+        }
+        continue;
+      }
       if (ev.type === "power") {
         const x = (ev.cx + 0.5) * CELL_SIZE;
         const z = (ev.cy + 0.5) * CELL_SIZE;
@@ -1254,6 +1273,13 @@ export async function startGame(
     const disasterState = session?.matchEnd ? null : sim.matchState;
     const disaster = disasters.update(disasterState, drawnTick, shown, now, rts.settings.reducedMotion);
     disasterBanner.update(disaster, rts.settings.reducedMotion);
+    combatVfx.updateBeams(
+      session?.matchEnd ? [] : sim.matchState?.sweeps,
+      drawnTick,
+      groundAt,
+      (player, x, z) => fog.isAlly(player) || fog.seesPoint(x, z),
+      rts.settings.reducedMotion,
+    );
     if (relay) {
       const commandGate = gate();
       const aiTakeoverPlayers = (sim.matchState?.players ?? []).filter((p) => p.aiControlled).map((p) => p.slot);

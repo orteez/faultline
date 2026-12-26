@@ -13,6 +13,7 @@ import {
 import { Scene } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 import {
+  beamFront,
   CombatVfx,
   leaderSignatureHex,
   MAX_CONTROL_POINTS,
@@ -133,6 +134,7 @@ describe("CombatVfx", () => {
         { index: 1, x: 100, y: 100, hubId: 7 },
       ],
       activeDisaster: null,
+      sweeps: [],
       pendingPowers: [
         {
           powerId: "seismic_slam",
@@ -183,5 +185,38 @@ describe("CombatVfx", () => {
 
     vfx.dispose();
     expect(scene.children).toHaveLength(0);
+  });
+});
+
+describe("Orbital Lance beam", () => {
+  const sweep = {
+    powerId: "rook_orbital_lance",
+    player: 0,
+    cx: 10,
+    cy: 10,
+    cx2: 10,
+    cy2: 90,
+    lengthM: 200,
+    startTick: 100,
+    totalTicks: 120,
+  };
+
+  it("walks the line from the first point toward the second, and is nowhere before and after", () => {
+    expect(beamFront(sweep, 99.9)).toBeNull();
+    expect(beamFront(sweep, 100)).toEqual({ x: 21, z: 21 + 200 / 30 });
+    expect(beamFront(sweep, 156)).toEqual({ x: 21, z: 121 });
+    expect(beamFront(sweep, 219)).toEqual({ x: 21, z: 221 });
+    expect(beamFront(sweep, 220)).toBeNull();
+  });
+
+  it("shows only what the viewer may see, and hides when the sweep is gone", () => {
+    const vfx = new CombatVfx(new Scene());
+    const flat = () => 0;
+    vfx.updateBeams([sweep], 150, flat, () => false, false);
+    expect(vfx.beams.filter((b) => b.visible)).toHaveLength(0);
+    vfx.updateBeams([sweep], 150, flat, () => true, true);
+    expect(vfx.beams.filter((b) => b.visible)).toHaveLength(1);
+    vfx.updateBeams([], 150, flat, () => true, true);
+    expect(vfx.beams.filter((b) => b.visible)).toHaveLength(0);
   });
 });

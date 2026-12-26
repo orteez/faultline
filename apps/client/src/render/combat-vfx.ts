@@ -11,11 +11,13 @@ import {
   EntityType,
   MAX_ENTITIES,
   type MatchStatePayload,
+  type MatchStateSweep,
   NO_ENTITY,
   SNAPSHOT_HEADER,
   SNAPSHOT_STRIDE,
   SnapEntityFlag,
   SnapField,
+  SWEEP_STEP_TICKS,
 } from "@faultline/sim";
 import {
   BoxGeometry,
@@ -23,7 +25,9 @@ import {
   CircleGeometry,
   Color,
   CylinderGeometry,
+  DoubleSide,
   Float32BufferAttribute,
+  Group,
   InstancedBufferAttribute,
   InstancedMesh,
   Matrix4,
@@ -43,6 +47,26 @@ export const MAX_TRACERS = 128;
 export const MAX_CONTROL_POINTS = 5;
 export const MAX_PADS = 16;
 export const MAX_TELEGRAPHS = 16;
+export const MAX_BEAMS = 4;
+
+/** The powers whose sweep is a beam from the sky. */
+const BEAM_POWERS: ReadonlySet<string> = new Set(["rook_orbital_lance"]);
+const BEAM_HEIGHT = 60;
+
+/**
+ * Where a beam stands at `drawnTick`, in metres, or null before it starts and after it ends. Everything comes from
+ * the posted sweep, so it is right after a reconnect or a seek.
+ */
+export function beamFront(sweep: MatchStateSweep, drawnTick: number): { x: number; z: number } | null {
+  const elapsed = drawnTick - sweep.startTick;
+  if (elapsed < 0 || elapsed >= sweep.totalTicks) return null;
+  // The first slice is cut at `startTick`, so the beam is one slice ahead of the clock.
+  const along = Math.min(1, (elapsed + SWEEP_STEP_TICKS) / sweep.totalTicks) * sweep.lengthM;
+  const dx = sweep.cx === sweep.cx2 && sweep.cy === sweep.cy2 ? 1 : sweep.cx2 - sweep.cx;
+  const dy = sweep.cy2 - sweep.cy;
+  const length = Math.hypot(dx, dy);
+  return { x: sweep.cx * 2 + 1 + (dx / length) * along, z: sweep.cy * 2 + 1 + (dy / length) * along };
+}
 
 const FALLBACK_SIGNATURE_HEX = "#ffb020";
 const PAD_RING_RADIUS = 3.8;
@@ -298,6 +322,12 @@ export class CombatVfx {
   private readonly teleRingGeom: RingGeometry;
   private readonly teleDiscGeom: CircleGeometry;
 
+  /** A bone core inside an amber sheath, with a scorch disc: flat, and neither team red nor team blue. */
+  readonly beams: Group[] = [];
+  private readonly beamGeom: CylinderGeometry;
+  private readonly beamDiscGeom: CircleGeometry;
+  private readonly beamMats: MeshBasicNodeMaterial[];
+
   private readonly idToIndex = new Int32Array(MAX_ENTITIES).fill(-1);
   private readonly neutralColor = new Color(UI.text);
   private readonly zAxis = new Vector3(0, 0, 1);
@@ -425,6 +455,63 @@ export class CombatVfx {
       parent.add(ring, fill);
       this.telegraphs.push({ ring, fill, ringMat, fillMat });
     }
+
+    // 5. Sweep beams.
+    this.beamGeom = new CylinderGeometry(1, 1, BEAM_HEIGHT, 12, 1, true);
+    this.beamGeom.translate(0, BEAM_HEIGHT / 2, 0);
+    this.beamDiscGeom = new CircleGeometry(1, 24);
+    this.beamDiscGeom.rotateX(-Math.PI / 2);
+    const flat = (color: string, opacity: number) =>
+      new MeshBasicNodeMaterial({ color, transparent: true, opacity, depthWrite: false, side: DoubleSide });
+    this.beamMats = [
+      flat(VFX.hazard.light, 0.95),
+      flat(FALLBACK_SIGNATURE_HEX, 0.45),
+      flat(FALLBACK_SIGNATURE_HEX, 0.7),
+    ];
+    const [core, sheath, scorch] = this.beamMats as [
+      MeshBasicNodeMaterial,
+      MeshBasicNodeMaterial,
+      MeshBasicNodeMaterial,
+    ];
+    for (let i = 0; i < MAX_BEAMS; i++) {
+      const beam = new Group();
+      beam.name = `vfx:beam:${i}`;
+      beam.visible = false;
+      const inner = new Mesh(this.beamGeom, core);
+      inner.scale.set(0.9, 1, 0.9);
+      const outer = new Mesh(this.beamGeom, sheath);
+      outer.scale.set(2.2, 1, 2.2);
+      const disc = new Mesh(this.beamDiscGeom, scorch);
+      disc.scale.set(4, 1, 4);
+      disc.position.y = 0.3;
+      for (const m of [inner, outer, disc]) m.renderOrder = 7;
+      beam.add(inner, outer, disc);
+      parent.add(beam);
+      this.beams.push(beam);
+    }
+  }
+
+  /** Stands a beam on the front of every beam sweep the viewer may see. `canSee` answers for a point in metres. */
+  updateBeams(
+    sweeps: readonly MatchStateSweep[] | undefined,
+    drawnTick: number,
+    ground: GroundSampler,
+    canSee: (player: number, x: number, z: number) => boolean,
+    reducedMotion: boolean,
+  ): void {
+    let n = 0;
+    for (const sweep of sweeps ?? []) {
+      if (n >= this.beams.length || !BEAM_POWERS.has(sweep.powerId)) continue;
+      const at = beamFront(sweep, drawnTick);
+      if (!at || !canSee(sweep.player, at.x, at.z)) continue;
+      const beam = this.beams[n++] as Group;
+      // A slow swell of the width; still with reduced motion.
+      const swell = reducedMotion ? 1 : 1 + 0.12 * Math.sin(drawnTick * 0.9);
+      beam.scale.set(swell, 1, swell);
+      beam.position.set(at.x, ground(at.x, at.z), at.z);
+      beam.visible = true;
+    }
+    for (let i = n; i < this.beams.length; i++) (this.beams[i] as Group).visible = false;
   }
 
   update(
@@ -707,6 +794,11 @@ export class CombatVfx {
     }
     this.teleRingGeom.dispose();
     this.teleDiscGeom.dispose();
+
+    for (const beam of this.beams) beam.removeFromParent();
+    for (const m of this.beamMats) m.dispose();
+    this.beamGeom.dispose();
+    this.beamDiscGeom.dispose();
   }
 }
 

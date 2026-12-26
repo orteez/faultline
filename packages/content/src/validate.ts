@@ -46,6 +46,7 @@ export function validate(c: ContentBundle): string[] {
     if (sh.kind === "square" && sh.halfSizeM <= 0) err(where, "square size must be > 0");
     if (sh.kind === "line" && (sh.lengthM <= 0 || sh.widthM <= 0)) err(where, "line must have length and width");
     if ((e.delayTicks ?? 0) < 0) err(where, "delayTicks < 0");
+    if ((e.kind === "terraform" || e.kind === "damage") && (e.overTicks ?? 0) < 0) err(where, "overTicks < 0");
     switch (e.kind) {
       case "terraform":
         if (e.delta === 0 || Math.abs(e.delta) > 7) err(where, "terraform delta must be ±1..7");

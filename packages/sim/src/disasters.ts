@@ -264,6 +264,8 @@ export function disastersSystem(sim: Sim): void {
         sim.peCoords[i * 4 + 1] = ds.cy;
         sim.peCoords[i * 4 + 2] = ds.cx2;
         sim.peCoords[i * 4 + 3] = ds.cy2;
+        sim.peStep[i] = 0;
+        sim.peData[i] = 0;
       }
     }
     sim.events.push({

@@ -50,6 +50,8 @@ export interface DamageEffect extends EffectBase {
   amount: number;
   target: "units" | "structures" | "all";
   affects: Affects;
+  /** Sweep the area over this many ticks, hitting each target once as the front reaches it (0 = instant). */
+  overTicks?: number;
   /** Chance to crater soft ground, in %. */
   craterPct?: number;
 }

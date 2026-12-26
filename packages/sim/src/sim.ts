@@ -129,6 +129,8 @@ export type SimEvent =
       cost: number;
     }
   | { type: "power"; player: number; power: string; cx: number; cy: number }
+  /** One slice of a sweeping terrain effect: the cells whose height it just changed. `source` is a power or disaster id. */
+  | { type: "earthworks"; player: number; source: string; delta: number; cells: number[] }
   | { type: "matchEnd"; winnerTeam: number; reason: MatchEndReason }
   | { type: "playerControl"; slot: number; mode: "human" | "ai" }
   | {
@@ -220,6 +222,10 @@ export class Sim {
   readonly pePower: Int16Array;
   readonly peEffect: Int16Array;
   readonly peCoords: Int16Array;
+  /** Slices already applied of an effect with `overTicks`: what is left of it is state. */
+  readonly peStep: Uint16Array;
+  /** Per-effect scratch that lives as long as the entry (see `executeEffect`). */
+  readonly peData: Int32Array;
   peCount = 0;
   /** Timed setTerrain reverts (rare; allocated per cast). */
   readonly reverts: { tick: number; cells: Int32Array; old: Uint8Array }[] = [];
@@ -271,6 +277,8 @@ export class Sim {
     this.pePower = new Int16Array(MAX_PENDING_EFFECTS);
     this.peEffect = new Int16Array(MAX_PENDING_EFFECTS);
     this.peCoords = new Int16Array(MAX_PENDING_EFFECTS * 4);
+    this.peStep = new Uint16Array(MAX_PENDING_EFFECTS);
+    this.peData = new Int32Array(MAX_PENDING_EFFECTS);
 
     let layout: MapLayout;
     if (map) layout = loadMapIntoWorld(this.world, map);
@@ -449,6 +457,8 @@ export class Sim {
     h = fnv1aView(this.pePower.subarray(0, this.peCount), h);
     h = fnv1aView(this.peEffect.subarray(0, this.peCount), h);
     h = fnv1aView(this.peCoords.subarray(0, this.peCount * 4), h);
+    h = fnv1aView(this.peStep.subarray(0, this.peCount), h);
+    h = fnv1aView(this.peData.subarray(0, this.peCount), h);
     for (const r of this.reverts) {
       h = fnv1aInt(r.tick, h);
       h = fnv1aView(r.cells, h);
@@ -894,6 +904,8 @@ export class Sim {
       this.peCoords[i * 4 + 1] = ty;
       this.peCoords[i * 4 + 2] = cx2;
       this.peCoords[i * 4 + 3] = cy2;
+      this.peStep[i] = 0;
+      this.peData[i] = 0;
     }
     this.events.push({ type: "power", player: p, power: pw.def.id, cx: tx, cy: ty });
     return true;

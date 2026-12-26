@@ -78,11 +78,14 @@ export const GRID_SHIFT = 20;
 /** Max simultaneously pending (telegraphed / delayed) power effects. */
 export const MAX_PENDING_EFFECTS = 256;
 
+/** An effect with `overTicks` applies one slice every this many ticks (5 edits a second keep path rebuilds cheap). */
+export const SWEEP_STEP_TICKS = 4;
+
 /** Production queue length per building. */
 export const PROD_QUEUE_MAX = 5;
 
 /** Status effect slots per entity (see StatusSlot in entities.ts). */
-export const STATUS_SLOTS = 9;
+export const STATUS_SLOTS = 10;
 
 // ------------------------------------------------------------------ fog of war (ADR-0033, SIM_VERSION 7)
 
