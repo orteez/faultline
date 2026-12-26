@@ -1,7 +1,7 @@
 import { RELATION_COLORS, TEAM_COLORS, TEAM_PALETTE_IDS } from "@faultline/art-tokens";
 import { NEUTRAL_PLAYER } from "@faultline/sim";
 import { describe, expect, it } from "vitest";
-import { minimapToWorld, ownerColor, worldToMinimap } from "../src/ui/minimap.ts";
+import { disasterMarkerRect, MARKER_MIN_PX, minimapToWorld, ownerColor, worldToMinimap } from "../src/ui/minimap.ts";
 
 describe("minimap coordinate helpers", () => {
   const worldW = 256;
@@ -55,6 +55,26 @@ describe("ownerColor", () => {
       expect(palette).not.toContain(ownerColor(palette, NEUTRAL_PLAYER));
       expect(palette.map((_, slot) => ownerColor(palette, slot))).toEqual([...palette]);
       expect(ownerColor(palette, palette.length)).toBe(palette[0]);
+    }
+  });
+});
+
+describe("disaster marker box", () => {
+  it("wraps a zone that is big enough", () => {
+    expect(disasterMarkerRect({ x0: 32, y0: 64, x1: 63, y1: 95 }, 128, 128, 188)).toEqual({
+      x: 47,
+      y: 94,
+      w: 47,
+      h: 47,
+    });
+  });
+
+  it("never gets smaller than 14 px, and stays on the minimap at its edges", () => {
+    for (const cell of [0, 128, 255]) {
+      const rect = disasterMarkerRect({ x0: cell, y0: cell, x1: cell, y1: cell }, 256, 256, 188);
+      expect([rect.w, rect.h]).toEqual([MARKER_MIN_PX, MARKER_MIN_PX]);
+      expect(rect.x).toBeGreaterThanOrEqual(0);
+      expect(rect.x + rect.w).toBeLessThanOrEqual(188);
     }
   });
 });

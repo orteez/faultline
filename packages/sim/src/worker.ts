@@ -1071,6 +1071,8 @@ function buildMatchState(s: Sim): MatchStatePayload {
       phase: ds.phase === DisasterPhase.Warning ? "warning" : "active",
       cx: ds.cx,
       cy: ds.cy,
+      cx2: ds.cx2,
+      cy2: ds.cy2,
       x: ds.cx * 2 + 1,
       y: ds.cy * 2 + 1,
       radiusM: disasterRadiusM(d),

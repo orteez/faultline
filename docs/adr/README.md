@@ -46,11 +46,12 @@ are defined in [ADR-0001](0001-record-architecture-decisions.md). New ADRs start
 | [0038](0038-tell-players-when-another-player-goes-silent.md) | Tell players when another player goes silent, without a protocol bump | Accepted | 2026-12-25 |
 | [0039](0039-reconnect-on-a-new-path.md) | Reconnect on a new path, so that Firefox does not hold the socket back | Accepted | 2026-12-25 |
 | [0040](0040-graphics-quality-tiers-one-ladder.md) | Graphics quality tiers as one ladder, stepped down by frame pace | Accepted | 2026-12-25 |
+| [0041](0041-show-disasters-in-the-world-and-on-the-minimap.md) | Show disasters in the world and on the minimap, from current state | Accepted | 2026-12-25 |
 
 ## Reading order
 
 - **Sim / gameplay engineers:** 0003 → 0004 → 0005 → 0008 → 0009 → 0012 → 0032 → 0033.
-- **Client / rendering:** 0006 → 0007 → 0015 → 0016 → 0040.
+- **Client / rendering:** 0006 → 0007 → 0015 → 0016 → 0040 → 0041.
 - **Server / online:** 0010 → 0011 → 0014 → 0017 → 0018, then 0026 → 0028 → 0029 → 0027 → 0030 → 0031.
 - **Testing & tooling:** 0019 → 0020 → 0021 → 0022 → 0023 → 0024 → 0025.
 - **Everyone:** 0001, 0002, 0013.
