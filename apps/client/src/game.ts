@@ -44,6 +44,7 @@ import { FrameStats } from "./perf/frame-stats.ts";
 import { PerfHud } from "./perf/perf-hud.ts";
 import { CombatFx } from "./render/combat-fx.ts";
 import { CombatVfx } from "./render/combat-vfx.ts";
+import { DisasterTracker } from "./render/disaster-zone.ts";
 import { HealthBars } from "./render/health-bars.ts";
 import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpolation.ts";
 import { gpuInfo, SceneLighting } from "./render/lighting.ts";
@@ -423,7 +424,9 @@ export async function startGame(
     },
   });
 
+  const disasters = new DisasterTracker(view);
   sim.onTerrain = (chunks) => {
+    disasters.terrainChanged(chunks);
     terrain.onTerrain(chunks, performance.now());
     previewer.syncChunks(chunks, sim.heights, sim.terrain, sim.flags);
     if (!sim.catchUp.active) minimap.refreshTerrain(sim.heights, sim.terrain, sim.flags);
@@ -696,7 +699,7 @@ export async function startGame(
     },
   });
 
-  const disasterBanner = new DisasterBanner();
+  const disasterBanner = new DisasterBanner(fogRule);
   const multiplayerPanel = new MultiplayerPanel({
     defaultRelayUrl: "ws://localhost:8080/ws",
     inMatch: Boolean(relay),
@@ -1154,6 +1157,7 @@ export async function startGame(
   const settle = (now: number): void => {
     history.reset();
     tickClock.reset();
+    disasters.reset();
     terrain.settle(now);
     minimap.refreshTerrain(sim.heights, sim.terrain, sim.flags);
     combatVfx.clearTracers();
@@ -1244,7 +1248,12 @@ export async function startGame(
 
     juice.update(dt, groundAt);
     matchHud.update(sim.matchState, now);
-    disasterBanner.update(sim.matchState?.activeDisaster ?? null);
+    const fromTick = pair.from[0] as number;
+    const drawnTick = fromTick + pair.alpha * ((pair.to[0] as number) - fromTick);
+    // A match the relay ended gets no newer state to clear a disaster with.
+    const disasterState = session?.matchEnd ? null : sim.matchState;
+    const disaster = disasters.update(disasterState, drawnTick, shown, now, rts.settings.reducedMotion);
+    disasterBanner.update(disaster, rts.settings.reducedMotion);
     if (relay) {
       const commandGate = gate();
       const aiTakeoverPlayers = (sim.matchState?.players ?? []).filter((p) => p.aiControlled).map((p) => p.slot);
@@ -1266,7 +1275,7 @@ export async function startGame(
       });
     }
     replayBar?.update(cur[0] ?? 0);
-    minimap.render(shown, shownState, rts.targetX, rts.targetZ, 36, now);
+    minimap.render(shown, shownState, rts.targetX, rts.targetZ, 36, now, disaster);
 
     lighting.update(camera);
     renderer.render(scene, camera);

@@ -1,24 +1,9 @@
-import type { MatchStateDisaster } from "@faultline/sim";
+import { DISASTERS } from "@faultline/content";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Lobby } from "../src/net/api-client.ts";
+import type { DisasterScene } from "../src/render/disaster-zone.ts";
 import { DisasterBanner, formatDisasterBanner } from "../src/ui/disaster-banner.ts";
 import { formatNetworkStatus, MultiplayerPanel } from "../src/ui/multiplayer-panel.ts";
-
-function makeDisaster(overrides: Partial<MatchStateDisaster> = {}): MatchStateDisaster {
-  return {
-    disasterId: "sinkhole",
-    name: "Sinkhole Surge",
-    phase: "warning",
-    cx: 40,
-    cy: 60,
-    x: 80.4,
-    y: 120.7,
-    radiusM: 18,
-    remainingTicks: 100,
-    totalTicks: 200,
-    ...overrides,
-  };
-}
 
 describe("formatNetworkStatus", () => {
   it("hides strip when not in multiplayer", () => {
@@ -559,48 +544,88 @@ describe("formatDisasterBanner", () => {
   it("hides banner when disaster is null", () => {
     expect(formatDisasterBanner(null)).toEqual({
       visible: false,
-      phase: "none",
-      label: "",
-      countdownText: "",
+      stage: "none",
+      title: "",
+      effect: "",
       progressPct: 0,
-      coordsText: "",
     });
   });
 
-  it("formats warning phase with countdown seconds, progress percentage, and coords", () => {
-    expect(formatDisasterBanner(makeDisaster({ phase: "warning", remainingTicks: 61, totalTicks: 100 }))).toEqual({
+  const scene = (overrides: Partial<DisasterScene> = {}): DisasterScene => ({
+    id: "earthquake",
+    name: "Earthquake",
+    def: must(
+      DISASTERS.find((d) => d.id === (overrides.id ?? "earthquake")),
+      "disaster",
+    ),
+    stage: "warning",
+    key: "k",
+    seconds: 8,
+    progressPct: 20,
+    zone: { hit: new Int32Array(1), low: new Int32Array(0), global: false, water: false, bounds: null },
+    zoneAlpha: 1,
+    marker: true,
+    pulse: 0,
+    moving: true,
+    banner: true,
+    ...overrides,
+  });
+
+  it("names the disaster, counts down and says what it does, without coordinates", () => {
+    expect(formatDisasterBanner(scene(), false)).toEqual({
       visible: true,
-      phase: "warning",
-      label: "Incoming: Sinkhole Surge",
-      countdownText: "4s",
-      progressPct: 39,
-      coordsText: "(80m, 121m)",
+      stage: "warning",
+      title: "Incoming: Earthquake · 8 s",
+      effect: "Damages turrets and outlying structures",
+      progressPct: 20,
     });
+    expect(formatDisasterBanner(scene({ stage: "struck" }), false).title).toBe("Struck: Earthquake");
+    expect(formatDisasterBanner(scene({ stage: "over" }), false).title).toBe("Struck: Earthquake");
+    expect(formatDisasterBanner(scene({ stage: "over", banner: false }), false).visible).toBe(false);
+    expect(formatDisasterBanner(null).visible).toBe(false);
   });
 
-  it("formats active phase and clamps progress bounds cleanly", () => {
-    expect(
+  it("says of the flood only what is true of this one", () => {
+    const flood = (stage: DisasterScene["stage"], low: number, water: boolean) =>
       formatDisasterBanner(
-        makeDisaster({ name: "Quake Rift", phase: "active", remainingTicks: 40, totalTicks: 200, x: 12, y: 34 }),
-      ),
-    ).toEqual({
-      visible: true,
-      phase: "active",
-      label: "Active: Quake Rift",
-      countdownText: "2s left",
-      progressPct: 80,
-      coordsText: "(12m, 34m)",
+        scene({
+          id: "flash_flood",
+          name: "Flash flood",
+          stage,
+          seconds: 41,
+          zone: { hit: new Int32Array(1), low: new Int32Array(low), global: false, water, bounds: null },
+        }),
+        false,
+      );
+    expect(flood("warning", 3, false).effect).toBe(
+      "Slows all units inside for 60 s, aircraft too. Marked ground floods",
+    );
+    expect(flood("warning", 0, false).effect).toBe(
+      "Slows all units inside for 60 s, aircraft too. No ground here will flood",
+    );
+    expect(flood("lasting", 0, true)).toMatchObject({
+      title: "Flood · 41 s",
+      effect: "Units caught stay slowed. Water slows ground units",
     });
+    expect(flood("lasting", 0, false).effect).toBe("Units caught stay slowed");
+  });
 
-    expect(formatDisasterBanner(makeDisaster({ remainingTicks: -10, totalTicks: 100 })).progressPct).toBe(100);
-    expect(formatDisasterBanner(makeDisaster({ remainingTicks: 150, totalTicks: 100 })).progressPct).toBe(0);
-    expect(formatDisasterBanner(makeDisaster({ remainingTicks: 20, totalTicks: 0 })).progressPct).toBe(0);
+  it("promises a loss of sight from a sandstorm only with fog of war", () => {
+    const storm = scene({ id: "sandstorm", name: "Sandstorm / blizzard", stage: "lasting", seconds: 32 });
+    expect(formatDisasterBanner(storm, true)).toMatchObject({
+      title: "Sandstorm · 32 s",
+      effect: "Sight halved, aircraft slowed",
+    });
+    expect(formatDisasterBanner(storm, false).effect).toBe("Aircraft slowed");
+    expect(formatDisasterBanner(scene({ id: "meteor_shower", name: "Meteor shower" }), false).effect).toBe(
+      "Heavy damage",
+    );
   });
 
   it("gracefully constructs, updates, and disposes DisasterBanner in Node without document", () => {
     const banner = new DisasterBanner();
     expect(banner.update(null).visible).toBe(false);
-    expect(banner.update(makeDisaster()).phase).toBe("warning");
+    expect(banner.update(scene()).stage).toBe("warning");
     banner.dispose();
   });
 });

@@ -2,7 +2,16 @@
  * Tactical bottom-left minimap rendered onto a 2D `<canvas>` with an offscreen terrain buffer.
  * Coordinate conversion helpers are exported separately so unit tests stay DOM-free.
  */
-import { BIOMES, type BiomeId, hexToRgb, type Rgb, TEAM_COLORS, type TeamPaletteId, UI } from "@faultline/art-tokens";
+import {
+  BIOMES,
+  type BiomeId,
+  hexToRgb,
+  type Rgb,
+  TEAM_COLORS,
+  type TeamPaletteId,
+  UI,
+  VFX,
+} from "@faultline/art-tokens";
 import {
   EntityType,
   type MatchStatePayload,
@@ -11,6 +20,7 @@ import {
   SNAPSHOT_STRIDE,
   SnapField,
 } from "@faultline/sim";
+import type { CellBounds, DisasterScene, DisasterZone } from "../render/disaster-zone.ts";
 import type { FogView } from "../render/fog-view.ts";
 import { CELL_SIZE } from "../terrain-mesh.ts";
 
@@ -23,6 +33,10 @@ const MAX_LEVEL = 7;
 const TERRAIN_KEYS = ["grass", "forest", "water", "mud", "bedrock", "crystal"] as const;
 const RAMP_HEX = "#c9a35d";
 const MIN_RENDER_INTERVAL_MS = 33;
+const BONE = VFX.hazard.light;
+const INK = VFX.hazard.dark;
+/** Smallest side of the disaster marker: a meteor's zone is only 6 px across on the City map. */
+export const MARKER_MIN_PX = 14;
 
 export interface MinimapOptions {
   width: number;
@@ -70,6 +84,183 @@ export function minimapToWorld(
 ): [number, number] {
   if (sizePx <= 0 || worldW <= 0 || worldH <= 0) return [0, 0];
   return [clamp((mx / sizePx) * worldW, 0, worldW), clamp((my / sizePx) * worldH, 0, worldH)];
+}
+
+// ------------------------------------------------------------------ disaster marking (ADR-0041 §3)
+
+/** The marker's box around a zone's bounding box: at least `MARKER_MIN_PX` a side and inside the minimap. */
+export function disasterMarkerRect(
+  bounds: CellBounds,
+  cellsW: number,
+  cellsH: number,
+  sizePx: number,
+): { x: number; y: number; w: number; h: number } {
+  const side = (from: number, to: number, cells: number): [number, number] => {
+    const a = (from / cells) * sizePx;
+    const b = ((to + 1) / cells) * sizePx;
+    const length = Math.min(sizePx, Math.max(MARKER_MIN_PX, b - a));
+    return [clamp((a + b - length) / 2, 0, sizePx - length), length];
+  };
+  const [x, w] = side(bounds.x0, bounds.x1, cellsW);
+  const [y, h] = side(bounds.y0, bounds.y1, cellsH);
+  return { x, y, w, h };
+}
+
+/** Fills the cells of a zone in bone, inks its outline, and hatches the ground that will flood. */
+function drawZone(
+  ctx: CanvasRenderingContext2D,
+  zone: DisasterZone,
+  alpha: number,
+  cellsW: number,
+  cellsH: number,
+  sizePx: number,
+): void {
+  if (zone.hit.length === 0 || alpha <= 0) return;
+  // Whole pixels, so that neighbouring cells meet without seams.
+  const px = (x: number) => Math.round((x / cellsW) * sizePx);
+  const py = (y: number) => Math.round((y / cellsH) * sizePx);
+  const inZone = new Set(zone.hit);
+  const cell = (c: number) => {
+    const x = c % cellsW;
+    const y = (c - x) / cellsW;
+    return { x, y, x0: px(x), y0: py(y), x1: px(x + 1), y1: py(y + 1) };
+  };
+
+  ctx.save();
+  ctx.globalAlpha = 0.6 * alpha;
+  ctx.fillStyle = BONE;
+  ctx.beginPath();
+  for (const c of zone.hit) {
+    const r = cell(c);
+    ctx.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+  }
+  ctx.fill();
+
+  if (zone.low.length > 0) {
+    ctx.globalAlpha = 0.55 * alpha;
+    ctx.fillStyle = INK;
+    ctx.beginPath();
+    for (const c of zone.low) {
+      const r = cell(c);
+      if ((r.x + r.y) % 4 === 0) ctx.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+    }
+    ctx.fill();
+  }
+
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (const c of zone.hit) {
+    const r = cell(c);
+    const edge = (ax: number, ay: number, bx: number, by: number) => {
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+    };
+    if (r.x === 0 || !inZone.has(c - 1)) edge(r.x0, r.y0, r.x0, r.y1);
+    if (r.x === cellsW - 1 || !inZone.has(c + 1)) edge(r.x1, r.y0, r.x1, r.y1);
+    if (!inZone.has(c - cellsW)) edge(r.x0, r.y0, r.x1, r.y0);
+    if (!inZone.has(c + cellsW)) edge(r.x0, r.y1, r.x1, r.y1);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Strokes the current path in bone over a wider line of ink, so that it shows on any ground. */
+function strokeBoneOnInk(ctx: CanvasRenderingContext2D, width: number): void {
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = width + 2;
+  ctx.stroke();
+  ctx.strokeStyle = BONE;
+  ctx.lineWidth = width;
+  ctx.stroke();
+}
+
+/** A 14 px badge naming the disaster by shape, centred on (x, y). */
+function drawGlyph(ctx: CanvasRenderingContext2D, id: string, x: number, y: number): void {
+  ctx.fillStyle = INK;
+  ctx.strokeStyle = BONE;
+  ctx.lineWidth = 1;
+  ctx.fillRect(x - 7, y - 7, 14, 14);
+  ctx.strokeRect(x - 6.5, y - 6.5, 13, 13);
+  ctx.lineWidth = 1.5;
+  ctx.fillStyle = BONE;
+  ctx.beginPath();
+  const line = (...points: number[]) => {
+    ctx.moveTo(x + (points[0] as number), y + (points[1] as number));
+    for (let i = 2; i < points.length; i += 2) ctx.lineTo(x + (points[i] as number), y + (points[i + 1] as number));
+  };
+  if (id === "flash_flood") {
+    line(0, -5, 3, 1);
+    ctx.arc(x, y + 1, 3, 0, Math.PI);
+    ctx.lineTo(x, y - 5);
+    ctx.fill();
+  } else if (id === "earthquake") {
+    line(1, -5, -2, -1, 2, 1, -1, 5);
+    ctx.stroke();
+  } else if (id === "meteor_shower") {
+    line(-1, -4, 3, -2, 4, 2, 0, 4, -4, 2, -4, -2);
+    ctx.fill();
+  } else if (id === "sandstorm") {
+    // Two gusts that curl at the end.
+    ctx.moveTo(x - 5, y - 1);
+    ctx.lineTo(x + 1, y - 1);
+    ctx.arc(x + 1, y - 3, 2, Math.PI / 2, -Math.PI, true);
+    ctx.moveTo(x - 5, y + 2);
+    ctx.lineTo(x + 2, y + 2);
+    ctx.arc(x + 2, y + 4, 2, -Math.PI / 2, Math.PI);
+    ctx.stroke();
+  } else {
+    ctx.fillRect(x - 1, y - 4, 2, 5);
+    ctx.fillRect(x - 1, y + 3, 2, 2);
+  }
+}
+
+/** Corner brackets and a glyph around the zone, or a frame around the minimap for a disaster that covers the map. */
+function drawMarker(
+  ctx: CanvasRenderingContext2D,
+  scene: DisasterScene,
+  cellsW: number,
+  cellsH: number,
+  sizePx: number,
+): void {
+  const { zone, pulse } = scene;
+  ctx.save();
+  if (zone.global) {
+    // The pulse thickens the frame inwards.
+    const width = 3 + pulse * 3;
+    ctx.beginPath();
+    ctx.rect(width / 2 + 1, width / 2 + 1, sizePx - width - 2, sizePx - width - 2);
+    strokeBoneOnInk(ctx, width);
+    drawGlyph(ctx, scene.id, 17, 17);
+  } else if (zone.bounds) {
+    const rect = disasterMarkerRect(zone.bounds, cellsW, cellsH, sizePx);
+    const grow = pulse * 4;
+    const x0 = Math.max(2, rect.x - grow);
+    const y0 = Math.max(2, rect.y - grow);
+    const x1 = Math.min(sizePx - 2, rect.x + rect.w + grow);
+    const y1 = Math.min(sizePx - 2, rect.y + rect.h + grow);
+    const arm = Math.max(4, Math.min(x1 - x0, y1 - y0) / 4);
+    ctx.beginPath();
+    for (const [x, y, dx, dy] of [
+      [x0, y0, 1, 1],
+      [x1, y0, -1, 1],
+      [x0, y1, 1, -1],
+      [x1, y1, -1, -1],
+    ] as const) {
+      ctx.moveTo(x + dx * arm, y);
+      ctx.lineTo(x, y);
+      ctx.lineTo(x, y + dy * arm);
+    }
+    strokeBoneOnInk(ctx, 1.5);
+    // Above the box, or below it at the top of the map.
+    const above = rect.y - 13;
+    const glyphY = above >= 7 ? above : rect.y + rect.h + 13;
+    drawGlyph(ctx, scene.id, clamp(rect.x + rect.w / 2, 7, sizePx - 7), glyphY);
+  }
+  ctx.restore();
 }
 
 // ------------------------------------------------------------------ minimap widget
@@ -228,7 +419,7 @@ export class Minimap {
     this.lastRenderMs = Number.NEGATIVE_INFINITY;
   }
 
-  /** Renders terrain, objectives, entities, pending powers, and the camera viewport box. */
+  /** Renders terrain, the disaster zone, objectives, entities, pending powers, and the camera viewport box. */
   render(
     snapshot: Int32Array,
     matchState: MatchStatePayload | null,
@@ -236,6 +427,7 @@ export class Minimap {
     camZ: number,
     viewRadius: number,
     nowMs = performance.now(),
+    disaster: DisasterScene | null = null,
   ): void {
     const ctx = this.ctx;
     if (!ctx || nowMs - this.lastRenderMs < MIN_RENDER_INTERVAL_MS) return;
@@ -249,6 +441,8 @@ export class Minimap {
 
     const teamPalette = TEAM_COLORS[this.teamPaletteId];
     const scaleX = this.worldW > 0 ? size / this.worldW : 1;
+
+    if (disaster) drawZone(ctx, disaster.zone, disaster.zoneAlpha, this.width, this.height, size);
 
     if (matchState) {
       // Unclaimed expansion pads
@@ -340,6 +534,8 @@ export class Minimap {
         ctx.fillRect(px - 1.25, py - 1.25, 2.5, 2.5);
       }
     }
+
+    if (disaster?.marker) drawMarker(ctx, disaster, this.width, this.height, size);
 
     // Camera viewport box
     const [cx, cy] = worldToMinimap(camX, camZ, this.worldW, this.worldH, size);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { minimapToWorld, worldToMinimap } from "../src/ui/minimap.ts";
+import { disasterMarkerRect, MARKER_MIN_PX, minimapToWorld, worldToMinimap } from "../src/ui/minimap.ts";
 
 describe("minimap coordinate helpers", () => {
   const worldW = 256;
@@ -42,5 +42,25 @@ describe("minimap coordinate helpers", () => {
     expect(worldToMinimap(10, 10, worldW, worldH, 0)).toEqual([0, 0]);
     expect(minimapToWorld(10, 10, worldW, worldH, 0)).toEqual([0, 0]);
     expect(minimapToWorld(10, 10, 0, worldH, sizePx)).toEqual([0, 0]);
+  });
+});
+
+describe("disaster marker box", () => {
+  it("wraps a zone that is big enough", () => {
+    expect(disasterMarkerRect({ x0: 32, y0: 64, x1: 63, y1: 95 }, 128, 128, 188)).toEqual({
+      x: 47,
+      y: 94,
+      w: 47,
+      h: 47,
+    });
+  });
+
+  it("never gets smaller than 14 px, and stays on the minimap at its edges", () => {
+    for (const cell of [0, 128, 255]) {
+      const rect = disasterMarkerRect({ x0: cell, y0: cell, x1: cell, y1: cell }, 256, 256, 188);
+      expect([rect.w, rect.h]).toEqual([MARKER_MIN_PX, MARKER_MIN_PX]);
+      expect(rect.x).toBeGreaterThanOrEqual(0);
+      expect(rect.x + rect.w).toBeLessThanOrEqual(188);
+    }
   });
 });
