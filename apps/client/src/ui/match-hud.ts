@@ -275,7 +275,7 @@ export function formatMatchClock(tick: number): string {
 
 /** Seconds until a hold begun at `since` wins: holding cannot win before the sim's opening period is over. */
 export function holdSecondsLeft(since: number, tick: number): number {
-  const left = Math.max(RULES.win.holdTicks - (tick - since), DEFAULT_TUNING.controlWinAfterTick - tick);
+  const left = Math.max(RULES.win.holdTicks - (tick - since), RULES.sim.controlWinAfterTick - tick);
   return Math.ceil(Math.max(0, left) / TICK_HZ);
 }
 
