@@ -35,6 +35,9 @@ export interface MatchStateDisaster {
   phase: "warning" | "active";
   cx: number;
   cy: number;
+  /** Second end of a line-shaped disaster, in cells. Equal to cx, cy for any other shape. */
+  cx2: number;
+  cy2: number;
   x: number;
   y: number;
   radiusM: number;
