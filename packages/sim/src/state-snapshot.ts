@@ -10,17 +10,18 @@
  *
  * Zero banned APIs (ADR-0003/0004) and zero DOM dependencies.
  */
-import { MAX_DESTS, MAX_PENDING_EFFECTS, MAX_PLAYERS, SLOTS_PER_HUB } from "./constants.ts";
+import { MAX_DESTS, MAX_PENDING_EFFECTS, MAX_PLAYERS, MAX_PROJECTILES, SLOTS_PER_HUB } from "./constants.ts";
 import { disasterModeName } from "./disasters.ts";
 import { NO_ENTITY } from "./entities.ts";
 import type { GameContent } from "./game-content.ts";
 import type { SimMap } from "./mapload.ts";
 import { MOVE_CLASS_COUNT } from "./pathing/classes.ts";
 import type { PathingSnapshotData } from "./pathing/pathing.ts";
+import { ProjectilePool } from "./projectiles.ts";
 import { Sim } from "./sim.ts";
 
 export const STATE_SNAPSHOT_MAGIC = "FLS1";
-export const STATE_SNAPSHOT_FORMAT_VERSION = 4;
+export const STATE_SNAPSHOT_FORMAT_VERSION = 5;
 
 const MAGIC_BYTES = [0x46, 0x4c, 0x53, 0x31] as const;
 
@@ -277,6 +278,10 @@ export function serializeSimState(sim: Sim): Uint8Array {
   w.typedArray(sim.peStep.subarray(0, sim.peCount));
   w.typedArray(sim.peData.subarray(0, sim.peCount));
 
+  // Shots in flight
+  w.i32(sim.shots.count);
+  for (const { data } of sim.shots.columns()) w.typedArray(data.subarray(0, sim.shots.count));
+
   // Reverts
   w.u32(sim.reverts.length);
   for (let i = 0; i < sim.reverts.length; i++) {
@@ -451,6 +456,12 @@ export function deserializeSimState(bytes: Uint8Array, content?: GameContent): S
   const peCoords = r.readI16();
   const peStep = r.readU16();
   const peData = r.readI32();
+
+  // Shots in flight
+  const shotCount = r.i32();
+  if (shotCount < 0 || shotCount > MAX_PROJECTILES) throw new Error(`invalid snapshot shot count ${shotCount}`);
+  // The column list says how many there are and how wide each is.
+  const shotCols = new ProjectilePool().columns().map(() => r.bytes());
 
   // Reverts
   const revertCount = r.u32();
@@ -641,6 +652,17 @@ export function deserializeSimState(bytes: Uint8Array, content?: GameContent): S
   sim.peCoords.set(peCoords);
   sim.peStep.set(peStep);
   sim.peData.set(peData);
+
+  // Restore shots
+  sim.shots.count = shotCount;
+  const shotTargets = sim.shots.columns();
+  for (let i = 0; i < shotTargets.length; i++) {
+    const { name, data } = shotTargets[i];
+    if (shotCols[i].byteLength !== shotCount * data.BYTES_PER_ELEMENT) {
+      throw new Error(`state snapshot shot column ${name} length mismatch`);
+    }
+    new Uint8Array(data.buffer, data.byteOffset, shotCols[i].byteLength).set(shotCols[i]);
+  }
 
   // Restore reverts
   sim.reverts.length = 0;

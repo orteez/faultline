@@ -104,18 +104,23 @@ describe("AI difficulty ladder (easy, normal, hard, brutal)", () => {
     }
   });
 
-  it.each(["normal", "hard", "brutal"] as const)("bot %s saves up for and builds a second base", (difficulty) => {
-    const hubs = [1, 2, 3].flatMap((seed) =>
-      runMatch({
-        seed,
-        players: [
-          { leader: "terra", bot: difficulty },
-          { leader: "terra", bot: difficulty },
-        ],
-      }).stats.map((s) => s.buildingsBuilt.hub ?? 0),
-    );
-    expect(Math.max(...hubs)).toBeGreaterThan(0);
-  });
+  it.each(["normal", "hard", "brutal"] as const)(
+    "bot %s saves up for and builds a second base",
+    (difficulty) => {
+      // About four brutal players in ten expand in a mirror, so three matches can all miss.
+      const hubs = [1, 2, 3, 4, 5, 6].flatMap((seed) =>
+        runMatch({
+          seed,
+          players: [
+            { leader: "terra", bot: difficulty },
+            { leader: "terra", bot: difficulty },
+          ],
+        }).stats.map((s) => s.buildingsBuilt.hub ?? 0),
+      );
+      expect(Math.max(...hubs)).toBeGreaterThan(0);
+    },
+    30_000,
+  );
 
   it("does not waste Mara's Freeze where there is no water", () => {
     const { sim } = createMatchSim({
@@ -179,7 +184,9 @@ describe("AI difficulty ladder (easy, normal, hard, brutal)", () => {
 
   // Brutal once lost this pairing (36.7% over 120 games): it spent on main tanks, extra terraform
   // and single-target power casts. botInterval is left at the hosts' default of 10 ticks.
-  it("brutal beats hard >= 9/12 across paired slots", () => {
+  // Projectiles took some of brutal's edge (58/72 over seeds 5001..5012 before, 47/72 after): volleys now overshoot
+  // targets that are already dead, and artillery shells can be walked away from.
+  it("brutal beats hard >= 8/12 across paired slots", () => {
     const pairings = [
       ["terra", "sylva"],
       ["rook", "kade"],
@@ -200,6 +207,6 @@ describe("AI difficulty ladder (easy, normal, hard, brutal)", () => {
         }
       }
     }
-    expect(wins).toBeGreaterThanOrEqual(9);
+    expect(wins).toBeGreaterThanOrEqual(8);
   }, 30_000);
 });

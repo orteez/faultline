@@ -1,11 +1,12 @@
 import { UNITS } from "@faultline/content";
-import { EntityType } from "@faultline/sim";
+import { EntityType, NO_ENTITY } from "@faultline/sim";
 import { PerspectiveCamera, Scene } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 import { CombatFx } from "../src/render/combat-fx.ts";
 import { CombatVfx, TracerPool } from "../src/render/combat-vfx.ts";
 import { FogView } from "../src/render/fog-view.ts";
 import { projectileFor } from "../src/render/projectiles.ts";
+import { type ImpactEvent, type ShotEvent, ShotFeed, STALE_SHOT_TICKS } from "../src/render/shot-feed.ts";
 import { MotionClass, motionClass, type Pose, UnitMotion } from "../src/render/unit-motion.ts";
 import { writeModelMatrix, writePoseMatrix } from "../src/render/units-renderer.ts";
 import { MAX_WRECKS, type WreckPose, Wrecks } from "../src/render/wrecks.ts";
@@ -123,22 +124,41 @@ describe("wrecks", () => {
   });
 });
 
+const IMPACT: ImpactEvent = {
+  type: "impact",
+  attackerType: EntityType.Unit,
+  def: 0,
+  player: 0,
+  x: 0,
+  y: 0,
+  air: false,
+  lobbed: false,
+};
+const SHOT: ShotEvent = {
+  type: "shot",
+  attacker: 1,
+  attackerType: EntityType.Unit,
+  def: 0,
+  player: 0,
+  x: 0,
+  y: 0,
+  toX: 65536,
+  toY: 0,
+  target: 2,
+  lobbed: false,
+  flightTicks: 2,
+};
+
 describe("projectiles", () => {
-  it("fire at the weapon's own rate, and artillery lobs in an arc", () => {
+  it("lobs artillery in an arc, over the burst the sim gives it", () => {
     const rifle = projectileFor(EntityType.Unit, unit("vg_rifle_squad"));
     const mortar = projectileFor(EntityType.Unit, unit("vg_mortar_crawler"));
-    expect(rifle.intervalSec).toBeCloseTo((UNITS[unit("vg_rifle_squad")]?.attackTicks ?? 0) * 0.05);
     expect(mortar.arc).toBeGreaterThan(rifle.arc);
+    expect(mortar.splash).toBe(UNITS[unit("vg_mortar_crawler")]?.splashRadiusM);
 
     const pool = new TracerPool();
-    pool.tryFire(1, 0, 0, 0, 40, 0, 0, 0, mortar);
-    const arrived: number[] = [];
-    pool.advance(0.1, (i) => arrived.push(i));
-    expect(arrived).toEqual([]);
+    pool.add(0, 0, 0, 40, 0, 0, 10, 30, 0, NO_ENTITY, mortar);
     expect(pool.arc[0]).toBeGreaterThan(5);
-    expect(pool.tryFire(1, 0, 0, 0, 40, 0, 0, 0, mortar)).toBe(false);
-    pool.advance(2, (i) => arrived.push(i));
-    expect(arrived).toEqual([0]);
   });
 
   it("land without a trace in fog", () => {
@@ -163,14 +183,35 @@ describe("projectiles", () => {
     fx.dispose();
   });
 
-  it("are dropped with the tracers, so nothing lands after a resync", () => {
+  it("are dropped with the queue, so nothing lands after a resync", () => {
+    const feed = new ShotFeed();
     const vfx = new CombatVfx(new Scene());
-    let hits = 0;
-    vfx.onImpact = () => hits++;
-    vfx.tracers.tryFire(1, 0, 0, 0, 9, 0, 0, 0, projectileFor(EntityType.Unit, 0));
+    vfx.tracers.add(0, 0, 0, 9, 0, 0, 1, 40, 0, NO_ENTITY, projectileFor(EntityType.Unit, 0));
+    feed.push(5, [IMPACT]);
+    feed.clear();
     vfx.clearTracers();
-    vfx.tracers.advance(5);
-    expect(hits).toBe(0);
+    expect(feed.length).toBe(0);
+    expect(vfx.tracers.activeCount).toBe(0);
     vfx.dispose();
+  });
+
+  it("are handed out when the frame reaches their tick, not before, and not long after", () => {
+    const feed = new ShotFeed();
+    const seen: string[] = [];
+    const drain = (tick: number) =>
+      feed.drain(
+        tick,
+        (_, firedTick) => seen.push(`shot ${firedTick}`),
+        () => seen.push("impact"),
+      );
+    feed.push(5, [SHOT, IMPACT]);
+    drain(4);
+    expect(seen).toEqual([]);
+    drain(5);
+    expect(seen).toEqual(["shot 4", "impact"]);
+    feed.push(6, [IMPACT]);
+    drain(6 + STALE_SHOT_TICKS + 1);
+    expect(seen).toHaveLength(2);
+    expect(feed.length).toBe(0);
   });
 });

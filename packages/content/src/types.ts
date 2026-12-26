@@ -176,6 +176,10 @@ export interface UnitDef {
   rangeM: number;
   sightM: number;
   speedCmps: number;
+  /** How fast this weapon's shot flies; the sim's default when left out. Artillery shells arc. */
+  shotSpeedMps?: number;
+  /** Radius a shot bursts over. Left out, it hits its target alone. */
+  splashRadiusM?: number;
   canTerraform?: boolean;
   /** Max alive per player (super units: 1). 0 = unlimited. */
   maxAlive?: number;

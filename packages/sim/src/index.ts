@@ -8,6 +8,7 @@ export * from "./mapgen.ts";
 export * from "./mapload.ts";
 export * from "./pathing/index.ts";
 export * from "./players.ts";
+export * from "./projectiles.ts";
 export * from "./regions.ts";
 export * from "./shapes.ts";
 export * from "./sim.ts";

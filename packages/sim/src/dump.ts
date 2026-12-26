@@ -214,6 +214,10 @@ export function dumpState(sim: Sim): StateDump {
     sections.push(viewSection(`reverts[${i}].cells`, r.cells));
   }
 
+  sections.push(intSection("shots.count", sim.shots.count));
+  for (const { name, data } of sim.shots.columns())
+    sections.push(viewSection(`shots.${name}`, data.subarray(0, sim.shots.count)));
+
   // pathing.hashInto(h, e.highWater)
   sections.push(viewSection("pathing.lastRev", pathing.lastRev));
   sections.push(viewSection("pathing.pathRev", pathing.pathRev));

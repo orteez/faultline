@@ -4,7 +4,7 @@
  */
 import { UI } from "@faultline/art-tokens";
 import { LEADERS, RULES } from "@faultline/content";
-import { DEFAULT_TUNING, TICK_HZ } from "@faultline/sim";
+import { TICK_HZ } from "@faultline/sim";
 
 const CHOSEN = ["ai", "seed", "map", "mode", "leader", "match", "join", "replay", "replayId", "bench", "spectate"];
 
@@ -82,7 +82,7 @@ export function showStartCard(opts: StartCardOptions): void {
   });
   const holdSec = RULES.win.holdTicks / TICK_HZ;
   line(
-    `Win: destroy the enemy base, or hold ${RULES.win.controlPointsToHold} of the ${RULES.win.controlPointsTotal} circles for ${holdSec} seconds (counts from minute ${DEFAULT_TUNING.controlWinAfterTick / TICK_HZ / 60}).`,
+    `Win: destroy the enemy base, or hold ${RULES.win.controlPointsToHold} of the ${RULES.win.controlPointsTotal} circles for ${holdSec} seconds (counts from minute ${RULES.sim.controlWinAfterTick / TICK_HZ / 60}).`,
   );
   line(
     `The ground is your weapon: shoot from higher up for +${RULES.terrain.highGroundRangeBonusPct}% range, and raise or dig to block them.`,
