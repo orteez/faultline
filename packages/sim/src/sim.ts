@@ -164,6 +164,8 @@ export type SimEvent =
     }
   /** One slice of a sweeping terrain effect: the cells whose height it just changed. `source` is a power or disaster id. */
   | { type: "earthworks"; player: number; source: string; delta: number; cells: number[] }
+  /** An idle Vanguard Dozer repaired a nearby damaged friendly vehicle or structure. Positions are Q16.16 m. */
+  | { type: "repair"; dozer: number; target: number; player: number; amount: number; x: number; y: number }
   | { type: "matchEnd"; winnerTeam: number; reason: MatchEndReason }
   | { type: "playerControl"; slot: number; mode: "human" | "ai" }
   | {
@@ -647,6 +649,7 @@ export class Sim {
           e.targetY[id] = ty;
           e.jobX[id] = 0;
           e.moving[id] = 1;
+          e.stillTicks[id] = 0;
           e.order[id] = order;
           e.target[id] = NO_ENTITY;
           e.engaged[id] = 0;
@@ -677,7 +680,6 @@ export class Sim {
             e.seenX[id] = e.posX[t] >> CELL_POS_SHIFT;
             e.seenY[id] = e.posY[t] >> CELL_POS_SHIFT;
           }
-          e.moving[id] = 1;
           e.stuck[id] = 0;
         }
         return;
@@ -872,6 +874,7 @@ export class Sim {
     e.targetX[unit] = cx * 2 * 65536 + 65536;
     e.targetY[unit] = cy * 2 * 65536 + 65536;
     e.moving[unit] = 1;
+    e.stillTicks[unit] = 0;
     e.stuck[unit] = 0;
     e.target[unit] = NO_ENTITY;
   }

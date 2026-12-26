@@ -47,6 +47,8 @@ export const StatusSlot = {
   Blind: 8,
   /** Hit by a sweeping damage effect: `statusMag` names the sweep, so that one sweep hits an entity once. */
   Swept: 9,
+  /** Verdant corrosive weapon debuff: target takes bonus weapon damage while active. */
+  Corroded: 10,
 } as const;
 
 export const RECYCLE_DELAY = 64;
@@ -113,6 +115,8 @@ export class EntityStore {
   readonly vetRank: Uint8Array;
   /** 1 while burrowed (Vex infantry passive). */
   readonly burrowed: Uint8Array;
+  /** Consecutive stationary ticks (`moving === 0`) for Vanguard `entrench` units. */
+  readonly stillTicks: Uint16Array;
   /** Linked entity id (Vex paired tunnel mouths), NO_ENTITY if unlinked. */
   readonly linkEntity: Uint16Array;
   /** Age in ticks since completion (Sylva Seed Pod growth). */
@@ -171,6 +175,7 @@ export class EntityStore {
     this.xp = new Uint16Array(capacity);
     this.vetRank = new Uint8Array(capacity);
     this.burrowed = new Uint8Array(capacity);
+    this.stillTicks = new Uint16Array(capacity);
     this.linkEntity = new Uint16Array(capacity).fill(NO_ENTITY);
     this.ageTicks = new Int32Array(capacity);
     this.statusUntil = new Int32Array(capacity * STATUS_SLOTS);
@@ -228,6 +233,7 @@ export class EntityStore {
     this.xp[id] = 0;
     this.vetRank[id] = 0;
     this.burrowed[id] = 0;
+    this.stillTicks[id] = 0;
     this.linkEntity[id] = NO_ENTITY;
     this.ageTicks[id] = 0;
     this.statusUntil.fill(0, id * STATUS_SLOTS, (id + 1) * STATUS_SLOTS);
@@ -326,6 +332,7 @@ export class EntityStore {
       this.xp,
       this.vetRank,
       this.burrowed,
+      this.stillTicks,
       this.linkEntity,
       this.ageTicks,
       this.seenX,

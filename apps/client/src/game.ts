@@ -83,7 +83,7 @@ import type { SimClient, WorldInfo } from "./sim-client.ts";
 import { TelemetryLogger } from "./telemetry/telemetry.ts";
 import { CELL_SIZE, LEVEL_HEIGHT, makeTerrainPalette, type TerrainView } from "./terrain-mesh.ts";
 import { BountyPopups } from "./ui/bounty-popups.ts";
-import { CoverHint, unitsInCover } from "./ui/cover-hint.ts";
+import { CoverHint, selectionStatuses } from "./ui/cover-hint.ts";
 import { DisasterBanner } from "./ui/disaster-banner.ts";
 import { MatchFeedback } from "./ui/match-feedback.ts";
 import { MatchHud, type MatchMode } from "./ui/match-hud.ts";
@@ -573,6 +573,14 @@ export async function startGame(
           bounties.add(wx, wy + 2, wz, ev.amount, performance.now());
           juice.sim.emitEdit(wx, wy, wz, 0, -1);
           gameSfx.play("cpCapture");
+        }
+        continue;
+      }
+      if (ev.type === "repair") {
+        const wx = ev.x / 65536;
+        const wz = ev.y / 65536;
+        if (ev.player === localPlayer || fog.isAlly(ev.player) || fog.seesPoint(wx, wz)) {
+          combatFx.repair(wx, groundAt(wx, wz) + 0.9, wz);
         }
         continue;
       }
@@ -1307,7 +1315,7 @@ export async function startGame(
     units.setReducedMotion(rts.settings.reducedMotion);
     units.update(shown, interp, groundAt, dt);
     healthBars.update(shown, interp, groundAt, input.selection, camera.quaternion, units.tops);
-    coverHint.update(unitsInCover(shown, new Set(input.selection.ids), sim.terrain, info.width));
+    coverHint.updateStatuses(selectionStatuses(shown, new Set(input.selection.ids), sim.terrain, info.width));
     const fromTick = pair.from[0] as number;
     const drawnTick = fromTick + pair.alpha * ((pair.to[0] as number) - fromTick);
     shots.drain(pair.to[0] as number, onShot, onImpact);

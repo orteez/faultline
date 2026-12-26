@@ -1,4 +1,4 @@
-import { UI } from "@faultline/art-tokens";
+import { FACTIONS, UI } from "@faultline/art-tokens";
 import { UNIT_INDEX } from "@faultline/content";
 import {
   EntityType,
@@ -63,13 +63,15 @@ describe("health-bars pure helpers", () => {
     expect(shouldShowHealthBar(50, -1, true)).toBe(false);
   });
 
-  it("maps hp ratios to art-tokens health colors", () => {
+  it("maps hp ratios to art-tokens health colors and tints corroded entities acid-lime", () => {
     expect(hpColorHex(1.0)).toBe(UI.healthHigh);
     expect(hpColorHex(0.61)).toBe(UI.healthHigh);
     expect(hpColorHex(0.6)).toBe(UI.healthMid);
     expect(hpColorHex(0.31)).toBe(UI.healthMid);
     expect(hpColorHex(0.3)).toBe(UI.healthLow);
     expect(hpColorHex(0)).toBe(UI.healthLow);
+    expect(hpColorHex(0.9, SnapEntityFlag.Corroded)).toBe(FACTIONS.verdant.energy);
+    expect(shouldShowHealthBar(100, 100, false, SnapEntityFlag.Corroded)).toBe(true);
   });
 });
 

@@ -483,6 +483,24 @@ export class CombatFxSim {
     }
   }
 
+  /** An idle Vanguard Dozer repaired a nearby vehicle or structure: subtle welding sparks. */
+  repair(x: number, y: number, z: number): void {
+    const calm = this.reducedMotion;
+    const core = BLAST_COLORS.vanguard.core;
+    const hot = BLAST_COLORS.vanguard.hot;
+    if (!calm && this.glints.tryStart(this.clock)) {
+      this.emit(this.glow, x, y, z, 0.85, 0.14, core, 0.75);
+    }
+    const sparks = calm ? 2 : 4;
+    for (let i = 0; i < sparks; i++) {
+      const s = this.scatter(0.35, 2.2, 3.2);
+      s.gravity = 9;
+      s.drag = 3.5;
+      s.stretch = calm ? 1.5 : 2.8;
+      this.emit(this.solid, x, y, z, 0.1, 0.24 + this.rand() * 0.14, i % 2 === 0 ? core : hot, 1);
+    }
+  }
+
   /** Resets the reused spawn and gives it a random offset (m) and velocity (m/s, outward and up). */
   private scatter(spread: number, out: number, up: number): Spawn {
     const s = this.s;

@@ -5,7 +5,7 @@
  * testing. `HealthBars` renders one instanced background bar + one instanced fill bar, both
  * billboarded toward the active camera quaternion with zero per-frame allocations.
  */
-import { UI } from "@faultline/art-tokens";
+import { FACTIONS, UI } from "@faultline/art-tokens";
 import { UNITS } from "@faultline/content";
 import { EntityType, MAX_ENTITIES, SNAPSHOT_HEADER, SNAPSHOT_STRIDE, SnapEntityFlag, SnapField } from "@faultline/sim";
 import {
@@ -31,13 +31,14 @@ export function clampHpRatio(hp: number, maxHp: number): number {
   return ratio;
 }
 
-/** True when an entity should display a floating health bar (damaged or selected). */
-export function shouldShowHealthBar(hp: number, maxHp: number, selected: boolean): boolean {
-  return maxHp > 0 && (hp < maxHp || selected);
+/** True when an entity should display a floating health bar (damaged, corroded, or selected). */
+export function shouldShowHealthBar(hp: number, maxHp: number, selected: boolean, flags = 0): boolean {
+  return maxHp > 0 && (hp < maxHp || selected || (flags & SnapEntityFlag.Corroded) !== 0);
 }
 
-/** Health bar fill colour from `@faultline/art-tokens` UI ramp. */
-export function hpColorHex(hpRatio: number): string {
+/** Health bar fill colour from `@faultline/art-tokens` UI ramp (acid-lime tint while Corroded). */
+export function hpColorHex(hpRatio: number, flags = 0): string {
+  if ((flags & SnapEntityFlag.Corroded) !== 0) return FACTIONS.verdant.energy;
   if (hpRatio > 0.6) return UI.healthHigh;
   if (hpRatio > 0.3) return UI.healthMid;
   return UI.healthLow;
@@ -99,6 +100,7 @@ export class HealthBars {
   private readonly hpHigh = new Color(UI.healthHigh);
   private readonly hpMid = new Color(UI.healthMid);
   private readonly hpLow = new Color(UI.healthLow);
+  private readonly hpCorroded = new Color(FACTIONS.verdant.energy);
   private readonly pos = new Vector3();
   private readonly scale = new Vector3();
   private readonly right = new Vector3();
@@ -174,11 +176,11 @@ export class HealthBars {
       const id = snapshot[o + SnapField.Id] as number;
       const hp = snapshot[o + SnapField.Hp] as number;
       const maxHp = snapshot[o + SnapField.MaxHp] as number;
-      if (!shouldShowHealthBar(hp, maxHp, selectedIds.has(id))) continue;
+      const flags = snapshot[o + SnapField.Flags] as number;
+      if (!shouldShowHealthBar(hp, maxHp, selectedIds.has(id), flags)) continue;
 
       const type = snapshot[o + SnapField.Type] as number;
       const def = snapshot[o + SnapField.Def] as number;
-      const flags = snapshot[o + SnapField.Flags] as number;
       const metrics = barMetrics(type, def);
       const w = metrics[0];
       const h = metrics[1];
@@ -206,7 +208,14 @@ export class HealthBars {
       this.mat.compose(this.pos, cameraQuat, this.scale);
       this.mat.toArray(fillArr, count * 16);
 
-      const c = ratio > 0.6 ? this.hpHigh : ratio > 0.3 ? this.hpMid : this.hpLow;
+      const c =
+        (flags & SnapEntityFlag.Corroded) !== 0
+          ? this.hpCorroded
+          : ratio > 0.6
+            ? this.hpHigh
+            : ratio > 0.3
+              ? this.hpMid
+              : this.hpLow;
       const ci = count * 3;
       fillCol[ci] = c.r;
       fillCol[ci + 1] = c.g;

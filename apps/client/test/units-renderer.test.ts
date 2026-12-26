@@ -13,7 +13,7 @@ import {
 import { Color, Scene } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 import { EntityInterpolator } from "../src/render/interpolation.ts";
-import { UNIT_SHAPES, UnitsRenderer } from "../src/render/units-renderer.ts";
+import { ENTRENCHED_SCALE_Y, UNIT_SHAPES, UnitsRenderer } from "../src/render/units-renderer.ts";
 import { makeSnapshot, type SnapEntity } from "./helpers.ts";
 
 describe("UnitsRenderer", () => {
@@ -97,7 +97,14 @@ describe("UnitsRenderer", () => {
       },
       { id: 3, type: EntityType.Building, def: BUILDING_INDEX.get("turret_ground") ?? 7, flags: 0, x: 20, z: 0 },
       { id: 4, type: EntityType.Dozer, def: 0, flags: 0, x: 30, z: 0 },
-      { id: 5, type: EntityType.Unit, def: UNIT_INDEX.get("vg_rifle_squad") ?? 0, flags: 0, x: 40, z: 0 },
+      {
+        id: 5,
+        type: EntityType.Unit,
+        def: UNIT_INDEX.get("vg_rifle_squad") ?? 0,
+        flags: SnapEntityFlag.Entrenched,
+        x: 40,
+        z: 0,
+      },
       { id: 6, type: EntityType.Unit, def: UNIT_INDEX.get("vg_hammer_tank") ?? 4, flags: 0, x: 50, z: 0 },
       { id: 7, type: EntityType.Unit, def: UNIT_INDEX.get("vg_gunship") ?? 6, flags: 0, x: 60, z: 0 },
       { id: 8, type: EntityType.Unit, def: UNIT_INDEX.get("vg_flak_walker") ?? 5, flags: 0, x: 70, z: 0 },
@@ -139,6 +146,13 @@ describe("UnitsRenderer", () => {
     const airShape = UNIT_SHAPES[airIdx];
     const am = units.meshes[airIdx]?.instanceMatrix.array as Float32Array;
     expect(am[13]).toBeCloseTo(4 + (airShape?.size[1] ?? 0) / 2 + (airShape?.hoverHeight ?? 0));
+
+    // Entrenched infantry hunkers down to ENTRENCHED_SCALE_Y while staying flush on the ground.
+    const infIdx = UNIT_SHAPES.findIndex((s) => s.archetype === "infantry");
+    const infShape = UNIT_SHAPES[infIdx];
+    const im = units.meshes[infIdx]?.instanceMatrix.array as Float32Array;
+    expect(im[5]).toBeCloseTo(ENTRENCHED_SCALE_Y);
+    expect(im[13]).toBeCloseTo(4 + ((infShape?.size[1] ?? 0) / 2) * ENTRENCHED_SCALE_Y);
 
     units.dispose();
   });

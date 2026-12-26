@@ -43,6 +43,11 @@ export const UnitFlag = {
   SwimsFloods: 128,
   /** Artillery: shells are aimed at the ground and can be dodged. */
   Lobbed: 256,
+  Entrench: 512,
+  FieldRepair: 1024,
+  Concussive: 2048,
+  BioRegen: 4096,
+  Corrosive: 8192,
 } as const;
 
 /** Weapon target mask. */
@@ -396,6 +401,11 @@ export class CompiledContent {
       if (traits.includes("flattensForest")) f |= UnitFlag.FlattensForest;
       if (traits.includes("swimsFloods")) f |= UnitFlag.SwimsFloods;
       if (u.role === "artillery") f |= UnitFlag.Lobbed;
+      if (traits.includes("entrench")) f |= UnitFlag.Entrench;
+      if (traits.includes("fieldRepair")) f |= UnitFlag.FieldRepair;
+      if (traits.includes("concussive")) f |= UnitFlag.Concussive;
+      if (traits.includes("bioRegen")) f |= UnitFlag.BioRegen;
+      if (traits.includes("corrosive")) f |= UnitFlag.Corrosive;
       this.uShotSpeed[i] = perTick(u.shotSpeedMps ?? DEFAULT_SHOT_SPEED_MPS);
       this.uSplash[i] = q16(u.splashRadiusM ?? 0);
       this.uFlags[i] = f;

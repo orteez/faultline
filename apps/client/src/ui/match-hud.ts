@@ -14,10 +14,21 @@ import {
   UNIT_INDEX,
   UNITS,
   type UnitDef,
+  type UnitTrait,
 } from "@faultline/content";
 import { type Command, CommandKind } from "@faultline/protocol";
 import {
+  BIO_REGEN_DELAY_TICKS,
+  BIO_REGEN_PCT,
+  CONCUSSIVE_SLOW_PCT,
+  CONCUSSIVE_SLOW_TICKS,
+  CORRODED_DAMAGE_BONUS_PCT,
+  CORRODED_TICKS,
   DEFAULT_TUNING,
+  ENTRENCH_DAMAGE_REDUCTION_PCT,
+  ENTRENCH_RANGE_BONUS_Q16,
+  ENTRENCH_TICKS,
+  FIELD_REPAIR_HP,
   type MatchStateHub,
   type MatchStatePayload,
   type MatchStatePlayer,
@@ -302,6 +313,65 @@ export function formatControlSummary(state: MatchStatePayload, myTeam: number): 
 
   const holdSec = holdingTeam === null ? null : holdSecondsLeft(earliestSince, state.tick);
   return { mine, enemy, neutral, holdSec, holdingTeam };
+}
+
+const TRAIT_INFO: Readonly<Partial<Record<UnitTrait, { readonly tag: string; readonly detail: string }>>> = {
+  entrench: {
+    tag: "Dug-In",
+    detail: `Dug-In: after ${ENTRENCH_TICKS / TICK_HZ}s still, −${ENTRENCH_DAMAGE_REDUCTION_PCT}% damage taken & +${ENTRENCH_RANGE_BONUS_Q16 / 65536}m range`,
+  },
+  fieldRepair: {
+    tag: "Field Repair",
+    detail: `Field Repair: while idle, repairs nearby vehicle/structure (+${FIELD_REPAIR_HP} HP/s)`,
+  },
+  concussive: {
+    tag: "Concussive",
+    detail: `Concussive Shells: hits slow ground units by ${CONCUSSIVE_SLOW_PCT}% for ${CONCUSSIVE_SLOW_TICKS / TICK_HZ}s`,
+  },
+  bioRegen: {
+    tag: "Bio-Regen",
+    detail: `Bio-Regen: heals ${BIO_REGEN_PCT}%+ HP/s after ${BIO_REGEN_DELAY_TICKS / TICK_HZ}s out of combat`,
+  },
+  corrosive: {
+    tag: "Corrosive",
+    detail: `Corrosive Acid: hits corrode targets (+${CORRODED_DAMAGE_BONUS_PCT}% damage taken for ${CORRODED_TICKS / TICK_HZ}s)`,
+  },
+  flattensForest: { tag: "Crusher", detail: "Crushes forest into open ground" },
+  swimsFloods: { tag: "Amphibious", detail: "Amphibious: moves at full speed in water" },
+  makesCraters: { tag: "Craters", detail: "Artillery shells can crater terrain" },
+  antiAirOnly: { tag: "Anti-Air", detail: "Targets aircraft only" },
+  flying: { tag: "Aircraft", detail: "Flying unit" },
+};
+
+/** Human-readable badge and tooltip description for a mechanical unit trait, or `null` for baseline tags. */
+export function describeUnitTrait(trait: UnitTrait): { readonly tag: string; readonly detail: string } | null {
+  return TRAIT_INFO[trait] ?? null;
+}
+
+/** Short mechanical trait tags displayed on a unit's Train card button. */
+export function unitTraitTags(def: UnitDef): string[] {
+  const tags: string[] = [];
+  for (const trait of def.traits ?? []) {
+    const info = describeUnitTrait(trait);
+    if (info) tags.push(info.tag);
+  }
+  return tags;
+}
+
+/** Rich multi-part tooltip string for a unit's Train button, surfacing stats and faction mechanics. */
+export function formatUnitTooltip(def: UnitDef): string {
+  const parts = [`${def.name} · T${def.tier} · ${def.costSupply} Supply · ${def.pop} Pop · HP ${def.hp}`];
+  if (def.damage > 0 && def.attackTicks > 0) {
+    parts[0] += ` · ${def.damage} ${def.damageType} (${def.rangeM}m)`;
+  }
+  if (def.canTerraform) {
+    parts.push("Terraformer: raises, lowers, and builds ramps");
+  }
+  for (const trait of def.traits ?? []) {
+    const info = describeUnitTrait(trait);
+    if (info) parts.push(info.detail);
+  }
+  return parts.join("\n");
 }
 
 // ------------------------------------------------------------------ HUD class
@@ -1482,7 +1552,7 @@ export class MatchHud {
           padding: "4px 5px",
           textAlign: "left",
         });
-        btn.title = `${def.name} · T${def.tier} · ${def.costSupply} Supply · ${def.pop} Pop · HP ${def.hp}`;
+        btn.title = formatUnitTooltip(def);
         const top = document.createElement("div");
         Object.assign(top.style, {
           display: "flex",
@@ -1518,6 +1588,21 @@ export class MatchHud {
           fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
         });
         btn.append(top, meta);
+        const tags = unitTraitTags(def);
+        if (tags.length > 0) {
+          const traitLine = document.createElement("span");
+          traitLine.textContent = tags.join(" · ");
+          traitLine.dataset.traits = tags.join(",");
+          Object.assign(traitLine.style, {
+            fontSize: "8.5px",
+            color: def.faction === "verdant" ? UI.ok : UI.accent,
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            width: "100%",
+          });
+          btn.appendChild(traitLine);
+        }
         btn.addEventListener("click", () => this.handleTrainClick(def, index));
         grid.appendChild(btn);
         this.trainButtons.push({ def, index, button: btn, meta, queue });

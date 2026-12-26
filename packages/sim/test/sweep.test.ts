@@ -66,8 +66,8 @@ describe("Orbital Lance carves its trench along the line", () => {
   it("damages where the beam is, and each target once, however it moves", () => {
     const sim = flatMatch();
     const e = sim.world.entities;
-    const near = put(sim, "vd_carapace", 1, 32, 8);
-    const far = put(sim, "vd_carapace", 1, 32, 50);
+    const near = put(sim, "vd_spore_walker", 1, 32, 8);
+    const far = put(sim, "vd_spore_walker", 1, 32, 50);
     const mine = put(sim, "vg_hammer_tank", 0, 33, 29);
     for (const id of [near, far, mine]) e.hp[id] = e.maxHp[id] = 5000;
     lance(sim);

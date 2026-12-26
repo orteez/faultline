@@ -3,9 +3,9 @@
   "name": "ffa-4p",
   "description": "Four players on a 192×192 map: moves toward neighbours plus terraform edits (multi-player ordering).",
   "versions": {
-    "sim": 10,
+    "sim": 11,
     "protocol": 4,
-    "content": 2534121003
+    "content": 3570584391
   },
   "seed": 3003,
   "mode": "ffa4",
@@ -299,18 +299,18 @@
     }
   ],
   "checkpoints": [
-    { "tick": 0, "hash": 1083592576 },
-    { "tick": 50, "hash": 3736356869 },
-    { "tick": 100, "hash": 207027762 },
-    { "tick": 150, "hash": 83906492 },
-    { "tick": 200, "hash": 2093798757 },
-    { "tick": 250, "hash": 2431688276 },
-    { "tick": 300, "hash": 3912797293 },
-    { "tick": 350, "hash": 963273991 },
-    { "tick": 400, "hash": 1275650680 },
-    { "tick": 450, "hash": 234085009 },
-    { "tick": 500, "hash": 3595294869 },
-    { "tick": 550, "hash": 2605123805 },
-    { "tick": 600, "hash": 3617255576 }
+    { "tick": 0, "hash": 1064175457 },
+    { "tick": 50, "hash": 2297977300 },
+    { "tick": 100, "hash": 3632872147 },
+    { "tick": 150, "hash": 4130797521 },
+    { "tick": 200, "hash": 3954623504 },
+    { "tick": 250, "hash": 3275853053 },
+    { "tick": 300, "hash": 570226376 },
+    { "tick": 350, "hash": 3423791838 },
+    { "tick": 400, "hash": 3582493569 },
+    { "tick": 450, "hash": 1110914859 },
+    { "tick": 500, "hash": 720392035 },
+    { "tick": 550, "hash": 569658968 },
+    { "tick": 600, "hash": 1386292073 }
   ]
 }

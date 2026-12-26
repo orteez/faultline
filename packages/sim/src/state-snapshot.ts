@@ -21,7 +21,7 @@ import { ProjectilePool } from "./projectiles.ts";
 import { Sim } from "./sim.ts";
 
 export const STATE_SNAPSHOT_MAGIC = "FLS1";
-export const STATE_SNAPSHOT_FORMAT_VERSION = 5;
+export const STATE_SNAPSHOT_FORMAT_VERSION = 6;
 
 const MAGIC_BYTES = [0x46, 0x4c, 0x53, 0x31] as const;
 

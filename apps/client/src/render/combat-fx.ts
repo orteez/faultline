@@ -291,6 +291,11 @@ export class CombatFx {
     this.options.onShake?.(SHELL_SHAKE, x, z);
   };
 
+  /** Field repair welding sparks on a friendly or visible vehicle/structure. */
+  repair = (x: number, y: number, z: number): void => {
+    this.sim.repair(x, y, z);
+  };
+
   /** Drops every effect, and forgets what was on the field: for a catch-up, resync or rejoin. */
   clear(): void {
     this.sim.clear();
