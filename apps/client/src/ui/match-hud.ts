@@ -27,6 +27,8 @@ import {
   SOCKETS_PER_HUB,
   TICK_HZ,
 } from "@faultline/sim";
+import { type HudKey, type HudMenu, hudKey, POWER_KEYS } from "../input/hud-hotkeys.ts";
+import type { MatchStats } from "./match-stats.ts";
 
 export type PowerDef = Power;
 export type TerraformMode = "off" | "raise" | "lower" | "ramp";
@@ -77,10 +79,17 @@ export interface MatchHudOptions {
   onOpenMultiplayer?: () => void;
   onExportReplay?: () => void;
   onLoadReplayFile?: (file: File) => void;
+  /** True for a key the player has bound to something else: the command card leaves it alone. */
+  isKeyBound?: (code: string) => boolean;
+  /** True while a dialog is up: no card hotkeys then. */
+  hotkeysBlocked?: () => boolean;
+  getMatchStats?: () => MatchStats;
+  onOutcome?: () => void;
 }
 
 const NEUTRAL_TEAM = 255;
 const RENDER_THROTTLE_MS = 100;
+const ORDER_SETTLE_TICKS = 12;
 
 const BUILD_CARD_IDS = [
   "extractor",
@@ -222,12 +231,52 @@ export function powerAvailability(player: MatchStatePlayer, power: PowerDef, tic
   return { unlocked, ready, afford, cooldownSec };
 }
 
+/** Why a building cannot be placed, short enough for its button, or null when it can. */
+export function buildBlocker(
+  def: BuildingDef,
+  player: MatchStatePlayer | null,
+  hub: MatchStateHub | null,
+  owned: number,
+): string | null {
+  if (!player || !hub) return "No base";
+  if (def.maxPerPlayer !== undefined && owned >= def.maxPerPlayer) return "MAX";
+  if (hub.buildLeft > 0) return "Base building";
+  if (findFreeSocket(hub, def.slot === "turret" ? "turret" : "socket") < 0) return "No free slot";
+  if (player.supply < def.costSupply) return `Need ${def.costSupply - player.supply}S`;
+  return null;
+}
+
+/** Why a unit cannot be queued, or null when it can. `hasProducer`: its building stands, finished. */
+export function trainBlocker(def: UnitDef, player: MatchStatePlayer | null, hasProducer: boolean): string | null {
+  if (!player) return "No base";
+  if (!hasProducer) return `Need ${PRODUCER_GROUPS.find((g) => g.id === def.producedAt)?.label ?? def.producedAt}`;
+  if (player.tier < def.tier) return `Need Tier ${def.tier}`;
+  if (player.popUsed + def.pop > player.popCap) return "Army full";
+  if (player.supply < def.costSupply) return `Need ${def.costSupply - player.supply}S`;
+  return null;
+}
+
+/** Why a power cannot be cast, or null when it is ready. */
+export function powerBlocker(player: MatchStatePlayer, power: PowerDef, tick: number): string | null {
+  const { unlocked, ready, afford, cooldownSec } = powerAvailability(player, power, tick);
+  if (!unlocked) return `At ${power.unlockLp} LP`;
+  if (!ready) return `Wait ${cooldownSec}s`;
+  if (!afford) return `Need ${power.ceCost - player.ce} CE`;
+  return null;
+}
+
 /** Formats a 20 Hz simulation tick as `MM:SS`. */
 export function formatMatchClock(tick: number): string {
   const totalSec = Math.floor(Math.max(0, tick) / TICK_HZ);
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+/** Seconds until a hold begun at `since` wins: holding cannot win before the sim's opening period is over. */
+export function holdSecondsLeft(since: number, tick: number): number {
+  const left = Math.max(RULES.win.holdTicks - (tick - since), DEFAULT_TUNING.controlWinAfterTick - tick);
+  return Math.ceil(Math.max(0, left) / TICK_HZ);
 }
 
 /** Summarizes control point ownership and active hold victory countdown. */
@@ -251,8 +300,7 @@ export function formatControlSummary(state: MatchStatePayload, myTeam: number): 
     }
   }
 
-  const holdSec =
-    holdingTeam === null ? null : Math.ceil(Math.max(0, RULES.win.holdTicks - (state.tick - earliestSince)) / TICK_HZ);
+  const holdSec = holdingTeam === null ? null : holdSecondsLeft(earliestSince, state.tick);
   return { mine, enemy, neutral, holdSec, holdingTeam };
 }
 
@@ -337,6 +385,10 @@ export class MatchHud {
   private latestState: MatchStatePayload | null = null;
   private lastRenderMs = Number.NEGATIVE_INFINITY;
   private lastOutcomeKey = "";
+  private menu: HudMenu = "off";
+  /** Slots just ordered, by slot number, with the tick: the match state has not caught up with them yet. */
+  private readonly orderedSlots = new Map<number, number>();
+  private readonly statsEl: HTMLDivElement;
   private disposed = false;
 
   constructor(opts: MatchHudOptions) {
@@ -385,12 +437,22 @@ export class MatchHud {
     });
 
     const resourcesGroup = makeRow("10px");
-    this.supplyEl = makeStatPill(resourcesGroup, "S", UI.supply, "Supply");
-    this.powerEl = makeStatPill(resourcesGroup, "P", UI.power, "Power (Reactors)");
-    this.popEl = makeStatPill(resourcesGroup, "POP", UI.text, "Population used / cap");
-    this.tierEl = makeStatPill(resourcesGroup, "TIER", UI.accent, "Tech Tier");
-    this.lpEl = makeStatPill(resourcesGroup, "LP", UI.leaderPoints, "Leader Points");
-    this.ceEl = makeStatPill(resourcesGroup, "CE", UI.commandEnergy, "Command Energy");
+    this.supplyEl = makeStatPill(resourcesGroup, "Supply", UI.supply, "Supply");
+    this.powerEl = makeStatPill(resourcesGroup, "Power", UI.power, "Power (Reactors)");
+    this.popEl = makeStatPill(resourcesGroup, "Army", UI.text, "Population used / cap");
+    this.tierEl = makeStatPill(resourcesGroup, "Tier", UI.accent, "Tech Tier");
+    this.lpEl = makeStatPill(
+      resourcesGroup,
+      "LP",
+      UI.leaderPoints,
+      "Leader Points: earned by fighting and building; they unlock powers",
+    );
+    this.ceEl = makeStatPill(
+      resourcesGroup,
+      "Energy",
+      UI.commandEnergy,
+      "Command Energy: refills over time; powers spend it",
+    );
     topBar.appendChild(resourcesGroup);
 
     const centerGroup = makeRow("10px");
@@ -540,10 +602,16 @@ export class MatchHud {
 
     // Tab header (Build | Train)
     const tabsRow = makeRow("4px");
-    this.tabBuildBtn = makeButton("Build", { flex: "1", padding: "4px 8px", fontSize: "11px" });
-    this.tabTrainBtn = makeButton("Train", { flex: "1", padding: "4px 8px", fontSize: "11px" });
-    this.tabBuildBtn.addEventListener("click", () => this.setTab("build"));
-    this.tabTrainBtn.addEventListener("click", () => this.setTab("train"));
+    this.tabBuildBtn = makeButton("Build (B)", { flex: "1", padding: "4px 8px", fontSize: "11px" });
+    this.tabTrainBtn = makeButton("Train (G)", { flex: "1", padding: "4px 8px", fontSize: "11px" });
+    this.tabBuildBtn.addEventListener("click", () => {
+      this.setMenu("off");
+      this.setTab("build");
+    });
+    this.tabTrainBtn.addEventListener("click", () => {
+      this.setMenu("off");
+      this.setTab("train");
+    });
     tabsRow.append(this.tabBuildBtn, this.tabTrainBtn);
     card.appendChild(tabsRow);
 
@@ -669,7 +737,7 @@ export class MatchHud {
         fontWeight: "700",
       });
       const slotTag = document.createElement("span");
-      slotTag.textContent = slot === 3 ? "ULT" : `P${slot + 1}`;
+      slotTag.textContent = slot === 3 ? `[${POWER_KEYS[slot]}] ULT` : `[${POWER_KEYS[slot]}]`;
       const badge = document.createElement("span");
       topLine.append(slotTag, badge);
 
@@ -890,7 +958,16 @@ export class MatchHud {
     Object.assign(this.outcomeTitleEl.style, { fontSize: "28px", fontWeight: "900", letterSpacing: "0.08em" });
     this.outcomeDetailEl = document.createElement("div");
     Object.assign(this.outcomeDetailEl.style, { fontSize: "13px", color: UI.textDim });
-    const playAgainBtn = makeButton("Play Again", {
+    this.statsEl = document.createElement("div");
+    this.statsEl.id = "hud-outcome-stats";
+    Object.assign(this.statsEl.style, {
+      display: "grid",
+      gridTemplateColumns: "auto auto",
+      gap: "3px 24px",
+      fontSize: "13px",
+      textAlign: "left",
+    });
+    const playAgainBtn = makeButton("Play Again (Enter)", {
       marginTop: "6px",
       padding: "8px 20px",
       background: UI.accent,
@@ -899,21 +976,17 @@ export class MatchHud {
       fontWeight: "800",
     });
     playAgainBtn.id = "hud-play-again-btn";
-    playAgainBtn.addEventListener("click", () => {
-      this.opts.onNewMatch({
-        map: this.selectedMap,
-        leader: this.selectedLeader,
-        ai: this.selectedAi,
-        mode: this.selectedMode,
-        disasters: this.selectedDisasters,
-        fog: this.selectedFog,
-      });
-    });
-    outcomeBox.append(this.outcomeTitleEl, this.outcomeDetailEl, playAgainBtn);
+    playAgainBtn.addEventListener("click", () => this.playAgain());
+    const setupBtn = makeButton("Change leader or difficulty", { padding: "6px 12px" });
+    setupBtn.addEventListener("click", () => this.toggleSetup(true));
+    outcomeBox.append(this.outcomeTitleEl, this.outcomeDetailEl, this.statsEl, playAgainBtn, setupBtn);
     this.outcomeOverlay.appendChild(outcomeBox);
     root.appendChild(this.outcomeOverlay);
 
     document.body.appendChild(root);
+
+    window.addEventListener("keydown", this.onKeyDown, true);
+    window.addEventListener("pointerdown", this.onPointerDown, true);
 
     this.setTab("build");
     this.refreshTerraformButtons();
@@ -970,7 +1043,90 @@ export class MatchHud {
     }
   }
 
+  private readonly onKeyDown = (e: KeyboardEvent): void => {
+    if (e.ctrlKey || e.metaKey || e.altKey || this.showSetup || this.opts.hotkeysBlocked?.()) return;
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    if (e.target instanceof HTMLTextAreaElement) return;
+    if (this.latestState?.outcome) {
+      // A focused button answers Enter by itself.
+      if (e.code === "Enter" && !(e.target instanceof HTMLButtonElement)) this.playAgain();
+      return;
+    }
+    if (this.opts.isSpectator || this.opts.isKeyBound?.(e.code)) {
+      if (e.code !== "Escape" || this.menu === "off") return;
+    }
+    const key = hudKey(e.code, this.menu);
+    if (!key) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) this.pressHudKey(key);
+  };
+
+  /** A click on the battlefield ends the number-key menu, so digits are control groups again. */
+  private readonly onPointerDown = (e: PointerEvent): void => {
+    if (e.target instanceof HTMLCanvasElement) this.setMenu("off");
+  };
+
+  private pressHudKey(key: HudKey): void {
+    if (key.type === "power") this.handlePowerClick(key.slot);
+    else if (key.type === "menu") this.setMenu(key.menu);
+    else if (key.type === "upgrade") this.upgradeBtn.click();
+    else {
+      const buttons = this.menu === "build" ? this.buildButtons : this.trainButtons;
+      buttons[key.index]?.button.click();
+    }
+  }
+
+  private setMenu(menu: HudMenu): void {
+    this.menu = menu;
+    if (menu !== "off") this.setTab(menu);
+    this.refreshKeyBadges();
+  }
+
+  private refreshKeyBadges(): void {
+    const badge = (button: HTMLButtonElement, key: string | null): void => {
+      button.querySelector("[data-key]")?.remove();
+      if (key === null) return;
+      const el = document.createElement("span");
+      el.dataset.key = key;
+      el.textContent = key;
+      Object.assign(el.style, {
+        position: "absolute",
+        top: "-4px",
+        right: "-3px",
+        padding: "0 4px",
+        borderRadius: "4px",
+        background: UI.accent,
+        color: UI.bg,
+        font: "800 10px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace",
+      });
+      button.style.position = "relative";
+      button.appendChild(el);
+    };
+    this.buildButtons.forEach((ref, i) => {
+      badge(ref.button, this.menu === "build" ? String(i + 1) : null);
+    });
+    this.trainButtons.forEach((ref, i) => {
+      badge(ref.button, this.menu === "train" && i < 9 ? String(i + 1) : null);
+    });
+    this.tabBuildBtn.textContent = this.menu === "build" ? "Build: press 1–8 (Esc)" : "Build (B)";
+    this.tabTrainBtn.textContent = this.menu === "train" ? "Train: press 1–9 (Esc)" : "Train (G)";
+  }
+
+  private playAgain(): void {
+    this.opts.onNewMatch({
+      map: this.selectedMap,
+      leader: this.selectedLeader,
+      ai: this.selectedAi,
+      mode: this.selectedMode,
+      disasters: this.selectedDisasters,
+      fog: this.selectedFog,
+    });
+  }
+
   dispose(): void {
+    window.removeEventListener("keydown", this.onKeyDown, true);
+    window.removeEventListener("pointerdown", this.onPointerDown, true);
     this.disposed = true;
     this.root.remove();
   }
@@ -1001,8 +1157,15 @@ export class MatchHud {
     const hub = findPlayerHub(state, this.opts.localPlayer);
     if (!hub || hub.buildLeft > 0) return;
     const slotType = def.slot === "turret" ? "turret" : "socket";
-    const freeSocket = findFreeSocket(hub, slotType);
+    const freeSocket = findFreeSocket(
+      {
+        ...hub,
+        sockets: hub.sockets.filter((s) => state.tick - (this.orderedSlots.get(s.slot) ?? -100) >= ORDER_SETTLE_TICKS),
+      },
+      slotType,
+    );
     if (freeSocket < 0) return;
+    this.orderedSlots.set(freeSocket, state.tick);
     this.opts.onCommand({
       kind: CommandKind.Build,
       player: this.opts.localPlayer,
@@ -1103,19 +1266,16 @@ export class MatchHud {
     // Build section
     this.renderSockets(hub);
     const hasCompletedHub = hub !== null && hub.buildLeft <= 0;
-    const freeSocket = hasCompletedHub ? findFreeSocket(hub, "socket") : -1;
-    const freeTurret = hasCompletedHub ? findFreeSocket(hub, "turret") : -1;
     const ownedBuildingCounts = countOwnedBuildings(state, this.opts.localPlayer);
     for (const ref of this.buildButtons) {
-      const slotFree = ref.def.slot === "turret" ? freeTurret >= 0 : freeSocket >= 0;
-      const canAfford = player !== null && player.supply >= ref.def.costSupply;
-      const maxed =
-        ref.def.maxPerPlayer !== undefined && (ownedBuildingCounts.get(ref.def.id) ?? 0) >= ref.def.maxPerPlayer;
-      const enabled = hasCompletedHub && slotFree && canAfford && !maxed;
+      const blocker = buildBlocker(ref.def, player, hub, ownedBuildingCounts.get(ref.def.id) ?? 0);
+      const enabled = blocker === null;
       ref.button.disabled = !enabled;
-      ref.button.style.opacity = enabled ? "1" : "0.48";
+      ref.button.dataset.lacks = player && player.supply < ref.def.costSupply ? "supply" : "";
+      ref.button.style.opacity = enabled ? "1" : "0.55";
       ref.button.style.cursor = enabled ? "pointer" : "not-allowed";
-      ref.cost.textContent = maxed ? "MAX" : `${ref.def.costSupply}S`;
+      ref.cost.textContent = blocker ?? `${ref.def.costSupply}S`;
+      ref.cost.style.color = enabled ? UI.supply : UI.danger;
     }
 
     // Tier upgrade button
@@ -1136,25 +1296,29 @@ export class MatchHud {
       const cost = DEFAULT_TUNING.tierUpgradeCostSupply[player.tier - 1] ?? 0;
       const canUpgrade = hasCompletedHub && player.power >= reqPower && player.supply >= cost;
       this.upgradeBtn.disabled = !canUpgrade;
+      this.upgradeBtn.dataset.lacks = player.supply < cost ? "supply" : "";
       this.upgradeBtn.style.opacity = canUpgrade ? "1" : "0.48";
       this.upgradeBtn.style.cursor = canUpgrade ? "pointer" : "not-allowed";
-      this.upgradeBtn.textContent = `Upgrade → T${player.tier + 1} · ${cost}S · ${reqPower}P`;
+      this.upgradeBtn.textContent = `Upgrade to Tier ${player.tier + 1} · ${cost} Supply · ${reqPower} Power`;
     }
 
     // Train section
     if (this.renderedFaction !== faction) {
       this.rebuildTrainButtons(faction);
+      this.refreshKeyBadges();
     }
     const queueCounts = countQueuedUnits(state, this.opts.localPlayer);
     for (const ref of this.trainButtons) {
       const hasProducer = state !== null && this.findProducerForPlayer(state, ref.def.producedAt) !== null;
-      const tierOk = player !== null && player.tier >= ref.def.tier;
-      const afford = player !== null && player.supply >= ref.def.costSupply;
-      const popOk = player !== null && player.popUsed + ref.def.pop <= player.popCap;
-      const enabled = hasProducer && tierOk && afford && popOk;
+      const blocker = trainBlocker(ref.def, player, hasProducer);
+      const enabled = blocker === null;
       ref.button.disabled = !enabled;
-      ref.button.style.opacity = enabled ? "1" : "0.45";
+      ref.button.dataset.lacks = player && player.supply < ref.def.costSupply ? "supply" : "";
+      ref.button.style.opacity = enabled ? "1" : "0.55";
       ref.button.style.cursor = enabled ? "pointer" : "not-allowed";
+      const tierPrefix = ref.def.tier > 1 ? `T${ref.def.tier} ` : "";
+      ref.meta.textContent = blocker ?? `${tierPrefix}${ref.def.costSupply}S · ${ref.def.pop}p`;
+      ref.meta.style.color = enabled ? UI.supply : UI.danger;
       const q = queueCounts.get(ref.def.id) ?? 0;
       ref.queue.textContent = q > 0 ? `×${q}` : "";
       ref.queue.style.display = q > 0 ? "inline" : "none";
@@ -1172,11 +1336,41 @@ export class MatchHud {
       this.outcomeTitleEl.textContent = isDraw ? "DRAW" : isVictory ? "VICTORY" : "DEFEAT";
       this.outcomeTitleEl.style.color = isDraw ? UI.accent : isVictory ? UI.ok : UI.danger;
       const reasonLabel =
-        reason === "elimination" ? "Elimination" : reason === "control" ? "Control Victory" : "Time Limit";
+        reason === "elimination"
+          ? isVictory
+            ? "Enemy base destroyed"
+            : "Your base was destroyed"
+          : reason === "control"
+            ? `${isVictory ? "You" : "The enemy"} held the control points`
+            : "Time limit";
       this.outcomeDetailEl.textContent = `${reasonLabel} · ${formatMatchClock(tick)}`;
+      this.renderStats();
       this.outcomeOverlay.style.display = "grid";
+      this.opts.onOutcome?.();
     } else {
       this.outcomeOverlay.style.display = "none";
+    }
+  }
+
+  private renderStats(): void {
+    const stats = this.opts.isSpectator ? undefined : this.opts.getMatchStats?.();
+    this.statsEl.replaceChildren();
+    if (!stats) return;
+    const rows: readonly (readonly [string, number])[] = [
+      ["Enemy units destroyed", stats.enemiesDestroyed],
+      ["Your units lost", stats.unitsLost],
+      ["Units trained", stats.unitsFielded],
+      ["Buildings built", stats.buildingsBuilt],
+      ["Times you reshaped the ground", stats.terraforms],
+      ["Powers cast", stats.powersCast],
+    ];
+    for (const [label, value] of rows) {
+      const name = document.createElement("span");
+      name.textContent = label;
+      name.style.color = UI.textDim;
+      const count = document.createElement("b");
+      count.textContent = String(value);
+      this.statsEl.append(name, count);
     }
   }
 
@@ -1365,22 +1559,11 @@ export class MatchHud {
       ref.button.style.opacity = armed || (avail.unlocked && avail.ready && avail.afford) ? "1" : "0.48";
       ref.button.style.borderColor = armed ? UI.accent : canClick ? `${UI.commandEnergy}88` : UI.panelBorder;
       ref.button.style.background = armed ? `${UI.accent}28` : UI.panel;
-      if (!avail.unlocked) {
-        ref.badge.textContent = `${power.unlockLp}LP`;
-        ref.badge.style.color = UI.leaderPoints;
-        ref.meta.textContent = `${power.ceCost}CE`;
-        ref.meta.style.color = UI.textDim;
-      } else if (!avail.ready) {
-        ref.badge.textContent = `${avail.cooldownSec}s`;
-        ref.badge.style.color = UI.danger;
-        ref.meta.textContent = `${power.ceCost}CE`;
-        ref.meta.style.color = UI.textDim;
-      } else {
-        ref.badge.textContent = armed ? "ARM" : "RDY";
-        ref.badge.style.color = armed ? UI.accent : UI.ok;
-        ref.meta.textContent = `${power.ceCost}CE`;
-        ref.meta.style.color = avail.afford ? UI.commandEnergy : UI.danger;
-      }
+      const blocker = powerBlocker(player, power, tick);
+      ref.badge.textContent = armed ? "CLICK MAP" : (blocker ?? "READY");
+      ref.badge.style.color = armed ? UI.accent : blocker === null ? UI.ok : UI.danger;
+      ref.meta.textContent = `${power.ceCost} CE`;
+      ref.meta.style.color = avail.unlocked && !avail.afford ? UI.danger : UI.commandEnergy;
     }
   }
 

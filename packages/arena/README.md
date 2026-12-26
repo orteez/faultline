@@ -85,24 +85,10 @@ field holds the full command log. `replayMatch(replay)` from the library re-simu
 
 ### Starting-side bias
 
-Known result, 2026-12-25: 600 mirror matches per cell (same leader and bot on both sides, all six leaders, 50 seeds from
-5000, about ±4 points). The figure is the win rate of slot 0.
-
-| Bots                                                     | Crystal Marsh | Sunlit Canyon |
-| -------------------------------------------------------- | ------------- | ------------- |
-| `hard`, `brutal`                                         | 33%           | 57%           |
-| `hard`, `brutal` with their terraform plays switched off | 58%           | 57%           |
-| `rush`, `boom` (they never send dozers to terraform)     | 53%           | 54%           |
-
-- **Both maps are exact mirror images**, and simple bots win about equally often from both sides.
-- **The bias belongs to the place, not the slot number.** Swapping the two hubs moves the advantage to the other player.
-- **`difficulty.ts` places terraform at fixed offsets** (`+6`, `-5`, `-8` and `+4, +4` cells) whichever corner the bot
-  starts in, so one bot's ridge is on the enemy side of the lane and the other's is on its own side.
-- **Mirroring those offsets is only part of a fix.** Slot 0 on Crystal Marsh then wins 36% with ridges on the home side,
-  or 45% with ridges on the enemy side. The starting squad is not mirrored either (`spawnSquad` in the sim); mirroring it
-  as well gives 39% and 46%.
-
-So do not read a result that has a leader or bot on one side only as a balance signal.
+Known result, 2026-12-25: 600 `hard` mirror matches per map (all six leaders, 20 seeds from 5000, about ±4 points).
+Slot 0 wins 52% on Sunlit Canyon and 45% on Crystal Marsh. The maps are exact mirror images; the starting squad is not
+mirrored (`spawnSquad` in the sim). So do not read a result that has a leader or bot on one side only as a balance
+signal.
 
 ### Library
 
@@ -168,6 +154,20 @@ carries `{p, lo, hi}`, a Wilson 95% interval.
 
 `compare(a, b)` uses two-proportion z-tests for the win and draw rates and Welch t-tests for duration and first fight.
 It lists the metrics with p < 0.05 in `significant`.
+
+### Difficulties
+
+`easy`, `normal`, `hard` and `brutal` are what players face. They are one brain (`bots/difficulty.ts`) with four
+profiles (`bots/profiles.ts`), on the same information and economy: none gets extra supply or sight.
+
+| Bot      | What it does                                                                                             |
+| -------- | -------------------------------------------------------------------------------------------------------- |
+| `easy`   | One base, tier 1 infantry, leaves control points alone, first wave at 5 min, rare powers                 |
+| `normal` | Two bases, counters your army, holds and retakes points, falls back from lost fights, one more Dozer     |
+| `hard`   | `normal` plus tier 3, gunships, a second group from the side, more artillery and powers as soon as ready |
+| `brutal` | `hard` with far more artillery, a bigger army before it expands and an earlier fallback from a bad fight |
+
+A single knob can be overridden to measure it: `botParams: { profile: { retreatAt: 0 } }`.
 
 ### Bots
 

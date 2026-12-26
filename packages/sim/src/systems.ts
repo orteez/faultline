@@ -8,8 +8,8 @@
  * truncated with Math.trunc. That keeps results identical on every engine (ADR-0004).
  */
 
-import type { Effect } from "@faultline/content";
-import { length } from "@faultline/fixed";
+import type { Effect, Shape } from "@faultline/content";
+import { isqrt, length, mix32 } from "@faultline/fixed";
 import {
   CELL_POS_SHIFT,
   CHUNK_SHIFT,
@@ -21,6 +21,7 @@ import {
   SLOTS_PER_HUB,
   STATUS_SLOTS,
   SUPPLY_CAP,
+  SWEEP_STEP_TICKS,
   UNIT_RADIUS_Q16,
 } from "./constants.ts";
 import { EntityType, NO_ENTITY, Order, StatusSlot } from "./entities.ts";
@@ -53,6 +54,29 @@ function addSupply(sim: Sim, p: number, amount: number): void {
   const next = s[p] + amount;
   s[p] = Math.min(next, SUPPLY_CAP);
   sim.stats.supplyEarned[p] += amount;
+}
+
+// ------------------------------------------------------------------ crystals
+
+/** Pays `player` for crystal broken at (cx, cy). Nobody is paid for what a disaster or an expiry breaks. */
+function payBounty(sim: Sim, player: number, supply: number, cx: number, cy: number): void {
+  if (player < 0 || player >= sim.config.players || supply <= 0) return;
+  addSupply(sim, player, supply * 65536);
+  sim.stats.supplyFromCrystals[player] += supply;
+  sim.events.push({ type: "bounty", player, amount: supply, cx, cy });
+}
+
+/**
+ * Shatters the crystal cells among `cells` into open ground and pays `player` once for the lot. A cell pays only
+ * while it is still crystal, so nothing is paid twice.
+ */
+export function breakCrystals(sim: Sim, cells: readonly number[], player: number): void {
+  const w = sim.world;
+  const broken = cells.filter((c) => w.terrain[c] === TerrainType.Crystal);
+  if (broken.length === 0) return;
+  writeTerrain(sim, Int32Array.from(broken), null, TerrainType.Grass);
+  const at = broken[broken.length >> 1];
+  payBounty(sim, player, broken.length * sim.content.crystalCellSupply, at % w.width, (at / w.width) | 0);
 }
 
 // ------------------------------------------------------------------ lifecycle
@@ -89,7 +113,12 @@ export function removeEntity(sim: Sim, id: number, killer: number): void {
   const S = sim.stats;
   const p = e.owner[id];
   const def = e.def[id];
-  const credit = killer >= 0 && killer < sim.config.players && P.team[killer] !== e.team[id];
+  // A neutral entity is nobody's kill: it counts for no statistic and no leader points.
+  const credit =
+    killer >= 0 && killer < sim.config.players && e.team[id] !== NEUTRAL_PLAYER && P.team[killer] !== e.team[id];
+  // The player whose damage takes a core to 0 gets it: hits land one at a time, in a fixed order.
+  if (e.type[id] === EntityType.Building && def === c.crystalCoreDef)
+    payBounty(sim, killer, c.crystalCoreSupply, e.posX[id] >> CELL_POS_SHIFT, e.posY[id] >> CELL_POS_SHIFT);
   let value = 0;
   if (e.isUnit(id)) {
     if (p < sim.config.players) {
@@ -181,7 +210,7 @@ export function damageEntity(sim: Sim, t: number, dmg: number, attacker: number,
   e.hp[t] -= dmg;
   e.lastHit[t] = sim.tick;
   const S = sim.stats;
-  if (attacker >= 0 && attacker < sim.config.players) {
+  if (attacker >= 0 && attacker < sim.config.players && e.team[t] !== NEUTRAL_PLAYER) {
     if (dtype >= 0) S.damageByType[attacker * 4 + dtype] += dmg;
     else S.damageByPowers[attacker] += dmg;
     if (unitDef >= 0) S.damageByUnit[attacker * S.nUnits + unitDef] += dmg;
@@ -328,7 +357,8 @@ function acquire(sim: Sim, id: number, radius: number, mask: number): number {
       const b = by * g.bx + bx;
       if ((g.teams[b] & enemyBits) === 0) continue;
       for (let j = g.head[b]; j >= 0; j = g.next[j]) {
-        if (e.team[j] === myTeam || !e.alive[j]) continue;
+        // Neutral things (crystal cores) are only ever attacked on a player's order.
+        if (e.team[j] === myTeam || e.team[j] === NEUTRAL_PLAYER || !e.alive[j]) continue;
         if (fog && !sim.vis.has(myTeam, cellOf(sim, j))) continue;
         let penalty = 0;
         if (e.isUnit(j)) {
@@ -351,6 +381,14 @@ function acquire(sim: Sim, id: number, radius: number, mask: number): number {
     }
   }
   return best;
+}
+
+/** Ground units standing in forest are in cover against weapons. Aircraft and structures are not. */
+function inForestCover(sim: Sim, id: number): boolean {
+  return (
+    (sim.content.uFlags[sim.world.entities.def[id]] & UnitFlag.Flying) === 0 &&
+    sim.world.terrain[cellOf(sim, id)] === TerrainType.Forest
+  );
 }
 
 export function combatSystem(sim: Sim): void {
@@ -451,6 +489,7 @@ export function combatSystem(sim: Sim): void {
       if (tick < e.cooldown[id]) continue;
       e.cooldown[id] = tick + atk;
       const tIsUnit = e.isUnit(t);
+      const tNeutral = e.team[t] === NEUTRAL_PLAYER;
       const armor = tIsUnit ? c.uArmor[e.def[t]] : ArmorClass.Structure;
       let d = Math.trunc((dmg * c.matrix[dtype * 4 + armor]) / 100);
       if (isUnit && e.statusUntil[base + StatusSlot.DamageBuff] > tick)
@@ -460,12 +499,14 @@ export function combatSystem(sim: Sim): void {
         const leader = P.leader[e.owner[id]];
         if (leader >= 0) d += Math.trunc((d * c.lExplosiveStructurePct[leader]) / 100);
       }
+      // Terrain takes its share of what is left, one after the other: high ground, then forest cover.
       if (myH < tH) d -= Math.trunc((d * c.hgDamageReductionPct) / 100);
+      if (tIsUnit && inForestCover(sim, t)) d -= Math.trunc((d * c.forestCoverPct) / 100);
       if (tIsUnit && e.burrowed[t] !== 0) d -= Math.trunc((d * 20) / 100);
       const finalDmg = Math.max(d, 1);
       damageEntity(sim, t, finalDmg, e.owner[id], dtype, isUnit ? def : -1);
       const targetKilled = !e.alive[t];
-      if (isUnit && e.alive[id]) {
+      if (isUnit && e.alive[id] && !tNeutral) {
         grantUnitXp(sim, id, finalDmg + (targetKilled ? 100 : 0));
       }
       if (
@@ -476,6 +517,8 @@ export function combatSystem(sim: Sim): void {
       ) {
         const tCell = (e.posY[t] >> CELL_POS_SHIFT) * W + (e.posX[t] >> CELL_POS_SHIFT);
         applyTerraform(w, [tCell], -1, { player: NEUTRAL_PLAYER, charge: false });
+        // A shell that lands beside crystal shatters it: nothing can stand on the crystal itself.
+        breakCrystals(sim, cellsInSquare(w, tCell % W, (tCell / W) | 0, 1), e.owner[id]);
       }
       if (targetKilled) {
         e.target[id] = NO_ENTITY;
@@ -869,13 +912,15 @@ function dozerEdit(sim: Sim, id: number): void {
   const cy = e.jobY[id];
   const r = e.jobRadius[id];
   const delta = e.jobDelta[id];
-  const res = applyTerraform(sim.world, cellsInSquare(sim.world, cx, cy, r), delta, {
+  const cells = cellsInSquare(sim.world, cx, cy, r);
+  const res = applyTerraform(sim.world, cells, delta, {
     player: p,
     charge: sim.config.chargeTerraform,
     baseCost: sim.content.dozerCost,
     teams: sim.players.team,
   });
   if (res.ok) {
+    breakCrystals(sim, cells, p);
     sim.stats.terraformEdits[p]++;
     sim.stats.terraformCells[p] += res.changed;
     sim.stats.supplySpent[p] += res.cost;
@@ -907,8 +952,10 @@ export function powersSystem(sim: Sim): void {
   const n = sim.peCount;
   for (let i = 0; i < n; i++) {
     if (sim.peTick[i] <= tick) {
-      executeEffect(sim, i);
-      continue;
+      if (!executeEffect(sim, i)) continue;
+      // More of a sweep to come: the entry stays, one slice further.
+      sim.peTick[i] = tick + SWEEP_STEP_TICKS;
+      sim.peStep[i]++;
     }
     if (w !== i) {
       sim.peTick[w] = sim.peTick[i];
@@ -916,6 +963,8 @@ export function powersSystem(sim: Sim): void {
       sim.pePower[w] = sim.pePower[i];
       sim.peEffect[w] = sim.peEffect[i];
       for (let k = 0; k < 4; k++) sim.peCoords[w * 4 + k] = sim.peCoords[i * 4 + k];
+      sim.peStep[w] = sim.peStep[i];
+      sim.peData[w] = sim.peData[i];
     }
     w++;
   }
@@ -1007,6 +1056,8 @@ function powerTerraform(sim: Sim, p: number, cells: number[], delta: number, ign
     player: ignoreAnchors ? NEUTRAL_PLAYER : p,
     charge: false,
   });
+  // Digging breaks crystal; raising the ground carries it up.
+  if (delta < 0) breakCrystals(sim, cells, p);
   if (res.ok && p < sim.config.players) {
     sim.stats.terraformEdits[p]++;
     sim.stats.terraformCells[p] += res.changed;
@@ -1045,7 +1096,8 @@ function excludeHubSafeCells(sim: Sim, cells: readonly number[], safeCells: numb
   return out;
 }
 
-function executeEffect(sim: Sim, i: number): void {
+/** Applies the pending effect `i`, or its next slice. True while slices remain. */
+function executeEffect(sim: Sim, i: number): boolean {
   const c = sim.content;
   const w = sim.world;
   const e = w.entities;
@@ -1055,7 +1107,7 @@ function executeEffect(sim: Sim, i: number): void {
   const pw = isDisaster ? null : c.powers[powerIdx];
   const disaster = isDisaster ? c.disasters[-1 - powerIdx] : null;
   const source = pw ?? disaster;
-  if (!source) return;
+  if (!source) return false;
   const k = sim.peEffect[i];
   const ef: Effect = source.effects[k];
   const cx = sim.peCoords[i * 4];
@@ -1069,12 +1121,37 @@ function executeEffect(sim: Sim, i: number): void {
     cells = excludeHubSafeCells(sim, cells, disaster.hubSafeRadiusCells);
   }
   const leader = p < sim.config.players ? sim.players.leader[p] : -1;
+  const step = sim.peStep[i];
+  const steps = sweepSteps(ef);
+  const more = step + 1 < steps;
   switch (ef.kind) {
     case "terraform": {
-      // overTicks is applied at once (one transaction); carryUnits is implicit (units sit on the heightfield).
+      // Units sit on the heightfield, so they are carried without more ado.
       const ignoreAnchors = isDisaster ? false : ef.ignoresAnchorZones === true;
-      powerTerraform(sim, p, editableCells(sim, cells, p, ignoreAnchors), ef.delta, isDisaster ? true : ignoreAnchors);
-      return;
+      if (ef.fault && ef.shape.kind === "line") {
+        if (step === 0) sim.peData[i] = sim.rngs.disasters.nextU32() | 0;
+        const slice = steps === 1 ? cells : sweepSlice(sim, ef.shape, cells, i, steps, 1);
+        const [rise, drop] = faultSides(sim, ef.shape, ef.fault, editableCells(sim, slice, p, true), i);
+        sweepTerraform(sim, i, source.def.id, rise, ef.delta, true);
+        sweepTerraform(sim, i, source.def.id, drop, -ef.delta, true);
+        return more;
+      }
+      if (steps === 1) {
+        powerTerraform(sim, p, editableCells(sim, cells, p, ignoreAnchors), ef.delta, isDisaster || ignoreAnchors);
+        return false;
+      }
+      const slice = sweepSlice(sim, ef.shape, cells, i, steps, Math.abs(ef.delta));
+      // An area rises one level a pass, so that no cliff stands inside it on the way up. A line is cut at full depth.
+      const delta = ef.shape.kind === "line" ? ef.delta : Math.sign(ef.delta);
+      sweepTerraform(
+        sim,
+        i,
+        source.def.id,
+        editableCells(sim, slice, p, ignoreAnchors),
+        delta,
+        isDisaster || ignoreAnchors,
+      );
+      return more;
     }
     case "setTerrain": {
       const target = source.terrainOf[k];
@@ -1093,7 +1170,7 @@ function executeEffect(sim: Sim, i: number): void {
         if (limit >= 0 && w.heights[cell] > limit) continue;
         picked.push(cell);
       }
-      if (picked.length === 0) return;
+      if (picked.length === 0) return false;
       const list = Int32Array.from(picked);
       if (ef.ticks > 0) {
         const old = new Uint8Array(list.length);
@@ -1101,10 +1178,12 @@ function executeEffect(sim: Sim, i: number): void {
         sim.reverts.push({ tick: sim.tick + ef.ticks, cells: list, old });
       }
       writeTerrain(sim, list, null, target);
-      return;
+      return false;
     }
     case "damage": {
-      if (disaster && cells.length === 0) return;
+      if (disaster && cells.length === 0) return false;
+      if (steps > 1) cells = sweepSlice(sim, ef.shape, cells, i, steps, 1);
+      if (!global && !disaster && p < sim.config.players) breakCrystals(sim, cells, p);
       if (!global || disaster) stampCells(sim, cells);
       const useStamp = !global || disaster !== null;
       const bonus = leader >= 0 ? c.lExplosiveStructurePct[leader] : 0;
@@ -1114,23 +1193,24 @@ function executeEffect(sim: Sim, i: number): void {
         if (!e.alive[id] || !inShape(sim, id, !useStamp) || !affected(sim, id, p, ef.affects)) continue;
         const unit = e.isUnit(id);
         if ((ef.target === "units" && !unit) || (ef.target === "structures" && unit)) continue;
+        if (steps > 1 && !firstTouch(sim, id, i, steps)) continue;
         const amount = unit ? ef.amount : ef.amount + Math.trunc((ef.amount * bonus) / 100);
         damageEntity(sim, id, amount, attacker, -1, -1);
       }
-      if (ef.craterPct && sim.rngs.combat.chance(ef.craterPct, 100)) {
+      if (ef.craterPct && step === 0 && sim.rngs.combat.chance(ef.craterPct, 100)) {
         const craterCells = disaster
           ? excludeHubSafeCells(sim, cellsInSquare(w, cx, cy, 1), disaster.hubSafeRadiusCells)
           : cellsInSquare(w, cx, cy, 1);
         powerTerraform(sim, p, editableCells(sim, craterCells, p, true), -1, true);
       }
-      return;
+      return more;
     }
     case "status": {
-      if (disaster && !global && cells.length === 0) return;
+      if (disaster && !global && cells.length === 0) return false;
       const fog = sim.vis.enabled;
       if (ef.status === "reveal") {
         if (fog) revealCells(sim, p, shapeCells(w, ef.shape, cx, cy, cx2, cy2), sim.tick + ef.ticks);
-        return;
+        return false;
       }
       // Blind only matters to vision; structures see too, so it reaches them as well.
       const blind = fog && ef.status === "blind";
@@ -1154,7 +1234,7 @@ function executeEffect(sim: Sim, i: number): void {
         e.statusMag[s] = ef.magnitude;
         if (slot === StatusSlot.Stun || slot === StatusSlot.Root) e.engaged[id] = 0;
       }
-      return;
+      return false;
     }
     case "spawn": {
       const u = source.spawnUnit[k];
@@ -1178,7 +1258,7 @@ function executeEffect(sim: Sim, i: number): void {
           e.linkEntity[id0] = id1;
           e.linkEntity[id1] = id0;
         }
-        return;
+        return false;
       }
       for (let j = 0; j < ef.count; j++) {
         const ox = ((j % 3) - 1) * 2 * 65536;
@@ -1193,9 +1273,146 @@ function executeEffect(sim: Sim, i: number): void {
         }
         if (id !== NO_ENTITY && ef.lifetimeTicks > 0) e.expire[id] = sim.tick + ef.lifetimeTicks;
       }
-      return;
+      return false;
     }
   }
+}
+
+// ------------------------------------------------------------------ sweeps (effects with overTicks)
+
+/** How many slices `ef` is applied in. */
+export function sweepSteps(ef: Effect): number {
+  if ((ef.kind !== "terraform" && ef.kind !== "damage") || ef.shape.kind === "global") return 1;
+  return Math.max(1, Math.ceil((ef.overTicks ?? 0) / SWEEP_STEP_TICKS));
+}
+
+/**
+ * The cells of slice `peStep[i]`. A line runs from its first point toward its second. An area grows from its centre
+ * outward, `passes` times over. Which slice a cell is in depends only on where it is, so a cell that somebody else
+ * changed meanwhile gets the same treatment on top of what is there now.
+ */
+function sweepSlice(sim: Sim, shape: Shape, cells: number[], i: number, steps: number, passes: number): number[] {
+  const W = sim.world.width;
+  const step = sim.peStep[i];
+  const x0 = sim.peCoords[i * 4];
+  const y0 = sim.peCoords[i * 4 + 1];
+  const out: number[] = [];
+  if (shape.kind === "line") {
+    const alongOf = lineFrame(sim, i);
+    // The line's length in the same 1/16 cells.
+    const total = Math.min(256, Math.ceil(shape.lengthM / 2)) * 16;
+    for (const c of cells) {
+      const along = alongOf(c).along;
+      if (Math.max(0, Math.min(steps - 1, Math.trunc((along * steps) / total))) === step) out.push(c);
+    }
+    return out;
+  }
+  const perPass = Math.max(1, Math.trunc(steps / Math.max(1, passes)));
+  const reach = Math.ceil(
+    (shape.kind === "circle" ? shape.radiusM : shape.kind === "square" ? shape.halfSizeM : 0) / 2,
+  );
+  const inPass = step % perPass;
+  if (step >= perPass * passes) return out;
+  for (const c of cells) {
+    const y = (c / W) | 0;
+    const dx = c - y * W - x0;
+    const dy = y - y0;
+    const d = shape.kind === "square" ? Math.max(Math.abs(dx), Math.abs(dy)) : isqrt(dx * dx + dy * dy);
+    if (Math.min(perPass - 1, Math.trunc((d * perPass) / (reach + 1))) === inPass) out.push(c);
+  }
+  return out;
+}
+
+/**
+ * Where a cell lies on the line of entry `i`: how far from its first point toward its second, in 1/16 cells, and which
+ * side of it (the sign of `side`, 0 on the line).
+ */
+function lineFrame(sim: Sim, i: number): (cell: number) => { along: number; side: number } {
+  const W = sim.world.width;
+  const x0 = sim.peCoords[i * 4];
+  const y0 = sim.peCoords[i * 4 + 1];
+  let dx = sim.peCoords[i * 4 + 2] - x0;
+  const dy = sim.peCoords[i * 4 + 3] - y0;
+  if (dx === 0 && dy === 0) dx = 1;
+  const n16 = Math.max(1, isqrt((dx * dx + dy * dy) * 256));
+  return (cell) => {
+    const y = (cell / W) | 0;
+    const px = cell - y * W - x0;
+    const py = y - y0;
+    return { along: Math.trunc(((px * dx + py * dy) * 256) / n16), side: px * dy - py * dx };
+  };
+}
+
+/** Splits the cells of a fault into the side that rises and the side that drops, leaving the seeded gaps alone. */
+function faultSides(
+  sim: Sim,
+  shape: Shape,
+  fault: { everyCells: number; gapCells: number },
+  cells: number[],
+  i: number,
+): [number[], number[]] {
+  const rise: number[] = [];
+  const drop: number[] = [];
+  if (shape.kind !== "line") return [rise, drop];
+  const seed = sim.peData[i] >>> 0;
+  const frame = lineFrame(sim, i);
+  const places = fault.everyCells - fault.gapCells + 1;
+  for (const c of cells) {
+    const { along, side } = frame(c);
+    const at = Math.max(0, along >> 4);
+    const stretch = Math.trunc(at / fault.everyCells);
+    const gap = (mix32((seed + stretch) | 0) >>> 0) % places;
+    const inStretch = at % fault.everyCells;
+    if (inStretch >= gap && inStretch < gap + fault.gapCells) continue;
+    // The line itself goes with one side, so that the scarp runs along it.
+    if ((seed & 1) === 0 ? side >= 0 : side <= 0) rise.push(c);
+    else drop.push(c);
+  }
+  return [rise, drop];
+}
+
+/** True when the sweep of entry `i` has not hit entity `id` yet, and remembers that it has now. */
+function firstTouch(sim: Sim, id: number, i: number, steps: number): boolean {
+  const e = sim.world.entities;
+  const start = sim.tick - sim.peStep[i] * SWEEP_STEP_TICKS;
+  const sweep = start * 16 + sim.pePlayer[i];
+  const s = id * STATUS_SLOTS + StatusSlot.Swept;
+  if (e.statusUntil[s] > sim.tick && e.statusMag[s] === sweep) return false;
+  e.statusUntil[s] = start + steps * SWEEP_STEP_TICKS;
+  e.statusMag[s] = sweep;
+  return true;
+}
+
+/**
+ * One slice of a sweeping terraform. Where the slice as a whole would wall a hub in, its cells are tried one by one,
+ * so that a rejected part costs only itself.
+ */
+function sweepTerraform(
+  sim: Sim,
+  i: number,
+  source: string,
+  cells: number[],
+  delta: number,
+  ignoreAnchors: boolean,
+): void {
+  if (cells.length === 0) return;
+  const w = sim.world;
+  const p = sim.pePlayer[i];
+  const before = cells.map((c) => w.heights[c]);
+  const opts = { player: ignoreAnchors ? NEUTRAL_PLAYER : p, charge: false };
+  if (applyTerraform(w, cells, delta, opts).reason === "walls_in_hub") {
+    for (const c of cells) applyTerraform(w, [c], delta, opts);
+  }
+  if (delta < 0) breakCrystals(sim, cells, p);
+  const changed = cells.filter((c, j) => w.heights[c] !== before[j]);
+  if (changed.length === 0) return;
+  if (p < sim.config.players) {
+    // A sweep counts as one edit, however many slices it takes.
+    if (sim.peData[i] === 0) sim.stats.terraformEdits[p]++;
+    sim.peData[i] = 1;
+    sim.stats.terraformCells[p] += changed.length;
+  }
+  sim.events.push({ type: "earthworks", player: p, source, delta, cells: changed });
 }
 
 /** A reveal shows cells to the caster's team (to every team when cast by nobody). */

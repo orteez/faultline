@@ -2,7 +2,9 @@
  * Disaster banner (ADR-0041 §2): what is coming or going on, for how long, and what it really does.
  * Pure formatting helper is exported separately so unit tests stay DOM-free.
  */
+
 import { UI, VFX } from "@faultline/art-tokens";
+import { RULES } from "@faultline/content";
 import { TICK_HZ } from "@faultline/sim";
 import type { DisasterScene, DisasterStage } from "../render/disaster-zone.ts";
 
@@ -35,9 +37,11 @@ function effectLine(scene: DisasterScene, fog: boolean): string {
       return `Slows all units inside for ${seconds} s, aircraft too. ${ground}`;
     }
     case "earthquake":
-      return "Damages turrets and outlying structures";
+      return warning
+        ? "Splits the ground: one side rises, one drops. Damages turrets and outlying structures"
+        : "The ground is splitting. Go round through the gaps";
     case "meteor_shower":
-      return "Heavy damage";
+      return `Heavy damage. Leaves a crystal core: destroy it for +${RULES.crystals.coreSupply} Supply`;
     case "sandstorm":
       return fog ? "Sight halved, aircraft slowed" : "Aircraft slowed";
     case "volcano":

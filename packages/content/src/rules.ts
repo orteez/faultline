@@ -38,6 +38,11 @@ export const RULES = {
     mudSlowPct: 25,
     forestCoverPct: 25,
   },
+  /**
+   * Instant Supply for the player who breaks crystal open. Income is 8 Supply/s: a core is half a minute of it, so
+   * worth a detour; a cell is about one infantry squad's small change.
+   */
+  crystals: { coreSupply: 250, cellSupply: 25 },
   disasters: {
     minStartTick: 3600,
     perMatch: { min: 2, max: 4 },

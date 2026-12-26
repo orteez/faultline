@@ -205,6 +205,8 @@ export function dumpState(sim: Sim): StateDump {
   sections.push(viewSection("pePower", sim.pePower.subarray(0, sim.peCount)));
   sections.push(viewSection("peEffect", sim.peEffect.subarray(0, sim.peCount)));
   sections.push(viewSection("peCoords", sim.peCoords.subarray(0, sim.peCount * 4)));
+  sections.push(viewSection("peStep", sim.peStep.subarray(0, sim.peCount)));
+  sections.push(viewSection("peData", sim.peData.subarray(0, sim.peCount)));
 
   for (let i = 0; i < sim.reverts.length; i++) {
     const r = sim.reverts[i];

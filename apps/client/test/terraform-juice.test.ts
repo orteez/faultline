@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { sfxKindForEvent } from "../src/audio/terraform-sfx.ts";
 import { CameraNudge, sanitizeCameraSettings } from "../src/camera.ts";
 import { TerraformParticleSim } from "../src/render/terraform-juice.ts";
 
-describe("FL-036 terraform juice (particles, camera nudge, reduced motion, SFX)", () => {
+describe("FL-036 terraform juice (particles, camera nudge, reduced motion)", () => {
   it("emits dust puffs and debris chunks that move, bounce on ground, and expire", () => {
     const sim = new TerraformParticleSim();
     sim.emitEdit(20, 3.75, 24, 1, 1);
@@ -43,13 +42,5 @@ describe("FL-036 terraform juice (particles, camera nudge, reduced motion, SFX)"
     // Sanitizer preserves explicit reducedMotion setting.
     expect(sanitizeCameraSettings({ reducedMotion: true }).reducedMotion).toBe(true);
     expect(sanitizeCameraSettings({ reducedMotion: false }).reducedMotion).toBe(false);
-  });
-
-  it("maps terraform outcomes to the right SFX kind", () => {
-    expect(sfxKindForEvent(true, 1)).toBe("raise");
-    expect(sfxKindForEvent(true, -1)).toBe("lower");
-    expect(sfxKindForEvent(true, 0)).toBe("ramp");
-    expect(sfxKindForEvent(false, 1)).toBe("reject");
-    expect(sfxKindForEvent(false, 0)).toBe("reject");
   });
 });

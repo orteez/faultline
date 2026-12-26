@@ -33,6 +33,8 @@ const SMOKE_PUFFS = [2, 5, 7, 11, 16] as const;
 const CHUNKS = [3, 7, 10, 14, 20] as const;
 const FIREBALLS = [2, 5, 7, 9, 13] as const;
 const SPARKS = [0, 8, 11, 14, 18] as const;
+/** Pieces of wreck that stay on the ground for a few seconds. */
+const DEBRIS = [0, 5, 7, 12, 16] as const;
 
 /** How a particle's size and alpha change over its life. */
 export const Curve = { Puff: 0, Solid: 1, Glow: 2, Ring: 3 } as const;
@@ -379,6 +381,31 @@ export class CombatFxSim {
       this.emit(this.solid, x, y + 0.3, z, chunk, 0.65 + this.rand() * 0.45, c.chunks[i % 3 === 0 ? 1 : 0], 1);
     }
 
+    // Wreckage that lands and lies there.
+    for (let i = 0; i < count(DEBRIS[size]); i++) {
+      const s = this.scatter(R * 0.5, R * 2.6, 0);
+      s.vy = 5 + this.rand() * 4;
+      s.gravity = 20;
+      s.drag = 1.3;
+      const piece = R * (0.09 + this.rand() * 0.08);
+      this.emit(this.solid, x, y + 0.4, z, piece, 1.7 + this.rand() * 1.1, c.chunks[i % 2], 1);
+    }
+
+    // A building goes down in stages: two smaller bursts follow the first.
+    if (size >= BlastSize.Building) {
+      for (let burst = 1; burst <= 2; burst++) {
+        const ox = (this.rand() - 0.5) * R;
+        const oz = (this.rand() - 0.5) * R;
+        for (let i = 0; i < count(5); i++) {
+          const s = this.scatter(R * 0.25, R * 1.2, R);
+          s.delay = burst * 0.28;
+          s.drag = 4;
+          const big = R * (0.2 + this.rand() * 0.16);
+          this.emit(this.solid, x + ox, y + R * 0.4, z + oz, big, 0.28, i % 2 ? c.hot : c.deep, 1);
+        }
+      }
+    }
+
     const alpha = VFX.maxAlphaOverUnits * (calm ? 0.6 : 1);
     for (let i = 0; i < count(SMOKE_PUFFS[size]); i++) {
       const s = this.scatter(R * 0.7, R * 0.9, R * 0.5);
@@ -397,6 +424,13 @@ export class CombatFxSim {
     const R = heavy ? 1.2 : 0.75;
     this.emit(this.glow, x, y, z, R * 1.3, 0.11, c.glow, 0.8);
     this.emit(this.glow, x, y, z, R * 0.55, 0.09, c.core, 1);
+    if (!heavy) return;
+    for (let i = 0; i < 2; i++) {
+      const s = this.scatter(0.3, 1.2, 0);
+      s.vy = 0.6 + this.rand();
+      s.drag = 2.5;
+      this.emit(this.smoke, x, y, z, 0.5, 0.45 + this.rand() * 0.2, this.dustColor, VFX.maxAlphaOverUnits * 0.7);
+    }
   }
 
   /** A shot landed at (x, y, z). Explosive and artillery hits burst wider. */

@@ -8,20 +8,20 @@ import {
   CHUNK,
   EntityType,
   FLAG_ATTACK_MOVE,
+  NEUTRAL_PLAYER,
   NO_ENTITY,
   SNAPSHOT_HEADER,
   SNAPSHOT_INTS,
   SNAPSHOT_STRIDE,
-  SnapEntityFlag,
   SnapField,
   TerrainType,
 } from "@faultline/sim";
 import { PerspectiveCamera, Raycaster, Scene, Vector2, WebGPURenderer } from "three/webgpu";
 import { GameSfx } from "./audio/game-sfx.ts";
-import { sfxKindForEvent, TerraformSfx } from "./audio/terraform-sfx.ts";
 import { RtsCamera } from "./camera.ts";
 import { InputController } from "./input/controller.ts";
 import { loadKeybinds, saveKeybinds } from "./input/keybinds.ts";
+import { SmartOrder } from "./input/orders.ts";
 import { TerraformPreviewer } from "./input/terraform-preview.ts";
 import {
   ApiClient,
@@ -50,6 +50,7 @@ import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpo
 import { gpuInfo, SceneLighting } from "./render/lighting.ts";
 import { ModelLibrary } from "./render/model-library.ts";
 import { loadModel } from "./render/model-loader.ts";
+import { projectileFor } from "./render/projectiles.ts";
 import {
   applyQuality,
   type Drawn,
@@ -77,7 +78,10 @@ import { ReplayStore } from "./replay/replay-store.ts";
 import type { SimClient, WorldInfo } from "./sim-client.ts";
 import { TelemetryLogger } from "./telemetry/telemetry.ts";
 import { CELL_SIZE, LEVEL_HEIGHT, makeTerrainPalette, type TerrainView } from "./terrain-mesh.ts";
+import { BountyPopups } from "./ui/bounty-popups.ts";
+import { CoverHint, unitsInCover } from "./ui/cover-hint.ts";
 import { DisasterBanner } from "./ui/disaster-banner.ts";
+import { MatchFeedback } from "./ui/match-feedback.ts";
 import { MatchHud, type MatchMode } from "./ui/match-hud.ts";
 import { Minimap } from "./ui/minimap.ts";
 import { MultiplayerPanel } from "./ui/multiplayer-panel.ts";
@@ -258,10 +262,10 @@ export async function startGame(
   gameSfx.setLevels({
     masterVolume: settings.masterVolume,
     sfxVolume: settings.sfxVolume,
+    ambientVolume: settings.ambientVolume,
     muted: settings.muted,
   });
-  const sfx = new TerraformSfx();
-  sfx.muted = settings.muted;
+  gameSfx.attach(document);
 
   const perf = new FrameStats(300);
   perf.backend = backend;
@@ -367,13 +371,25 @@ export async function startGame(
   const combatFx = new CombatFx(scene, {
     biome: biomeId,
     factionOf: (player) => sim.matchState?.players.find((p) => p.slot === player)?.faction ?? -1,
+    // The dying topple where they stood; big ones near the view kick the camera (nothing under reduced motion).
+    onDeath: (d) => units.collapse(d.id, d.type, d.def, d.owner, d.x, d.z, d.expired),
+    onShake: (intensity, x, z) => {
+      const near = 1 - Math.hypot(x - rts.targetX, z - rts.targetZ) / rts.distance;
+      if (near > 0) rts.nudge(intensity * near, x, z);
+    },
     onWater: (x, z) => {
       const cx = Math.min(info.width - 1, Math.max(0, Math.floor(x / CELL_SIZE)));
       const cz = Math.min(info.height - 1, Math.max(0, Math.floor(z / CELL_SIZE)));
       return sim.terrain[cz * info.width + cx] === TerrainType.Water;
     },
   });
-  combatVfx.onShot = combatFx.shot;
+  combatVfx.onShot = (type, def, x0, y0, z0, x1, y1, z1, id) => {
+    const shot = projectileFor(type, def);
+    combatFx.shot(shot.damage, shot.heavy, x0, y0, z0);
+    units.fire(id);
+    gameSfx.shot(type, def, x0, y0, z0, x1, y1, z1);
+  };
+  combatVfx.onImpact = combatFx.hit;
 
   // ---------------------------------------------------------------- input + minimap
   const input = new InputController({
@@ -386,9 +402,12 @@ export async function startGame(
     scene,
     keybinds,
     canCommand: commandable,
-    onSelect: () => tutorial.complete("select"),
-    onOrder: () => {
-      gameSfx.play("orderAck");
+    onSelect: () => {
+      gameSfx.play("select");
+      tutorial.complete("select");
+    },
+    onOrder: (order) => {
+      gameSfx.play(order === SmartOrder.Attack || order === SmartOrder.AttackMove ? "attackOrder" : "orderAck");
       tutorial.complete("move");
     },
     onTerraform: () => tutorial.complete("terraform"),
@@ -419,7 +438,7 @@ export async function startGame(
           flags: attackMove ? FLAG_ATTACK_MOVE : 0,
         },
       ]);
-      gameSfx.play("orderAck");
+      gameSfx.play(attackMove ? "attackOrder" : "orderAck");
       tutorial.complete("move");
     },
   });
@@ -494,16 +513,55 @@ export async function startGame(
       .catch(() => {});
   };
 
+  let lastEarthworksSfx = 0;
+  const feedback = new MatchFeedback({
+    localPlayer,
+    isSpectator: isSpectator || isReplay || isBench,
+    onJump: (wx, wz) => rts.centerOn(wx, wz),
+  });
+  const heightGrid = { width: info.width, height: info.height, heights: sim.heights };
+
   sim.onEvents = (events) => {
+    feedback.events(events);
     for (const ev of events) {
+      if (ev.type === "earthworks") {
+        // Dust follows the sweep: at both ends of the slice. Disasters (no player) are public.
+        const ally = ev.player === NEUTRAL_PLAYER || fog.isAlly(ev.player);
+        for (const cell of [ev.cells[0], ev.cells[ev.cells.length - 1]]) {
+          if (cell === undefined) continue;
+          const wx = ((cell % info.width) + 0.5) * CELL_SIZE;
+          const wz = (Math.floor(cell / info.width) + 0.5) * CELL_SIZE;
+          if (!ally && !fog.seesPoint(wx, wz)) continue;
+          juice.sim.emitEdit(wx, groundAt(wx, wz), wz, 0, ev.delta);
+          const now = performance.now();
+          if (now - lastEarthworksSfx > 400) {
+            lastEarthworksSfx = now;
+            gameSfx.terraform({ ok: true, reason: "", delta: ev.delta, x: wx, z: wz, mine: ev.player === localPlayer });
+          }
+        }
+        continue;
+      }
+      if (ev.type === "bounty") {
+        const wx = (ev.cx + 0.5) * CELL_SIZE;
+        const wz = (ev.cy + 0.5) * CELL_SIZE;
+        if (ev.player === localPlayer || fog.isAlly(ev.player) || fog.seesPoint(wx, wz)) {
+          const wy = groundAt(wx, wz);
+          bounties.add(wx, wy + 2, wz, ev.amount, performance.now());
+          juice.sim.emitEdit(wx, wy, wz, 0, -1);
+          gameSfx.play("cpCapture");
+        }
+        continue;
+      }
       if (ev.type === "power") {
         const x = (ev.cx + 0.5) * CELL_SIZE;
         const z = (ev.cy + 0.5) * CELL_SIZE;
-        if (fog.isAlly(ev.player) || fog.seesPoint(x, z)) gameSfx.play("telegraphWarning");
+        // By team, not `fog.isAlly`, which counts everyone when fog is off.
+        if (playerTeams[ev.player] === playerTeams[localPlayer]) gameSfx.play("powerCast");
+        else if (fog.isAlly(ev.player) || fog.seesPoint(x, z)) gameSfx.play("telegraphWarning");
         continue;
       }
       if (ev.type === "disaster") {
-        if (ev.phase === "warning") gameSfx.play("telegraphWarning");
+        if (!sim.catchUp.active) gameSfx.disaster(ev.phase, ev.disasterId);
         continue;
       }
       if (ev.type === "matchEnd") {
@@ -517,10 +575,12 @@ export async function startGame(
       const wz = (ev.cy + 0.5) * CELL_SIZE;
       const wy = groundAt(wx, wz);
       // Enemy edits in fog are not announced.
-      if (ev.player === localPlayer || (ev.ok && (fog.isAlly(ev.player) || fog.seesPoint(wx, wz))))
+      if (ev.player === localPlayer || (ev.ok && (fog.isAlly(ev.player) || fog.seesPoint(wx, wz)))) {
         juice.onTerraform(wx, wy, wz, ev.radius, ev.delta, ev.ok);
+        const mine = ev.player === localPlayer;
+        gameSfx.terraform({ ok: ev.ok, reason: ev.reason, delta: ev.delta, x: wx, z: wz, mine });
+      }
       if (ev.player === localPlayer) {
-        sfx.play(sfxKindForEvent(ev.ok, ev.delta));
         if (ev.ok) rts.nudge(ev.delta === 0 ? 0.35 : 0.65, wx, wz);
         const side = ev.radius * 2 + 1;
         telemetry.recordTerraform({
@@ -700,6 +760,8 @@ export async function startGame(
   });
 
   const disasterBanner = new DisasterBanner(fogRule);
+  const coverHint = new CoverHint();
+  const bounties = new BountyPopups();
   const multiplayerPanel = new MultiplayerPanel({
     defaultRelayUrl: "ws://localhost:8080/ws",
     inMatch: Boolean(relay),
@@ -850,9 +912,9 @@ export async function startGame(
       gameSfx.setLevels({
         masterVolume: next.masterVolume,
         sfxVolume: next.sfxVolume,
+        ambientVolume: next.ambientVolume,
         muted: next.muted,
       });
-      sfx.muted = next.muted;
       rts.updateSettings({ reducedMotion: next.reducedMotion });
       tutorial.setEnabled(next.tutorialEnabled && !isReplay && !isBench);
     },
@@ -905,7 +967,6 @@ export async function startGame(
             cy2: 0,
           },
         ]);
-        gameSfx.play("powerCast");
         tutorial.complete("power");
         armedPowerSlot = null;
         matchHud.setActivePowerSlot(null);
@@ -915,6 +976,11 @@ export async function startGame(
         if (armedPowerSlot !== null) input.terraformMode = "off";
       }
     },
+    isKeyBound: (code) => code in keybinds,
+    hotkeysBlocked: () =>
+      settingsPanel.isOpen || multiplayerPanel.isOpen || document.getElementById("start-card") !== null,
+    getMatchStats: () => feedback.stats,
+    onOutcome: () => tutorial.hide(),
     onSetTerraform: (mode) => {
       if (isSpectator) return;
       gameSfx.play("uiClick");
@@ -1074,7 +1140,6 @@ export async function startGame(
               cy2: cell[1],
             },
           ]);
-          gameSfx.play("powerCast");
           tutorial.complete("power");
         }
         armedPowerSlot = null;
@@ -1110,7 +1175,6 @@ export async function startGame(
       previewer,
       juice,
       terrain,
-      sfx,
       gameSfx,
       perf,
       perfHud,
@@ -1162,7 +1226,9 @@ export async function startGame(
     minimap.refreshTerrain(sim.heights, sim.terrain, sim.flags);
     combatVfx.clearTracers();
     combatFx.clear();
+    units.reset();
     juice.clear();
+    gameSfx.clear();
   };
   renderer.setAnimationLoop((timestamp) => {
     const now = performance.now();
@@ -1212,8 +1278,10 @@ export async function startGame(
     }
     interp.update(pair.from, shown, pair.alpha);
     units.viewDistance = rts.distance;
+    units.setReducedMotion(rts.settings.reducedMotion);
     units.update(shown, interp, groundAt, dt);
     healthBars.update(shown, interp, groundAt, input.selection, camera.quaternion, units.tops);
+    coverHint.update(unitsInCover(shown, new Set(input.selection.ids), sim.terrain, info.width));
     combatVfx.update(dt, shown, interp, groundAt, shownState, settings.teamPalette);
     combatFx.update({
       dt,
@@ -1227,15 +1295,13 @@ export async function startGame(
     });
     terrain.update(now, rts.settings.reducedMotion);
 
-    // Throttled combat audio cue when any unit is actively firing.
-    const count = shown[1] ?? 0;
-    for (let i = 0; i < count; i++) {
-      const flags = shown[SNAPSHOT_HEADER + i * SNAPSHOT_STRIDE + SnapField.Flags] ?? 0;
-      if (flags & SnapEntityFlag.Engaged) {
-        gameSfx.play("shot", now);
-        break;
-      }
-    }
+    gameSfx.frame({
+      dt,
+      nowMs: now,
+      listener: { x: rts.targetX, z: rts.targetZ, yaw: rts.yaw, distance: rts.distance },
+      all: pair.to,
+      sees: (owner, x, z) => fog.isAlly(owner) || fog.seesPoint(x, z),
+    });
 
     if (!isSpectator && hoverCell && input.terraformActive) {
       previewer.syncSnapshot(fog.filter(cur, previewBuffer));
@@ -1247,6 +1313,15 @@ export async function startGame(
     }
 
     juice.update(dt, groundAt);
+    feedback.update({
+      now,
+      all: cur,
+      shown,
+      state: sim.matchState,
+      grid: heightGrid,
+      selected: input.selection.ids,
+      hover: hoverCell,
+    });
     matchHud.update(sim.matchState, now);
     const fromTick = pair.from[0] as number;
     const drawnTick = fromTick + pair.alpha * ((pair.to[0] as number) - fromTick);
@@ -1254,6 +1329,14 @@ export async function startGame(
     const disasterState = session?.matchEnd ? null : sim.matchState;
     const disaster = disasters.update(disasterState, drawnTick, shown, now, rts.settings.reducedMotion);
     disasterBanner.update(disaster, rts.settings.reducedMotion);
+    bounties.update(now, camera, rts.settings.reducedMotion);
+    combatVfx.updateBeams(
+      session?.matchEnd ? [] : sim.matchState?.sweeps,
+      drawnTick,
+      groundAt,
+      (player, x, z) => fog.isAlly(player) || fog.seesPoint(x, z),
+      rts.settings.reducedMotion,
+    );
     if (relay) {
       const commandGate = gate();
       const aiTakeoverPlayers = (sim.matchState?.players ?? []).filter((p) => p.aiControlled).map((p) => p.slot);

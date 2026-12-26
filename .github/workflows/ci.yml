@@ -122,10 +122,10 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: 20-seed batch; fail on errors or slot bias outside 35-65% (ADR-0019)
+      - name: 100-seed batch (200 matches); fail on errors or slot bias outside 35-65% (ADR-0019)
         shell: bash
         run: |
-          pnpm -s fl sim batch --seeds 20 --json > batch.json
+          pnpm -s fl sim batch --seeds 100 --json > batch.json
           node -e '
             const a = JSON.parse(require("fs").readFileSync("batch.json","utf8")).aggregate;
             const p = a.bySlot.slot0.p;

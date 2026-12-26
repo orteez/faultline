@@ -28,8 +28,11 @@ export function boom(view: BotView, ctx: BotContext): Command[] {
     if (view.myHubs(false).length < 2) tryExpand(view, plan, view.myArmy().slice(0, 1));
     else followBuildOrder(view, plan, EXPANSION);
   }
-  if (view.tier >= 2) produce(view, plan, ["mainTank", "antiAir", "mainTank", "artillery"]);
-  else if (view.myArmy().length < num(ctx, "earlyArmy", 6)) produce(view, plan, ["scout"]);
+  if (view.tier >= 2) {
+    // Anti-air only once there is something in the air to shoot.
+    const air = view.enemyUnits().some((id) => view.isFlying(id));
+    produce(view, plan, air ? ["mainTank", "antiAir", "mainTank", "artillery"] : ["mainTank", "mainTank", "artillery"]);
+  } else if (view.myArmy().length < num(ctx, "earlyArmy", 6)) produce(view, plan, ["scout"]);
   const army = view.myArmy();
   const threat = threatAtHome(view, 24);
   const attackAt = num(ctx, "attackTick", 20 * 60 * 8);

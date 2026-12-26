@@ -9,7 +9,8 @@ const spec = (seed: number, first: string, second: string): MatchSpec => ({
     { leader: "terra", bot: first },
     { leader: "sylva", bot: second },
   ],
-  maxTicks: 15_000,
+  // 20 minutes: a match that runs to the 11–15 minute target must not count as a draw.
+  maxTicks: 24_000,
   botInterval: 4,
 });
 
