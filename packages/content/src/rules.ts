@@ -51,6 +51,8 @@ export const RULES = {
     ranked: "light",
   },
   win: { controlPointsToHold: 3, controlPointsTotal: 5, holdTicks: 1200 },
+  /** Sim tuning overrides. A control victory counts from minute 11, so that matches run into the closing phase. */
+  sim: { controlWinAfterTick: 13200 },
   lockstep: { inputDelayTicks: 3, hashIntervalTicks: 50, aiTakeoverAfterSilentTicks: 200, snapshotIntervalTicks: 600 },
 } as const;
 

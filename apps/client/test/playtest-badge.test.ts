@@ -29,6 +29,12 @@ describe("playtest-badge (FL-039)", () => {
     expect(resolveBuildMeta({ VITE_BUILD_CHANNEL: "unknown-channel" }).channel).toBe("local");
   });
 
+  it("shows the version when the build set one", () => {
+    const meta = resolveBuildMeta({ VITE_APP_VERSION: "1.2.3", VITE_BUILD_CHANNEL: "playtest", VITE_BUILD_REF: "abc" });
+    expect(formatBadgeLabel(meta)).toBe("Playtest · v1.2.3 · abc · Feedback");
+    expect(formatBadgeLabel(resolveBuildMeta({ VITE_APP_VERSION: "1.2.3" }))).toBe("Dev Build · v1.2.3 · Feedback");
+  });
+
   it("formats concise labels per channel and truncates long commit SHAs", () => {
     expect(formatBadgeLabel({ channel: "local", ref: "dev", formUrl: DEFAULT_PLAYTEST_FORM_URL })).toBe(
       "Dev Build · Feedback",

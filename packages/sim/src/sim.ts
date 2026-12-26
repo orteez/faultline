@@ -45,6 +45,7 @@ import { generateTerrain, type MapLayout, proceduralLayout } from "./mapgen.ts";
 import { loadMapIntoWorld, type SimMap } from "./mapload.ts";
 import { Pathing } from "./pathing/pathing.ts";
 import { PlayerTable } from "./players.ts";
+import { ProjectilePool } from "./projectiles.ts";
 import { SeparationGrid, SpatialGrid } from "./spatial.ts";
 import { MatchStats } from "./stats.ts";
 import {
@@ -132,6 +133,35 @@ export type SimEvent =
   /** Crystal broken open: `player` got `amount` Supply for what stood at (cx, cy). */
   | { type: "bounty"; player: number; amount: number; cx: number; cy: number }
   | { type: "power"; player: number; power: string; cx: number; cy: number }
+  /**
+   * A weapon fired: the shot lands `flightTicks` ticks from now. `attackerType`/`def` say which weapon. Positions
+   * are Q16.16 m. A lobbed shell lands at (toX, toY); a direct shot follows `target`.
+   */
+  | {
+      type: "shot";
+      attacker: number;
+      attackerType: number;
+      def: number;
+      player: number;
+      x: number;
+      y: number;
+      toX: number;
+      toY: number;
+      target: number;
+      lobbed: boolean;
+      flightTicks: number;
+    }
+  /** A shot arrived at (x, y): what it damages is damaged on this tick. */
+  | {
+      type: "impact";
+      attackerType: number;
+      def: number;
+      player: number;
+      x: number;
+      y: number;
+      air: boolean;
+      lobbed: boolean;
+    }
   /** One slice of a sweeping terrain effect: the cells whose height it just changed. `source` is a power or disaster id. */
   | { type: "earthworks"; player: number; source: string; delta: number; cells: number[] }
   | { type: "matchEnd"; winnerTeam: number; reason: MatchEndReason }
@@ -235,6 +265,9 @@ export class Sim {
   /** Per-cell stamp for shape membership queries. */
   readonly cellStamp: Uint32Array;
   stamp = 0;
+
+  /** Shots in flight. */
+  readonly shots = new ProjectilePool();
 
   readonly disasters: DisasterState;
   /** Team fog of war; `vis.enabled` is false unless `config.fog`. */
@@ -466,6 +499,8 @@ export class Sim {
       h = fnv1aInt(r.tick, h);
       h = fnv1aView(r.cells, h);
     }
+    h = fnv1aInt(this.shots.count, h);
+    for (const { data } of this.shots.columns()) h = fnv1aView(data.subarray(0, this.shots.count), h);
     h = this.pathing.hashInto(h, e.highWater);
     h = fnv1aInt(this.outcome ? this.outcome.winnerTeam + 1 : 0, h);
     h = hashDisasterState(this.disasters, h);

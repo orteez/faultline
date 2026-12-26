@@ -135,7 +135,7 @@ export class SimClient {
   replayMismatch: ReplayMismatch | null = null;
   onReplayMismatch: (mismatch: ReplayMismatch) => void = () => {};
   onTerrain: (chunks: number[]) => void = () => {};
-  onEvents: (events: SimEvent[]) => void = () => {};
+  onEvents: (events: SimEvent[], tick: number) => void = () => {};
   onReady: (info: WorldInfo) => void = () => {};
   onHash: (tick: number, hash: number) => void = () => {};
   onMatchState: (state: MatchStatePayload) => void = () => {};
@@ -431,7 +431,7 @@ export class SimClient {
         return;
       }
       case "events":
-        this.onEvents(msg.events);
+        this.onEvents(msg.events, msg.tick);
         return;
       case "hash":
         this.lastHashTick = msg.tick;

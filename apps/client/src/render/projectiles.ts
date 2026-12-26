@@ -1,17 +1,11 @@
 /**
- * How each weapon's shot looks. The sim applies damage at once; the flight is decoration between the muzzle and
- * the target. Data built once from content, three-free.
+ * How each weapon's shot looks. The sim flies the shot and says when it lands; this is only what is drawn on the
+ * way. Data built once from content, three-free.
  */
 import { BUILDINGS, type DamageType, UNITS } from "@faultline/content";
-import { DEFAULT_TUNING, EntityType, TICK_MS } from "@faultline/sim";
+import { DEFAULT_TUNING, EntityType } from "@faultline/sim";
 
 export interface Projectile {
-  /** Seconds between this attacker's shots, from its weapon. */
-  readonly intervalSec: number;
-  /** Flight time: `minSec` plus distance over `speed` (m/s), at most `maxSec`. */
-  readonly minSec: number;
-  readonly maxSec: number;
-  readonly speed: number;
   /** Arc height as a share of the distance. */
   readonly arc: number;
   /** Drawn length (m) and thickness (times the tracer's). */
@@ -21,16 +15,15 @@ export interface Projectile {
   readonly reach: number;
   readonly damage: DamageType;
   readonly heavy: boolean;
+  /** Radius it bursts over (m), 0 for a single hit. */
+  readonly splash: number;
   /** Its arrival kicks the camera. */
   readonly shakes: boolean;
 }
 
-type Look = Omit<Projectile, "intervalSec" | "damage">;
+type Look = Omit<Projectile, "damage" | "splash">;
 
 const BULLET: Look = {
-  minSec: 0.11,
-  maxSec: 0.24,
-  speed: 220,
   arc: 0,
   length: 3.4,
   width: 1,
@@ -39,9 +32,6 @@ const BULLET: Look = {
   shakes: false,
 };
 const SHELL: Look = {
-  minSec: 0.08,
-  maxSec: 0.4,
-  speed: 110,
   arc: 0.02,
   length: 2,
   width: 2.4,
@@ -50,9 +40,6 @@ const SHELL: Look = {
   shakes: false,
 };
 const ROCKET: Look = {
-  minSec: 0.15,
-  maxSec: 0.6,
-  speed: 60,
   arc: 0.07,
   length: 1.5,
   width: 1.8,
@@ -61,9 +48,6 @@ const ROCKET: Look = {
   shakes: false,
 };
 const LOB: Look = {
-  minSec: 0.45,
-  maxSec: 1.1,
-  speed: 80,
   arc: 0.3,
   length: 1.1,
   width: 3.6,
@@ -72,9 +56,6 @@ const LOB: Look = {
   shakes: true,
 };
 const BEAM: Look = {
-  minSec: 0.11,
-  maxSec: 0.11,
-  speed: 1,
   arc: 0,
   length: 60,
   width: 1.1,
@@ -83,9 +64,6 @@ const BEAM: Look = {
   shakes: false,
 };
 const GLOB: Look = {
-  minSec: 0.14,
-  maxSec: 0.55,
-  speed: 70,
   arc: 0.1,
   length: 1.7,
   width: 1.4,
@@ -102,18 +80,18 @@ function unitLook(role: string, damage: DamageType): Look {
   return damage === "explosive" ? ROCKET : BULLET;
 }
 
-function make(look: Look, damage: DamageType, attackTicks: number): Projectile {
-  return { ...look, damage, intervalSec: Math.max(2, attackTicks) * (TICK_MS / 1000) };
+function make(look: Look, damage: DamageType, splash = 0): Projectile {
+  return { ...look, damage, splash };
 }
 
-const FALLBACK = make(BULLET, "ballistic", 10);
+const FALLBACK = make(BULLET, "ballistic");
 
-const BY_UNIT = UNITS.map((u) => make(unitLook(u.role, u.damageType), u.damageType, u.attackTicks));
+const BY_UNIT = UNITS.map((u) => make(unitLook(u.role, u.damageType), u.damageType, u.splashRadiusM));
 
 const BY_BUILDING = BUILDINGS.map((b) => {
   const w = DEFAULT_TUNING.structureWeapons[b.id];
   if (!w) return FALLBACK;
-  return make(w.damageType === "acid" ? GLOB : BULLET, w.damageType, w.attackTicks);
+  return make(w.damageType === "acid" ? GLOB : BULLET, w.damageType);
 });
 
 export function projectileFor(type: number, def: number): Projectile {

@@ -41,6 +41,8 @@ export const UnitFlag = {
   MakesCraters: 32,
   FlattensForest: 64,
   SwimsFloods: 128,
+  /** Artillery: shells are aimed at the ground and can be dodged. */
+  Lobbed: 256,
 } as const;
 
 /** Weapon target mask. */
@@ -52,6 +54,8 @@ export interface StructureWeapon {
   attackTicks: number;
   rangeM: number;
   targets: "ground" | "air" | "both";
+  /** Metres per second; 100 when left out. */
+  shotSpeedMps?: number;
 }
 
 export interface SimTuning {
@@ -116,11 +120,25 @@ export const DEFAULT_TUNING: SimTuning = {
   structureSightM: 24,
   controlPointSightM: 24,
   structureWeapons: {
-    turret_ground: { damage: 30, damageType: "ballistic", attackTicks: 10, rangeM: 28, targets: "ground" },
-    turret_air: { damage: 40, damageType: "ballistic", attackTicks: 10, rangeM: 30, targets: "air" },
-    seed_pod: { damage: 20, damageType: "acid", attackTicks: 10, rangeM: 24, targets: "both" },
-    drop_bunker: { damage: 25, damageType: "ballistic", attackTicks: 10, rangeM: 24, targets: "both" },
-    hub: { damage: 20, damageType: "ballistic", attackTicks: 10, rangeM: 22, targets: "both" },
+    turret_ground: {
+      damage: 30,
+      damageType: "ballistic",
+      attackTicks: 10,
+      rangeM: 28,
+      targets: "ground",
+      shotSpeedMps: 120,
+    },
+    turret_air: { damage: 40, damageType: "ballistic", attackTicks: 10, rangeM: 30, targets: "air", shotSpeedMps: 160 },
+    seed_pod: { damage: 20, damageType: "acid", attackTicks: 10, rangeM: 24, targets: "both", shotSpeedMps: 60 },
+    drop_bunker: {
+      damage: 25,
+      damageType: "ballistic",
+      attackTicks: 10,
+      rangeM: 24,
+      targets: "both",
+      shotSpeedMps: 120,
+    },
+    hub: { damage: 20, damageType: "ballistic", attackTicks: 10, rangeM: 22, targets: "both", shotSpeedMps: 120 },
   },
 };
 
@@ -160,6 +178,9 @@ export interface GameContent extends ContentBundle {
 export const DEFAULT_CONTENT: GameContent = CONTENT;
 
 const q16 = (metres: number) => (metres * 65536) | 0;
+/** Metres per second to Q16.16 metres per tick. */
+const perTick = (mps: number) => Math.trunc((mps * 65536) / 20);
+const DEFAULT_SHOT_SPEED_MPS = 100;
 
 function indexOf<T extends string>(list: readonly T[], v: string, what: string): number {
   const i = (list as readonly string[]).indexOf(v);
@@ -234,7 +255,11 @@ export class CompiledContent {
   readonly uSpeed: Int32Array;
   readonly uTier: Uint8Array;
   readonly uFaction: Uint8Array;
-  readonly uFlags: Uint8Array;
+  readonly uFlags: Uint16Array;
+  /** Shot speed, Q16.16 metres per tick. */
+  readonly uShotSpeed: Int32Array;
+  /** Splash radius, Q16.16 metres. */
+  readonly uSplash: Int32Array;
   readonly uMaxAlive: Int32Array;
 
   // buildings
@@ -256,6 +281,9 @@ export class CompiledContent {
   readonly bDamageType: Uint8Array;
   readonly bAttackTicks: Int32Array;
   readonly bRange: Int32Array;
+  readonly bShotSpeed: Int32Array;
+  /** A lobbed shell is in the air at least this long, however short the range. */
+  readonly lobbedMinTicks = 16;
   readonly bTargets: Uint8Array;
 
   /** damageMatrix[type * 4 + armor] in %. */
@@ -334,7 +362,9 @@ export class CompiledContent {
     this.uSpeed = new Int32Array(nu);
     this.uTier = new Uint8Array(nu);
     this.uFaction = new Uint8Array(nu);
-    this.uFlags = new Uint8Array(nu);
+    this.uFlags = new Uint16Array(nu);
+    this.uShotSpeed = new Int32Array(nu);
+    this.uSplash = new Int32Array(nu);
     this.uMaxAlive = new Int32Array(nu);
     for (let i = 0; i < nu; i++) {
       const u = U[i];
@@ -365,6 +395,9 @@ export class CompiledContent {
       if (traits.includes("makesCraters")) f |= UnitFlag.MakesCraters;
       if (traits.includes("flattensForest")) f |= UnitFlag.FlattensForest;
       if (traits.includes("swimsFloods")) f |= UnitFlag.SwimsFloods;
+      if (u.role === "artillery") f |= UnitFlag.Lobbed;
+      this.uShotSpeed[i] = perTick(u.shotSpeedMps ?? DEFAULT_SHOT_SPEED_MPS);
+      this.uSplash[i] = q16(u.splashRadiusM ?? 0);
       this.uFlags[i] = f;
       this.uMaxAlive[i] = u.maxAlive ?? 0;
     }
@@ -387,6 +420,7 @@ export class CompiledContent {
     this.bDamageType = new Uint8Array(nb);
     this.bAttackTicks = new Int32Array(nb);
     this.bRange = new Int32Array(nb);
+    this.bShotSpeed = new Int32Array(nb);
     this.bTargets = new Uint8Array(nb);
     for (let i = 0; i < nb; i++) {
       const b = B[i];
@@ -409,6 +443,7 @@ export class CompiledContent {
         this.bDamageType[i] = indexOf(DAMAGE_TYPES, w.damageType, "damage type");
         this.bAttackTicks[i] = Math.max(1, w.attackTicks);
         this.bRange[i] = q16(w.rangeM);
+        this.bShotSpeed[i] = perTick(w.shotSpeedMps ?? DEFAULT_SHOT_SPEED_MPS);
         this.bTargets[i] = w.targets === "ground" ? 1 : w.targets === "air" ? 2 : 3;
       }
     }

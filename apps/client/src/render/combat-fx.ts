@@ -285,7 +285,7 @@ export class CombatFx {
   /** Its projectile arrives. It may have flown on into fog, where nothing is drawn. */
   hit = (shot: Projectile, x: number, y: number, z: number): void => {
     if (this.fog && !this.fog.seesPoint(x, z)) return;
-    this.sim.impact(x, y, z, shot.damage, shot.heavy);
+    this.sim.impact(x, y, z, shot.damage, shot.heavy, shot.splash);
     if (!shot.shakes || this.clock - this.lastShake < SHELL_SHAKE_GAP_S) return;
     this.lastShake = this.clock;
     this.options.onShake?.(SHELL_SHAKE, x, z);

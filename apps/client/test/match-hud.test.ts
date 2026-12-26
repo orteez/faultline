@@ -1,6 +1,5 @@
 import { POWERS, RULES } from "@faultline/content";
 import {
-  DEFAULT_TUNING,
   type MatchStateHub,
   type MatchStatePayload,
   type MatchStatePlayer,
@@ -220,7 +219,7 @@ describe("match-hud pure helpers", () => {
 
   it("formatControlSummary counts teams and computes hold countdown", () => {
     const holdTicks = RULES.win.holdTicks;
-    const late = DEFAULT_TUNING.controlWinAfterTick;
+    const late = RULES.sim.controlWinAfterTick;
     const state = makeMatchState({
       tick: late + 5000,
       holdSince: [-1, late + 4600, -1, -1, -1, -1, -1, -1],
@@ -261,6 +260,6 @@ describe("match-hud pure helpers", () => {
       0,
     );
     expect(early.holdingTeam).toBe(0);
-    expect(early.holdSec).toBe(Math.ceil((DEFAULT_TUNING.controlWinAfterTick - (4600 + holdTicks + 50)) / 20));
+    expect(early.holdSec).toBe(Math.ceil((RULES.sim.controlWinAfterTick - (4600 + holdTicks + 50)) / 20));
   });
 });

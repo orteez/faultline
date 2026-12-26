@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Multi-stage build for the Faultline Go services.
+# No cache mounts: Railway only accepts them with a service id written into the file.
 #   docker build -t faultline-relay server/                       (relay, default)
 #   docker build -t faultline-api --build-arg CMD=api server/
 ARG GO_VERSION=1.24
@@ -8,12 +9,11 @@ FROM golang:${GO_VERSION}-alpine AS build
 WORKDIR /src
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 COPY go.mod go.sum ./
-RUN --mount=type=cache,target=/go/pkg/mod go mod download
+RUN go mod download
 COPY . .
 ARG CMD=relay
 ARG VERSION=dev
-RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/server ./cmd/${CMD}
+RUN go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/server ./cmd/${CMD}
 RUN mkdir /out/data
 
 FROM gcr.io/distroless/static-debian12:nonroot

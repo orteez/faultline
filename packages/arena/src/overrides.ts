@@ -35,7 +35,13 @@ type OptionalFields<T> = Record<OptionalKey<T>, true>;
 
 /** Optional fields may be absent from the base content, so they are listed here to stay patchable. */
 const OPTIONAL_FIELDS = {
-  units: { canTerraform: true, maxAlive: true, traits: true } satisfies OptionalFields<UnitDef>,
+  units: {
+    canTerraform: true,
+    maxAlive: true,
+    traits: true,
+    shotSpeedMps: true,
+    splashRadiusM: true,
+  } satisfies OptionalFields<UnitDef>,
   buildings: {
     supplyPerSecond: true,
     powerTier: true,

@@ -29,6 +29,7 @@ import { ArmorClass, TargetMask, UnitFlag } from "./game-content.ts";
 import { cellsInSquare, chunkOfCell, edgePassable } from "./heightfield.ts";
 import { moveClassOfArmor } from "./pathing/classes.ts";
 import { DIR_X, DIR_Y } from "./pathing/local.ts";
+import { launch, projectilesLand } from "./projectiles.ts";
 import { NO_REGION } from "./regions.ts";
 import { shapeCells } from "./shapes.ts";
 import type { Sim } from "./sim.ts";
@@ -37,7 +38,6 @@ import { CellFlag, isBlockingTerrain, TERRAIN_NAMES, TerrainType } from "./terra
 
 /** Structures are a lower-priority target than units at equal distance (≈ 16 m handicap). */
 const STRUCTURE_PENALTY = (16 * 65536) ** 2;
-const EXPLOSIVE = 1;
 const STUCK_LIMIT = 40;
 
 function cellOf(sim: Sim, id: number): number {
@@ -184,7 +184,7 @@ function grantKillLp(sim: Sim, p: number, value: number): void {
 const VET_THRESHOLDS: readonly [number, number, number] = [200, 500, 1000];
 const TUNNEL_RADIUS_SQ = (4 * 65536) ** 2;
 
-function grantUnitXp(sim: Sim, id: number, baseXp: number): void {
+export function grantUnitXp(sim: Sim, id: number, baseXp: number): void {
   const e = sim.world.entities;
   const c = sim.content;
   const p = e.owner[id];
@@ -383,23 +383,15 @@ function acquire(sim: Sim, id: number, radius: number, mask: number): number {
   return best;
 }
 
-/** Ground units standing in forest are in cover against weapons. Aircraft and structures are not. */
-function inForestCover(sim: Sim, id: number): boolean {
-  return (
-    (sim.content.uFlags[sim.world.entities.def[id]] & UnitFlag.Flying) === 0 &&
-    sim.world.terrain[cellOf(sim, id)] === TerrainType.Forest
-  );
-}
-
 export function combatSystem(sim: Sim): void {
   const w = sim.world;
   const e = w.entities;
   const c = sim.content;
-  const P = sim.players;
   const tick = sim.tick;
   const W = w.width;
   const heights = w.heights;
   sim.grid.rebuild(e);
+  projectilesLand(sim);
   const hw = e.highWater;
   for (let id = 0; id < hw; id++) {
     if (!e.alive[id]) continue;
@@ -488,42 +480,15 @@ export function combatSystem(sim: Sim): void {
       e.engaged[id] = 1;
       if (tick < e.cooldown[id]) continue;
       e.cooldown[id] = tick + atk;
-      const tIsUnit = e.isUnit(t);
-      const tNeutral = e.team[t] === NEUTRAL_PLAYER;
-      const armor = tIsUnit ? c.uArmor[e.def[t]] : ArmorClass.Structure;
-      let d = Math.trunc((dmg * c.matrix[dtype * 4 + armor]) / 100);
-      if (isUnit && e.statusUntil[base + StatusSlot.DamageBuff] > tick)
-        d += Math.trunc((d * e.statusMag[base + StatusSlot.DamageBuff]) / 100);
-      if (isUnit && e.vetRank[id] > 0) d += Math.trunc((d * e.vetRank[id] * 10) / 100);
-      if (dtype === EXPLOSIVE && armor === ArmorClass.Structure) {
-        const leader = P.leader[e.owner[id]];
-        if (leader >= 0) d += Math.trunc((d * c.lExplosiveStructurePct[leader]) / 100);
-      }
-      // Terrain takes its share of what is left, one after the other: high ground, then forest cover.
-      if (myH < tH) d -= Math.trunc((d * c.hgDamageReductionPct) / 100);
-      if (tIsUnit && inForestCover(sim, t)) d -= Math.trunc((d * c.forestCoverPct) / 100);
-      if (tIsUnit && e.burrowed[t] !== 0) d -= Math.trunc((d * 20) / 100);
-      const finalDmg = Math.max(d, 1);
-      damageEntity(sim, t, finalDmg, e.owner[id], dtype, isUnit ? def : -1);
-      const targetKilled = !e.alive[t];
-      if (isUnit && e.alive[id] && !tNeutral) {
-        grantUnitXp(sim, id, finalDmg + (targetKilled ? 100 : 0));
-      }
-      if (
-        isUnit &&
-        (c.uFlags[def] & UnitFlag.MakesCraters) !== 0 &&
-        (!tIsUnit || (c.uFlags[e.def[t]] & UnitFlag.Flying) === 0) &&
-        sim.rngs.combat.chance(1, 4)
-      ) {
-        const tCell = (e.posY[t] >> CELL_POS_SHIFT) * W + (e.posX[t] >> CELL_POS_SHIFT);
-        applyTerraform(w, [tCell], -1, { player: NEUTRAL_PLAYER, charge: false });
-        // A shell that lands beside crystal shatters it: nothing can stand on the crystal itself.
-        breakCrystals(sim, cellsInSquare(w, tCell % W, (tCell / W) | 0, 1), e.owner[id]);
-      }
-      if (targetKilled) {
-        e.target[id] = NO_ENTITY;
-        e.engaged[id] = 0;
-      }
+      let speed: number;
+      let splash = 0;
+      let lobbed = false;
+      if (isUnit) {
+        speed = c.uShotSpeed[def];
+        splash = c.uSplash[def];
+        lobbed = (c.uFlags[def] & UnitFlag.Lobbed) !== 0;
+      } else speed = c.bShotSpeed[def];
+      launch(sim, id, t, dmg, dtype, speed, splash, lobbed);
       continue;
     }
     e.engaged[id] = 0;

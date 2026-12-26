@@ -434,7 +434,7 @@ export class CombatFxSim {
   }
 
   /** A shot landed at (x, y, z). Explosive and artillery hits burst wider. */
-  impact(x: number, y: number, z: number, type: DamageType, heavy: boolean): void {
+  impact(x: number, y: number, z: number, type: DamageType, heavy: boolean, splash = 0): void {
     const c = HIT_COLORS[type];
     const big = heavy || type === "explosive";
     const calm = this.reducedMotion;
@@ -456,7 +456,8 @@ export class CombatFxSim {
       s.drag = 2;
       this.emit(this.smoke, x, y, z, R * (0.35 + this.rand() * 0.25), 0.55 + this.rand() * 0.3, this.dustColor, alpha);
     }
-    this.emit(this.ring, x, y - 0.7, z, R * 1.7, 0.28, c.glow, calm ? 0.25 : 0.55);
+    // A burst's ring is as wide as what it hurts.
+    this.emit(this.ring, x, y - 0.7, z, Math.max(R * 1.7, splash), 0.28, c.glow, calm ? 0.25 : 0.55);
   }
 
   /** A moving ground vehicle kicked up dust at (x, y, z), travelling along (dx, dz). */
