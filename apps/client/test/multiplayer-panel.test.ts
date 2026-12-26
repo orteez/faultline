@@ -613,7 +613,7 @@ describe("formatDisasterBanner", () => {
   it("promises a loss of sight from a sandstorm only with fog of war", () => {
     const storm = scene({ id: "sandstorm", name: "Sandstorm / blizzard", stage: "lasting", seconds: 32 });
     expect(formatDisasterBanner(storm, true)).toMatchObject({
-      title: "Sandstorm · 32 s",
+      title: "Sandstorm / blizzard · 32 s",
       effect: "Sight halved, aircraft slowed",
     });
     expect(formatDisasterBanner(storm, false).effect).toBe("Aircraft slowed");

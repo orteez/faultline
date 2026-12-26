@@ -119,7 +119,7 @@ therefore counts as struck,** without waiting for it.
 | First 1 s after the strike | fades out | steady | "Struck: Earthquake" |
 | Flood, until the water goes | none: the water shows itself | steady | "Flood · 41 s" and its effect |
 | Volcano, until it rises | none | steady | "Lava has set · 30 s": "Ground locked, then rises" |
-| Sandstorm, until it ends | none | frame, steady | "Sandstorm · 32 s" and its effect |
+| Sandstorm, until it ends | none | frame, steady | "Sandstorm / blizzard · 32 s" and its effect |
 | Earthquake and meteor, after 1 s | none: no danger is left | none | hidden after 3 s |
 
 | Disaster | Effect line |

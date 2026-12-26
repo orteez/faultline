@@ -20,7 +20,6 @@ const STYLE_ELEMENT_ID = "fl-disaster-banner-style";
 const LASTING_TITLES: Readonly<Record<string, string>> = {
   flash_flood: "Flood",
   volcano: "Lava has set",
-  sandstorm: "Sandstorm",
 };
 
 function effectLine(scene: DisasterScene, fog: boolean): string {
