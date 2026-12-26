@@ -42,7 +42,7 @@ export class CoverHint {
     el.id = "cover-hint";
     Object.assign(el.style, {
       position: "fixed",
-      bottom: "44px",
+      bottom: "80px",
       left: "50%",
       transform: "translateX(-50%)",
       zIndex: "19",
