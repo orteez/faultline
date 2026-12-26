@@ -144,6 +144,7 @@ export interface ContentRules {
     readonly highGroundVisionBonusPct: number;
     readonly waterSlowPct: number;
     readonly mudSlowPct: number;
+    readonly forestCoverPct: number;
   };
   win: { readonly controlPointsToHold: number; readonly controlPointsTotal: number; readonly holdTicks: number };
   /** Optional sim tuning overrides (see SimTuning). */
@@ -289,6 +290,7 @@ export class CompiledContent {
   readonly hgDamageReductionPct: number;
   readonly waterSlowPct: number;
   readonly mudSlowPct: number;
+  readonly forestCoverPct: number;
   readonly cpToHold: number;
   readonly holdTicks: number;
   readonly hubDef: number;
@@ -507,6 +509,7 @@ export class CompiledContent {
     this.hgDamageReductionPct = r.terrain.highGroundDamageReductionPct;
     this.waterSlowPct = r.terrain.waterSlowPct;
     this.mudSlowPct = r.terrain.mudSlowPct;
+    this.forestCoverPct = r.terrain.forestCoverPct;
     this.cpToHold = r.win.controlPointsToHold;
     this.holdTicks = r.win.holdTicks;
     this.anchorCells = Math.ceil(r.terrain.anchorRadiusM / 2);

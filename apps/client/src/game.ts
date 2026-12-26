@@ -78,6 +78,7 @@ import { ReplayStore } from "./replay/replay-store.ts";
 import type { SimClient, WorldInfo } from "./sim-client.ts";
 import { TelemetryLogger } from "./telemetry/telemetry.ts";
 import { CELL_SIZE, LEVEL_HEIGHT, makeTerrainPalette, type TerrainView } from "./terrain-mesh.ts";
+import { CoverHint, unitsInCover } from "./ui/cover-hint.ts";
 import { DisasterBanner } from "./ui/disaster-banner.ts";
 import { MatchHud, type MatchMode } from "./ui/match-hud.ts";
 import { Minimap } from "./ui/minimap.ts";
@@ -719,6 +720,7 @@ export async function startGame(
   });
 
   const disasterBanner = new DisasterBanner(fogRule);
+  const coverHint = new CoverHint();
   const multiplayerPanel = new MultiplayerPanel({
     defaultRelayUrl: "ws://localhost:8080/ws",
     inMatch: Boolean(relay),
@@ -1233,6 +1235,7 @@ export async function startGame(
     units.viewDistance = rts.distance;
     units.update(shown, interp, groundAt, dt);
     healthBars.update(shown, interp, groundAt, input.selection, camera.quaternion, units.tops);
+    coverHint.update(unitsInCover(shown, new Set(input.selection.ids), sim.terrain, info.width));
     combatVfx.update(dt, shown, interp, groundAt, shownState, settings.teamPalette);
     combatFx.update({
       dt,

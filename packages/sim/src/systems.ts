@@ -354,6 +354,14 @@ function acquire(sim: Sim, id: number, radius: number, mask: number): number {
   return best;
 }
 
+/** Ground units standing in forest are in cover against weapons. Aircraft and structures are not. */
+function inForestCover(sim: Sim, id: number): boolean {
+  return (
+    (sim.content.uFlags[sim.world.entities.def[id]] & UnitFlag.Flying) === 0 &&
+    sim.world.terrain[cellOf(sim, id)] === TerrainType.Forest
+  );
+}
+
 export function combatSystem(sim: Sim): void {
   const w = sim.world;
   const e = w.entities;
@@ -461,7 +469,9 @@ export function combatSystem(sim: Sim): void {
         const leader = P.leader[e.owner[id]];
         if (leader >= 0) d += Math.trunc((d * c.lExplosiveStructurePct[leader]) / 100);
       }
+      // Terrain takes its share of what is left, one after the other: high ground, then forest cover.
       if (myH < tH) d -= Math.trunc((d * c.hgDamageReductionPct) / 100);
+      if (tIsUnit && inForestCover(sim, t)) d -= Math.trunc((d * c.forestCoverPct) / 100);
       if (tIsUnit && e.burrowed[t] !== 0) d -= Math.trunc((d * 20) / 100);
       const finalDmg = Math.max(d, 1);
       damageEntity(sim, t, finalDmg, e.owner[id], dtype, isUnit ? def : -1);
