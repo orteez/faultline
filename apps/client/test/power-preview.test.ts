@@ -416,7 +416,8 @@ describe("PowerAimController and PowerPreviewRenderer", () => {
     expect(ctrl.isDragging).toBe(true);
     ctrl.hover([15, 30], 31, 61);
     const intent = ctrl.pointerUp(0, 31, 61, opts);
-    expect(intent).toMatchObject({ slot: 0, cx: 15, cy: 15, cx2: 15, cy2: 30 });
+    const expectedCy2 = 15 + Math.round(extractPowerGeometry(airstrike).lengthM / 2);
+    expect(intent).toMatchObject({ slot: 0, cx: 15, cy: 15, cx2: 15, cy2: expectedCy2 });
     expect(ctrl.isArmed).toBe(false);
     expect(ctrl.isDragging).toBe(false);
 
