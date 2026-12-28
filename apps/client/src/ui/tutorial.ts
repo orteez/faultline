@@ -4,6 +4,7 @@
  */
 import { UI } from "@faultline/art-tokens";
 import type { KeyValueStore } from "../input/keybinds.ts";
+import { TOP_STACK_ORDER, topStack } from "./top-stack.ts";
 
 export type TutorialStepId = "select" | "move" | "build" | "train" | "terraform" | "power";
 
@@ -131,17 +132,14 @@ export class TutorialGuide {
     root.setAttribute("role", "status");
     root.setAttribute("aria-live", "polite");
     Object.assign(root.style, {
-      position: "fixed",
-      top: "50px",
-      left: "50%",
-      transform: "translateX(-50%)",
-      zIndex: "22",
+      order: TOP_STACK_ORDER.tutorial,
       display: "none",
       alignItems: "center",
       gap: "10px",
       maxWidth: "min(640px, calc(100vw - 32px))",
+      boxSizing: "border-box",
       padding: "6px 12px",
-      borderRadius: "999px",
+      borderRadius: "18px",
       background: "rgb(20 26 42 / 90%)",
       border: `1px solid ${UI.panelBorder}`,
       boxShadow: "0 8px 24px rgb(0 0 0 / 35%)",
@@ -169,9 +167,8 @@ export class TutorialGuide {
     Object.assign(text.style, {
       color: UI.text,
       fontWeight: "500",
-      whiteSpace: "nowrap",
-      overflow: "hidden",
-      textOverflow: "ellipsis",
+      // A hint is the whole lesson: on a narrow screen it wraps rather than being cut off.
+      minWidth: "0",
     });
 
     const dismissBtn = document.createElement("button");
@@ -194,7 +191,7 @@ export class TutorialGuide {
     });
 
     root.append(badge, text, dismissBtn);
-    document.body.appendChild(root);
+    topStack().appendChild(root);
 
     this.root = root;
     this.badge = badge;

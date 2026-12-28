@@ -247,3 +247,41 @@ describe("SimClient worker errors (ADR-0036 §3)", () => {
     ]);
   });
 });
+
+describe("SimClient menu holds", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("pauses while a menu is open and goes back to what was there before", () => {
+    const fake = new InProcessWorker();
+    const client = new SimClient({ seed: 1 }, 0, { worker: fake as unknown as Worker, forceTransfer: true });
+    let now = 0;
+    const advance = (ticks: number): number => {
+      const before = client.cur[0] ?? 0;
+      now += ticks * TICK_MS;
+      fake.runUntil(now);
+      return (client.cur[0] ?? 0) - before;
+    };
+    expect(advance(20)).toBeGreaterThan(0);
+
+    client.setHold("setup", true);
+    expect(advance(20)).toBe(0);
+    // Two menus: the clock waits for the last one.
+    client.setHold("settings", true);
+    client.setHold("setup", false);
+    expect(advance(20)).toBe(0);
+    // Play (the start card) does not run the match behind a menu.
+    client.setRunning(true);
+    expect(advance(20)).toBe(0);
+    client.setHold("settings", false);
+    expect(advance(20)).toBeGreaterThan(0);
+
+    // A match that was paused stays paused.
+    client.setRunning(false);
+    client.setHold("setup", true);
+    client.setHold("setup", false);
+    expect(advance(20)).toBe(0);
+    client.dispose();
+  });
+});

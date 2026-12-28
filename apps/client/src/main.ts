@@ -14,6 +14,7 @@ import type { RelayClient } from "./net/relay-client.ts";
 import { DEFAULT_API_URL, DEFAULT_RELAY_URL } from "./net/server-urls.ts";
 import { parseTimeParam } from "./replay/client-replay.ts";
 import type { ReplayMatch } from "./replay/flr.ts";
+import { resolveSeed } from "./seed.ts";
 import { createSimWorker, SimClient, type WorldInfo } from "./sim-client.ts";
 import { type LoadedMap, matchConfig, proposeDescriptor } from "./sim-config.ts";
 import { joinStateText, showBootText } from "./ui/boot-screen.ts";
@@ -56,8 +57,7 @@ const hud = document.getElementById("hud") as HTMLElement;
 const boot = document.getElementById("boot") as HTMLElement;
 
 const params = new URLSearchParams(location.search);
-const seed = Number.parseInt(params.get("seed") ?? "", 10);
-const resolvedSeed = Number.isFinite(seed) ? seed >>> 0 : 20261216;
+const resolvedSeed = resolveSeed(params);
 const benchParam = params.get("bench");
 const isBenchUnits300 = benchParam === "units300";
 const isReplayMode = params.get("replay") === "1";
