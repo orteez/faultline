@@ -143,12 +143,19 @@ export const HARD: Profile = {
   powerFrom: 0,
 };
 
-/** Brutal: Hard with a third base and a harder-hitting second front. */
+/**
+ * Brutal: Hard that expands at once, masses for one push instead of splitting off cappers and
+ * leans harder on artillery and aircraft.
+ */
 export const BRUTAL: Profile = {
   ...HARD,
   think: 4,
-  // A bigger army in the field before it pays for a base.
-  expandAt: 1500,
+  // Saves for the second base as soon as the build order is done. Waiting for a big army first
+  // (1500, once) left Brutal a base behind Hard and lost it most games.
+  expandAt: 400,
+  // Small parties sent after points die one at a time; the army takes points together.
+  cappers: 0,
+  aircraft: 2.5,
   retreatAt: 1.4,
   maxHubs: 3,
   attackValue: 3000,

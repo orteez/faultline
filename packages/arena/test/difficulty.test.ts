@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { CONTENT } from "@faultline/content";
 import { Rng } from "@faultline/fixed";
 import { CommandKind } from "@faultline/protocol";
@@ -5,6 +6,7 @@ import { EntityType, Sim, TerrainType } from "@faultline/sim";
 import { describe, expect, it } from "vitest";
 import { hasEffectAt } from "../src/bots/common.ts";
 import { BOT_NAMES, BOTS, type BotContext, DIFFICULTY_NAMES, getBot } from "../src/bots/index.ts";
+import { loadMap } from "../src/maps.ts";
 import { createMatchSim, runMatch } from "../src/match.ts";
 import { BotView } from "../src/view.ts";
 
@@ -209,4 +211,35 @@ describe("AI difficulty ladder (easy, normal, hard, brutal)", () => {
     }
     expect(wins).toBeGreaterThanOrEqual(8);
   }, 30_000);
+
+  // Brutal once lost these maps to Hard: it waited for a large army before saving for its second base.
+  it.each(["sunlit-canyon", "snow-ridge"])(
+    "brutal beats hard >= 8/12 on %s",
+    async (name) => {
+      const map = fileURLToPath(new URL(`../../../maps/${name}.fmap`, import.meta.url));
+      await loadMap(map);
+      let wins = 0;
+      for (const [first, second] of [
+        ["terra", "sylva"],
+        ["rook", "kade"],
+        ["mara", "vex"],
+      ]) {
+        for (const seed of [5001, 5002]) {
+          for (const brutalSlot of [0, 1]) {
+            const r = runMatch({
+              seed,
+              map,
+              players: [
+                { leader: first, bot: brutalSlot === 0 ? "brutal" : "hard" },
+                { leader: second, bot: brutalSlot === 1 ? "brutal" : "hard" },
+              ],
+            });
+            if (r.winner === brutalSlot) wins++;
+          }
+        }
+      }
+      expect(wins).toBeGreaterThanOrEqual(8);
+    },
+    60_000,
+  );
 });
