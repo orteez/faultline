@@ -12,7 +12,7 @@ import type { SimMap } from "@faultline/sim";
 
 /** The subset of a FaultlineMap the arena needs (structural; avoids a compile-time dependency). */
 export interface FaultlineMapLike {
-  meta: { id: string; players: number };
+  meta: { id: string; players: number; biome?: string };
   width: number;
   height: number;
   heights: Uint8Array;
@@ -31,6 +31,8 @@ export interface LoadedMap {
   id: string;
   path: string;
   hash: number | null;
+  /** The map's `meta.biome`. */
+  biome?: string;
   sim: SimMap;
 }
 
@@ -90,6 +92,7 @@ export async function loadMap(path: string): Promise<LoadedMap> {
     id: m.meta.id,
     path: abs,
     hash: mod.mapHash ? mod.mapHash(m) >>> 0 : null,
+    biome: m.meta.biome,
     sim: simMapFromFaultlineMap(m),
   };
   cache.set(abs, loaded);

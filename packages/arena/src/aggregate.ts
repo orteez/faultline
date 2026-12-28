@@ -78,6 +78,8 @@ export interface Aggregate {
   perf: { totalWallMs: number; totalTicks: number; ticksPerSec: number };
   simVersion: number[];
   contentVersions: number[];
+  /** Disaster modes the matches were played with (results without the field count as "off"). */
+  disasters: string[];
 }
 
 export function distribution(xs: readonly number[]): Distribution {
@@ -138,10 +140,12 @@ export function aggregate(results: readonly MatchResult[]): Aggregate {
   let ticks = 0;
   const simVersions = new Set<number>();
   const contentVersions = new Set<number>();
+  const disasters = new Set<string>();
 
   for (const r of results) {
     simVersions.add(r.simVersion);
     contentVersions.add(r.contentVersion);
+    disasters.add(r.disasters ?? "off");
     reasons[r.reason] = (reasons[r.reason] ?? 0) + 1;
     durations.push(r.simSeconds);
     wall += r.wallMs;
@@ -249,6 +253,7 @@ export function aggregate(results: readonly MatchResult[]): Aggregate {
     },
     simVersion: [...simVersions].sort(),
     contentVersions: [...contentVersions].sort((a, b) => a - b),
+    disasters: [...disasters].sort(),
   };
 }
 

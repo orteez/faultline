@@ -34,6 +34,7 @@ sim bench   [--matches N] [--workers N]
 
 common: --json  --out <file>  --override path=value (repeatable)  --max-ticks N  --fog
         --map procedural|<file.fmap|file.json>  --seed-start N  --bot-interval N
+        --disasters off|light|chaos
 ```
 
 - **Leaders** are `terra`, `rook` and `kade` (Vanguard) and `sylva`, `mara` and `vex` (Verdant).
@@ -41,6 +42,9 @@ common: --json  --out <file>  --override path=value (repeatable)  --max-ticks N 
   JSON build order.
 - **Lists**: a single entry plays a mirror. Several entries play every ordered pair, so both slots get covered;
   `--mirrors` adds the a-vs-a games.
+- **Disasters** are `off` unless asked for, while the client's local matches default to `light`. A file map's biome
+  limits which disasters strike, as in the client. No bot reads disaster warnings or moves out of the way. With
+  `compare --base`, the ref must support the flag.
 - **Overrides** use a dotted path into the content. Id-keyed tables accept the full id or a unique suffix:
   `units.vg_hammer_tank.hp=300`, `units.hammer_tank.hp=300`, `rules.startingSupply=600`,
   `rules.sim.controlWinAfterTick=9000` (sim tuning, see `SimTuning` in `@faultline/sim`). Values must stay integers
@@ -122,6 +126,7 @@ as a power's `effects` are replaced whole, and keys inside them are not checked.
 | `map`                        | `"procedural"` \| path               | `"procedural"` | A `.fmap` or `.json` FaultlineMap                                         |
 | `players`                    | `{leader, bot, botParams?, team?}[]` | —              | 2+ players. Teams default to 0/1 in 1v1 and to `slot % 2` for even counts |
 | `maxTicks`                   | int                                  | 18000          | When reached, the match ends as a draw (`reason: "timeout"`)              |
+| `disasters`                  | `"off"` \| `"light"` \| `"chaos"`    | `"off"`        | Dynamic disasters. Stored in replays                                      |
 | `contentOverrides`           | deep partial content                 | —              | e.g. `{ "units": { "hammer_tank": { "hp": 300 } } }`                      |
 | `recordReplay` / `hashEvery` | bool / int                           | false / 0      | Command log / periodic state hashes. Hashing is off unless asked for      |
 | `botInterval` / `inputDelay` | int                                  | 10 / 3         | Bot think period and lockstep scheduling delay, in ticks                  |
@@ -132,6 +137,7 @@ as a power's `effects` are replaced whole, and keys inside them are not checked.
 
 - `winner` (team or `null` for a draw), `winners` (slots), `winnerLeaders`, `reason` (`elimination` | `control` |
   `timeout`)
+- `disasters`: the mode played. `aggregate.disasters` lists the modes in a batch
 - `endTick`, `simSeconds`, `wallMs`, `ticksPerSec`, `finalHash`, `hashes?`, `firstFightSec`
 - `stats[]`, one per slot:
   - `supplyEarned`, `supplySpent`, `finalSupply`, `finalPop`, `kills`

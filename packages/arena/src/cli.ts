@@ -9,7 +9,8 @@
  *   sim bench   [--matches N] [--workers N]
  *
  * Common: --json (machine-readable stdout), --out file, --override path=value (repeatable),
- * --max-ticks N, --map procedural|path, --seed-start N, --fog (team fog of war, ADR-0033).
+ * --max-ticks N, --map procedural|path, --seed-start N, --fog (team fog of war, ADR-0033),
+ * --disasters off|light|chaos (default off).
  */
 import { execFileSync } from "node:child_process";
 import {
@@ -32,7 +33,14 @@ import { runBatch } from "./batch.ts";
 import { BOT_NAMES, type BotParams } from "./bots/index.ts";
 import { compare, readResults } from "./compare.ts";
 import { prepareMaps } from "./maps.ts";
-import { DEFAULT_MAX_TICKS, type MatchResult, type MatchSpec, type PlayerSpec, runMatch } from "./match.ts";
+import {
+  DEFAULT_MAX_TICKS,
+  type MatchResult,
+  type MatchSpec,
+  type PlayerSpec,
+  parseDisasters,
+  runMatch,
+} from "./match.ts";
 import { type ContentPatch, mergePatches, parseOverride, parseSweepParam } from "./overrides.ts";
 import { type SweepResult, sweep } from "./sweep.ts";
 
@@ -131,6 +139,7 @@ function common(a: Args): Omit<MatchSpec, "seed" | "players"> {
     maxTicks: intFlag(a, "max-ticks", DEFAULT_MAX_TICKS),
     contentOverrides: overrides(a),
     fog: flag(a, "fog") === "true" ? true : undefined,
+    disasters: flag(a, "disasters") === undefined ? undefined : parseDisasters(flag(a, "disasters") as string),
     botInterval: flag(a, "bot-interval") ? intFlag(a, "bot-interval", 10) : undefined,
   };
 }
@@ -182,7 +191,7 @@ function winTable(title: string, m: Record<string, WinRecord>): string {
 export function formatAggregate(a: Aggregate): string {
   const lines: string[] = [];
   lines.push(
-    `${a.matches} matches · decisive ${a.decisive} · draws ${pct(a.draws.p)} ${ci(a.draws)} · reasons ${JSON.stringify(a.reasons)}`,
+    `${a.matches} matches · disasters ${a.disasters.join("+")} · decisive ${a.decisive} · draws ${pct(a.draws.p)} ${ci(a.draws)} · reasons ${JSON.stringify(a.reasons)}`,
   );
   lines.push(
     `duration mean ${mmss(a.durationSec.mean)} median ${mmss(a.durationSec.median)} (p10 ${mmss(a.durationSec.p10)}, p90 ${mmss(a.durationSec.p90)}) · on 12–15 min target ${pct(a.pacing.withinTarget.p)} (shorter ${a.pacing.shorter}, longer/timeout ${a.pacing.longer})`,
@@ -212,7 +221,7 @@ export function formatAggregate(a: Aggregate): string {
 
 function formatMatch(r: MatchResult): string {
   const lines = [
-    `seed ${r.seed} · ${r.map} · ${r.players.map((p) => `${p.leader}/${p.bot}`).join(" vs ")}`,
+    `seed ${r.seed} · ${r.map} · disasters ${r.disasters} · ${r.players.map((p) => `${p.leader}/${p.bot}`).join(" vs ")}`,
     `${r.winner === null ? "DRAW" : `team ${r.winner} wins (${r.winnerLeaders.join(", ")})`} by ${r.reason} at ${mmss(r.simSeconds)} · first fight ${r.firstFightSec ?? "-"}s`,
     `${r.endTick} ticks in ${r.wallMs} ms → ${r.ticksPerSec} ticks/s · hash ${r.finalHash.toString(16)} · sim v${r.simVersion} content ${r.contentVersion.toString(16)}`,
     "",
@@ -282,6 +291,7 @@ const HELP = `fl-sim — Faultline headless arena (SIM_VERSION ${SIM_VERSION})
 --games N is an alias of --seeds N (seeds per matchup).
 common flags: --json  --out <file>  --override path=value (repeatable)  --max-ticks N  --fog
               --map procedural|<file.fmap|file.json>  --seed-start N  --bot-interval N
+              --disasters off|light|chaos (default off)
 leaders: ${LEADER_IDS.join(", ")}
 bots:    ${BOT_NAMES.join(", ")}   (scripted:<build-order.json>)
 overrides: units.vg_hammer_tank.hp=300 · units.hammer_tank.hp=300 (unique suffix) · rules.startingSupply=600
@@ -415,6 +425,10 @@ async function baseAndHead(a: Args, ref: string, io: CliIO): Promise<[MatchResul
       },
     );
     const base = readResults(baseOut);
+    // A ref from before --disasters ignores the flag, which would pass off vs. on as a code change.
+    const mode = common(a).disasters ?? "off";
+    if (base.some((r) => (r.disasters ?? "off") !== mode))
+      throw new Error(`${ref} does not support --disasters ${mode}; compare two "batch --out" files instead`);
     io.err("running batch on the working tree ...");
     const head = await runBatch(batchSpecs(a), {
       workers: intFlag(a, "workers", availableParallelism()),
