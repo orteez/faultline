@@ -160,12 +160,12 @@ It lists the metrics with p < 0.05 in `significant`.
 `easy`, `normal`, `hard` and `brutal` are what players face. They are one brain (`bots/difficulty.ts`) with four
 profiles (`bots/profiles.ts`), on the same information and economy: none gets extra supply or sight.
 
-| Bot      | What it does                                                                                             |
-| -------- | -------------------------------------------------------------------------------------------------------- |
-| `easy`   | One base, tier 1 infantry, leaves control points alone, first wave at 5 min, rare powers                 |
-| `normal` | Two bases, counters your army, holds and retakes points, falls back from lost fights, one more Dozer     |
-| `hard`   | `normal` plus tier 3, gunships, a second group from the side, more artillery and powers as soon as ready |
-| `brutal` | `hard` with far more artillery, a bigger army before it expands and an earlier fallback from a bad fight |
+| Bot      | What it does                                                                                                                 |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `easy`   | One base, tier 1 infantry, leaves control points alone, first wave at 5 min, rare powers                                     |
+| `normal` | Two bases, counters your army, holds and retakes points, falls back from lost fights, one more Dozer                         |
+| `hard`   | `normal` plus tier 3, gunships, a second group from the side, more artillery and powers as soon as ready                     |
+| `brutal` | `hard` that saves for its second base at once, attacks without splitting off cappers, and fields more artillery and aircraft |
 
 A single knob can be overridden to measure it: `botParams: { profile: { retreatAt: 0 } }`.
 
