@@ -1,7 +1,7 @@
 /**
  * Tells the player when selected troops stand in forest cover or carry active tactical traits/statuses
- * (Dug-In entrenchment, Corroded armor debuff, Concussive slow). There is no selection panel, so this
- * one line above the command card summarizes what is active on the selection.
+ * (Dug-In entrenchment, Corroded armor debuff, Concussive slow). Stacked cleanly above the bottom-center
+ * selection & control-group bar (`SelectionBar`) so status indicators never overlap.
  */
 import { UI } from "@faultline/art-tokens";
 import { RULES, UNITS } from "@faultline/content";
@@ -90,7 +90,7 @@ export class CoverHint {
     el.id = "cover-hint";
     Object.assign(el.style, {
       position: "fixed",
-      bottom: "80px",
+      bottom: "118px",
       left: "50%",
       transform: "translateX(-50%)",
       zIndex: "19",
@@ -106,6 +106,10 @@ export class CoverHint {
     });
     document.body.appendChild(el);
     this.el = el;
+  }
+
+  get element(): HTMLElement | null {
+    return this.el;
   }
 
   update(count: number): void {

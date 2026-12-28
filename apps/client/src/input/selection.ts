@@ -184,6 +184,8 @@ export class Selection {
   private list: number[] = [];
   /** Bumped on every change (renderers can skip work when unchanged). */
   version = 0;
+  /** Optional listener invoked synchronously whenever selection membership changes. */
+  onChange: (() => void) | null = null;
 
   get ids(): readonly number[] {
     return this.list;
@@ -200,8 +202,14 @@ export class Selection {
   set(ids: readonly number[]): void {
     for (const id of this.list) this.member[id] = 0;
     this.list = [];
-    this.addAll(ids);
+    for (const id of ids) {
+      if (id < 0 || id >= MAX_ENTITIES || this.member[id]) continue;
+      this.member[id] = 1;
+      this.list.push(id);
+    }
+    this.list.sort((a, b) => a - b);
     this.version++;
+    this.onChange?.();
   }
 
   clear(): void {
@@ -219,6 +227,7 @@ export class Selection {
     if (changed) {
       this.list.sort((a, b) => a - b);
       this.version++;
+      this.onChange?.();
     }
   }
 
@@ -242,6 +251,7 @@ export class Selection {
     if (next.length !== this.list.length) {
       this.list = next;
       this.version++;
+      this.onChange?.();
     }
   }
 }
