@@ -1,0 +1,1 @@
+export{r as loadStarterMap}from"./map-loader-BNp3UGB7.js";
