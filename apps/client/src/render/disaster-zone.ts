@@ -192,6 +192,8 @@ export interface DisasterScene {
   /** False while the match stands still (paused or stalled). */
   moving: boolean;
   banner: boolean;
+  /** Posted cell endpoints of the disaster (center for circles, endpoints for lines). */
+  at?: DisasterPlace;
 }
 
 /** Follows the posted disaster from frame to frame, working out the zone again only when it can have changed. */
@@ -281,6 +283,7 @@ export class DisasterTracker {
       pulse: warning && !reducedMotion ? 0.5 - 0.5 * Math.cos((this.pulseMs / 1000) * Math.PI * 2) : 0,
       moving,
       banner: stage !== "over" || elapsed < BANNER_AFTER_TICKS,
+      at: { cx: d.cx, cy: d.cy, cx2: d.cx2, cy2: d.cy2 },
     };
   }
 }

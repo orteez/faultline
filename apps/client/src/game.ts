@@ -47,6 +47,7 @@ import { PerfHud } from "./perf/perf-hud.ts";
 import { CombatFx } from "./render/combat-fx.ts";
 import { CombatVfx, impactLift } from "./render/combat-vfx.ts";
 import { DisasterOverlay } from "./render/disaster-overlay.ts";
+import { attenuateDisasterRumble, DisasterVfx } from "./render/disaster-vfx.ts";
 import { DisasterTracker } from "./render/disaster-zone.ts";
 import { HealthBars } from "./render/health-bars.ts";
 import { EntityInterpolator, SnapshotHistory, TickClock } from "./render/interpolation.ts";
@@ -144,6 +145,7 @@ const AUTO_WINDOW_FRAMES = 120;
 
 export interface GameHandle {
   backend: string;
+  dispose?: () => void;
 }
 
 async function createRenderer(canvas: HTMLCanvasElement): Promise<{ renderer: WebGPURenderer; backend: string }> {
@@ -503,6 +505,23 @@ export async function startGame(
     height: info.height,
     heights: terrain.shownHeights,
   });
+  const disasterVfx = new DisasterVfx(scene, {
+    width: info.width,
+    height: info.height,
+    camera,
+    onRumble: (intensity, x, z) => {
+      const kick = attenuateDisasterRumble(
+        intensity,
+        x,
+        z,
+        rts.targetX,
+        rts.targetZ,
+        rts.distance,
+        rts.settings.reducedMotion,
+      );
+      if (kick > 0) rts.nudge(kick, x, z);
+    },
+  });
   terrain.onRemesh = (chunk) => disasterOverlay.remeshed(chunk);
   sim.onTerrain = (chunks) => {
     disasters.terrainChanged(chunks);
@@ -854,6 +873,7 @@ export async function startGame(
 
   /** Forget the stored match: the player is leaving it on purpose. */
   const leaveMatch = (): void => {
+    disasterVfx.reset();
     queue.cancel();
     lobby.leave();
     relay?.close();
@@ -1186,6 +1206,7 @@ export async function startGame(
         onTogglePlay: (playing) => sim.setRunning(playing),
         onSpeedChange: (speed) => sim.setSpeed(speed),
         onSeek: (targetTick) => {
+          disasterVfx.reset();
           void sim.seekReplay(targetTick);
         },
         onShareReplay: async () => {
@@ -1456,12 +1477,14 @@ export async function startGame(
       multiplayerPanel,
       disasterBanner,
       disasterOverlay,
+      disasterVfx,
       tutorial,
       replayBar,
     };
 
   settingsPanel.setTier(drawn.tier);
 
+  window.addEventListener("pagehide", () => disasterVfx.dispose(), { once: true });
   window.addEventListener("resize", () => {
     // Zooming changes the ratio and the size.
     screenRatio = window.devicePixelRatio;
@@ -1489,6 +1512,7 @@ export async function startGame(
     history.reset();
     tickClock.reset();
     disasters.reset();
+    disasterVfx.reset();
     terrain.settle(now);
     minimap.refreshTerrain(sim.heights, sim.terrain, sim.flags);
     shots.clear();
@@ -1629,6 +1653,11 @@ export async function startGame(
     const disaster = disasters.update(disasterState, drawnTick, shown, now, rts.settings.reducedMotion);
     disasterBanner.update(disaster, rts.settings.reducedMotion);
     disasterOverlay.update(disaster);
+    disasterVfx.update(disaster, groundAt, dt, {
+      focusX: rts.targetX,
+      focusZ: rts.targetZ,
+      reducedMotion: rts.settings.reducedMotion,
+    });
     bounties.update(now, camera, rts.settings.reducedMotion);
     combatVfx.updateBeams(
       session?.matchEnd ? [] : sim.matchState?.sweeps,
@@ -1706,7 +1735,14 @@ export async function startGame(
     }
   });
 
-  return { backend };
+  return {
+    backend,
+    dispose: () => {
+      disasterVfx.dispose();
+      disasterOverlay.dispose();
+      disasterBanner.dispose();
+    },
+  };
 }
 
 function findHub(sim: SimClient, player: number): [number, number] | null {
