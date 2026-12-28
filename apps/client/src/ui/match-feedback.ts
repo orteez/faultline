@@ -94,6 +94,10 @@ export class MatchFeedback {
     return this.collector.stats;
   }
 
+  get readoutElement(): HTMLElement {
+    return this.chip;
+  }
+
   events(events: readonly SimEvent[]): void {
     for (const ev of events) this.collector.event(ev);
   }

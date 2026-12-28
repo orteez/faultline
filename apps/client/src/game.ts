@@ -101,6 +101,7 @@ import { MatchHud, type MatchMode } from "./ui/match-hud.ts";
 import { Minimap } from "./ui/minimap.ts";
 import { MultiplayerPanel } from "./ui/multiplayer-panel.ts";
 import { PlaytestBadge, resolveBuildMeta } from "./ui/playtest-badge.ts";
+import { filterSelectionByGroup, SelectionBar } from "./ui/selection-bar.ts";
 import { loadClientSettings, SettingsPanel, saveClientSettings } from "./ui/settings-panel.ts";
 import { TakeoverNotice } from "./ui/takeover-notice.ts";
 import { TutorialGuide } from "./ui/tutorial.ts";
@@ -432,9 +433,10 @@ export async function startGame(
     },
   });
   let matchHudRef: MatchHud | null = null;
+  let inputRef: InputController | null = null;
   const syncArmedHud = (): void => {
     matchHudRef?.setActivePowerSlot(powerAim.armedSlot);
-    if (!powerAim.isArmed) canvas.style.cursor = "";
+    if (!powerAim.isArmed) canvas.style.cursor = inputRef?.attackMoveArmed ? "crosshair" : "";
   };
 
   // ---------------------------------------------------------------- input + minimap
@@ -465,6 +467,7 @@ export async function startGame(
       }
     },
   });
+  inputRef = input;
   const minimap = new Minimap({
     width: info.width,
     height: info.height,
@@ -891,6 +894,20 @@ export async function startGame(
 
   const disasterBanner = new DisasterBanner(fogRule);
   const coverHint = new CoverHint();
+  const selectionBar = new SelectionBar({
+    localPlayer,
+    onRecallGroup: (group, focus) => {
+      input.recallGroup(group, focus);
+    },
+    onFilterGroup: (targetType, targetDef, remove) => {
+      const next = filterSelectionByGroup(sim.cur, input.selection, targetType, targetDef, remove);
+      input.selection.set(next);
+      if (next.length > 0) gameSfx.play("select");
+    },
+  });
+  selectionBar.dockAbove(feedback.readoutElement);
+  selectionBar.dockAbove(coverHint.element);
+  selectionBar.dockAbove(input.promptElement);
   const bounties = new BountyPopups();
   const multiplayerPanel = new MultiplayerPanel({
     defaultRelayUrl: DEFAULT_RELAY_URL,
@@ -1087,6 +1104,7 @@ export async function startGame(
       if (instant && !commandable()) return;
       gameSfx.play("uiClick");
       if (instant) {
+        input.disarmAttackMove();
         powerAim.cancel();
         syncArmedHud();
         powerPreview.hide();
@@ -1112,6 +1130,7 @@ export async function startGame(
       } else if (power) {
         const next = powerAim.arm(slot, power);
         if (next === "armed") {
+          input.disarmAttackMove();
           input.terraformMode = "off";
           input.cancelDrag();
         } else {
@@ -1452,6 +1471,7 @@ export async function startGame(
       powerPreview,
       powerVfx,
       matchHud,
+      selectionBar,
       minimap,
       settingsPanel,
       multiplayerPanel,
@@ -1536,7 +1556,7 @@ export async function startGame(
     const t0 = performance.now();
     applyTier(now);
     rts.update(dt);
-    input.update(dt);
+    input.update(dt, rts.settings.reducedMotion);
 
     // Interpolate between the last two sim ticks; remesh dirty terrain within budget.
     const cur = sim.cur;
@@ -1555,6 +1575,9 @@ export async function startGame(
     units.update(shown, interp, groundAt, dt);
     healthBars.update(shown, interp, groundAt, input.selection, camera.quaternion, units.tops);
     coverHint.updateStatuses(selectionStatuses(shown, new Set(input.selection.ids), sim.terrain, info.width));
+    if (!isSpectator) {
+      selectionBar.update(shown, input.selection, input.groups, now);
+    }
     const fromTick = pair.from[0] as number;
     const drawnTick = fromTick + pair.alpha * ((pair.to[0] as number) - fromTick);
     shots.drain(pair.to[0] as number, onShot, onImpact);
@@ -1704,6 +1727,7 @@ export async function startGame(
         `supply ${supply}  entities ${cur[1]}\n` +
         `draws ${renderer.info.render.drawCalls} (units ${units.drawCalls})  remesh ${terrain.stats.ms.toFixed(2)} ms\n` +
         `selected ${input.selection.size}  select ${input.lastSelectMs.toFixed(3)} ms  [F3 perf]` +
+        (input.attackMoveArmed ? "\norder: attack-move" : "") +
         (input.terraformActive ? `\nbrush: ${input.terraformMode}` : "") +
         (powerAim.armedSlot !== null
           ? `\npower slot ${powerAim.armedSlot + 1}: ${powerAim.isDragging ? "dragging line" : "aiming"}`
