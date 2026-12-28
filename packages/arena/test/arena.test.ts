@@ -10,7 +10,7 @@ import { BOT_NAMES } from "../src/bots/index.ts";
 import { cli } from "../src/cli.ts";
 import { compare } from "../src/compare.ts";
 import { loadMap, mapPackage } from "../src/maps.ts";
-import { type MatchSpec, replayMatch, runMatch } from "../src/match.ts";
+import { createMatchSim, type MatchSpec, replayMatch, runMatch } from "../src/match.ts";
 import { applyOverrides, parseOverride, parseRange } from "../src/overrides.ts";
 import { twoProportionTest, wilson } from "../src/stats-math.ts";
 import { sweep } from "../src/sweep.ts";
@@ -213,5 +213,47 @@ describe("map files", () => {
     const r = runMatch({ ...spec(1), map: path, maxTicks: 2000 });
     expect(r.map).toBe(path);
     expect(r.endTick).toBeGreaterThan(0);
+  });
+});
+
+describe("disasters", () => {
+  const long = (disasters?: MatchSpec["disasters"]) =>
+    spec(5, "turtle", "turtle", { maxTicks: 4000, disasters, recordReplay: true });
+
+  it("is off by default, and off changes nothing", () => {
+    const a = runMatch(long());
+    const b = runMatch(long("off"));
+    expect(a.disasters).toBe("off");
+    expect(b.finalHash).toBe(a.finalHash);
+  });
+
+  it("plays and replays disasters", () => {
+    const off = runMatch(long());
+    // Chaos starts its first disaster by tick 1600, well inside this match.
+    const on = runMatch(long("chaos"));
+    expect(on.disasters).toBe("chaos");
+    expect(on.finalHash).not.toBe(off.finalHash);
+    const replay = on.replay as NonNullable<typeof on.replay>;
+    expect(replay.disasters).toBe("chaos");
+    expect(replayMatch(replay).finalHash).toBe(on.finalHash);
+    expect(replayMatch({ ...replay, disasters: undefined }).finalHash).not.toBe(on.finalHash);
+    expect(aggregate([off, on]).disasters).toEqual(["chaos", "off"]);
+  });
+
+  it("filters disasters by the map's biome", async () => {
+    if (!(await mapPackage())) return;
+    const map = fileURLToPath(new URL("../../../maps/snow-ridge.fmap", import.meta.url));
+    expect((await loadMap(map)).biome).toBe("snow-ridge");
+    expect(createMatchSim(spec(1, "boom", "rush", { map, disasters: "light" })).sim.disasters.biome).toBe("ridge");
+  });
+
+  it("takes --disasters on the command line and rejects unknown modes", async () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const io = { out: (s: string) => out.push(s), err: (s: string) => err.push(s) };
+    expect(await cli(["match", "--disasters", "light", "--max-ticks", "200", "--json"], io)).toBe(0);
+    expect(JSON.parse(out[0]).disasters).toBe("light");
+    expect(await cli(["match", "--disasters", "heavy"], io)).toBe(1);
+    expect(err.join()).toContain('unknown disasters mode "heavy"');
   });
 });

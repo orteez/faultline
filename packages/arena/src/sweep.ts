@@ -36,6 +36,7 @@ export interface SweepPoint {
 
 export interface SweepResult {
   params: string[];
+  disasters: string[];
   points: SweepPoint[];
 }
 
@@ -90,7 +91,7 @@ export function summarizeSweep(params: SweepParam[], results: readonly MatchResu
       units,
     });
   }
-  return { params: params.map((p) => p.path), points };
+  return { params: params.map((p) => p.path), disasters: aggregate(results).disasters, points };
 }
 
 export async function sweep(opts: SweepOptions): Promise<SweepResult> {

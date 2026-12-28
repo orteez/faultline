@@ -34,6 +34,16 @@ export interface PlayerSpec {
   team?: number;
 }
 
+export const DISASTER_MODES = ["off", "light", "chaos"] as const;
+export type DisasterSetting = (typeof DISASTER_MODES)[number];
+
+/** Rejects unknown modes: the sim would silently read them as "off". */
+export function parseDisasters(value: string): DisasterSetting {
+  const mode = DISASTER_MODES.find((m) => m === value);
+  if (!mode) throw new Error(`unknown disasters mode "${value}" (have ${DISASTER_MODES.join(", ")})`);
+  return mode;
+}
+
 export interface MatchSpec {
   seed: number;
   /** "procedural" (default) or a path to a .fmap / .json map (load with loadMap first). */
@@ -41,6 +51,8 @@ export interface MatchSpec {
   players: PlayerSpec[];
   /** Team fog of war (ADR-0033). Default off. */
   fog?: boolean;
+  /** Dynamic disasters. Default "off"; the client's local matches default to "light". */
+  disasters?: DisasterSetting;
   /** Hard cap; the match is a draw at this tick. Default 18 000 (15 min). */
   maxTicks?: number;
   /** Deep-partial content patch, e.g. { units: { vg_hammer_tank: { hp: 300 } } }. */
@@ -107,6 +119,8 @@ export interface Replay {
   width?: number;
   height?: number;
   fog?: boolean;
+  /** Absent in replays recorded without disasters. */
+  disasters?: DisasterSetting;
   endTick: number;
   turns: { tick: number; commands: Command[] }[];
 }
@@ -114,6 +128,7 @@ export interface Replay {
 export interface MatchResult {
   seed: number;
   map: string;
+  disasters: DisasterSetting;
   players: PlayerSpec[];
   tags?: Record<string, unknown>;
   /** Echo of the spec's content patch (aggregate uses it for patched unit costs). */
@@ -160,9 +175,11 @@ export function contentFor(patch: ContentPatch | undefined): { content: GameCont
   return hit;
 }
 
-function resolveMap(spec: MatchSpec): SimMap | undefined {
-  if (!spec.map || spec.map === "procedural") return undefined;
-  return cachedMap(spec.map).sim;
+function resolveMap(spec: MatchSpec): { map?: SimMap; biome?: string } {
+  if (!spec.map || spec.map === "procedural") return {};
+  const loaded = cachedMap(spec.map);
+  // The biome picks which disasters can strike, as it does in the client.
+  return { map: loaded.sim, biome: loaded.biome };
 }
 
 /** Builds the Sim exactly as runMatch does (used by replays and tests). */
@@ -171,7 +188,8 @@ export function createMatchSim(spec: MatchSpec): { sim: Sim; contentVersion: num
   const sim = new Sim({
     seed: spec.seed,
     content,
-    map: resolveMap(spec),
+    ...resolveMap(spec),
+    disasters: parseDisasters(spec.disasters ?? "off"),
     width: spec.width,
     height: spec.height,
     players: spec.players.map((p) => ({ leader: p.leader, team: p.team })),
@@ -301,6 +319,7 @@ export function runMatch(spec: MatchSpec): MatchResult {
   const result: MatchResult = {
     seed: spec.seed,
     map: spec.map ?? "procedural",
+    disasters: spec.disasters ?? "off",
     players: spec.players,
     tags: spec.tags,
     winner,
@@ -334,6 +353,7 @@ export function runMatch(spec: MatchSpec): MatchResult {
       width: spec.width,
       height: spec.height,
       fog: spec.fog,
+      disasters: spec.disasters,
       endTick: sim.tick,
       turns,
     };
@@ -354,6 +374,7 @@ export function replayMatch(replay: Replay): { finalHash: number; endTick: numbe
     width: replay.width,
     height: replay.height,
     fog: replay.fog,
+    disasters: replay.disasters,
   });
   if (contentVersion !== replay.contentVersion) throw new Error("replay content version mismatch");
   for (const t of replay.turns) sim.enqueue(t.tick, t.commands);
