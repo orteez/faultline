@@ -2,7 +2,7 @@
  * Decides what to warn the player about: their base or army taking damage, the control-point clock,
  * a power that just unlocked, and Supply piling up unspent. DOM-free; `MatchFeedback` shows the result.
  */
-import { LEADERS, POWERS, RULES } from "@faultline/content";
+import { LEADERS, POWERS, type Power, RULES } from "@faultline/content";
 import {
   EntityType,
   type MatchStatePayload,
@@ -14,7 +14,8 @@ import {
 import { POWER_KEYS } from "../input/hud-hotkeys.ts";
 import { holdSecondsLeft } from "./match-hud.ts";
 
-export type AlertKind = "base" | "building" | "units" | "enemy-control" | "my-control" | "power" | "idle";
+export type AlertKind =
+  "base" | "building" | "units" | "enemy-control" | "my-control" | "power" | "enemy-power" | "idle";
 export type AlertLevel = "danger" | "good" | "info";
 
 export interface Alert {
@@ -33,12 +34,48 @@ const REPEAT_TICKS: Readonly<Record<AlertKind, number>> = {
   "enemy-control": 15 * TICK_HZ,
   "my-control": 30 * TICK_HZ,
   power: 0,
+  "enemy-power": 0,
   idle: 45 * TICK_HZ,
 };
 const IDLE_SUPPLY = 500;
 const IDLE_AFTER_TICKS = 40 * TICK_HZ;
 
 const formatWait = (s: number): string => (s < 90 ? `${s}s` : `${Math.ceil(s / 60)} min`);
+
+export interface EnemyCast {
+  powerId: string;
+  /** The player may know of this cast: they see the caster or the ground it lands on. */
+  seen: boolean;
+  /** Where it was aimed, world metres. */
+  at: readonly [number, number];
+}
+
+/** A map-wide power that changes the ground is there for everyone to see, fog or not. */
+function reshapesTheMap(power: Power): boolean {
+  return power.targeting === "global" && power.effects.some((e) => e.kind === "setTerrain" || e.kind === "terraform");
+}
+
+/** Whole seconds the longest-lasting effect stays; 0 when the power is over at once or what it does is for good. */
+function lastsSeconds(power: Power): number {
+  const ticks = power.effects.map((e) => ("ticks" in e ? e.ticks : "lifetimeTicks" in e ? e.lifetimeTicks : 0));
+  return Math.round(Math.max(0, ...ticks) / TICK_HZ);
+}
+
+/** The warning for a power an enemy cast, or null when fog keeps it from the player. */
+export function enemyPowerAlert({ powerId, seen, at }: EnemyCast): Alert | null {
+  const power = POWERS.find((p) => p.id === powerId);
+  if (!power || !(seen || reshapesTheMap(power))) return null;
+  const leader = LEADERS.find((l) => l.id === power.leader)?.name ?? "The enemy";
+  const seconds = lastsSeconds(power);
+  const lasts = seconds > 0 && !power.description.includes(`${seconds} s`) ? ` Lasts ${seconds} s.` : "";
+  return {
+    kind: "enemy-power",
+    level: "danger",
+    text: `Enemy ${leader} cast ${power.name}: ${power.description}${lasts}`,
+    // A map-wide power has no place to jump to.
+    ...(power.targeting === "global" ? {} : { at }),
+  };
+}
 
 export class AlertTracker {
   private readonly localPlayer: number;

@@ -82,6 +82,8 @@ export interface MatchHudOptions {
   }) => void;
   onSetGameSpeed?: (speed: VsAiSpeed) => void;
   onTogglePause?: (paused: boolean) => void;
+  /** The Match Setup dialog opened or closed. */
+  onSetupToggle?: (open: boolean) => void;
   initialShowSetup?: boolean;
   initialTeamPalette?: TeamPaletteId;
   initialDisasters?: "off" | "light" | "chaos";
@@ -1096,6 +1098,7 @@ export class MatchHud {
       this.leaderSelect.value = this.selectedLeader;
       this.aiSelect.value = this.selectedAi;
     }
+    this.opts.onSetupToggle?.(this.showSetup);
   }
 
   private refreshSpeedControls(): void {

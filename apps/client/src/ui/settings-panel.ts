@@ -153,6 +153,7 @@ export interface SettingsPanelOptions {
   onKeybindsChange: (keybinds: Record<string, Action>) => void;
   onResetTutorial: () => void;
   onUiClick?: () => void;
+  onOpenChange?: (open: boolean) => void;
 }
 
 export class SettingsPanel {
@@ -449,12 +450,14 @@ export class SettingsPanel {
     this.root.style.display = "flex";
     this.syncSettings();
     this.syncKeybinds();
+    this.opts.onOpenChange?.(true);
   }
 
   close(): void {
     this.stopCapture();
     this._isOpen = false;
     this.root.style.display = "none";
+    this.opts.onOpenChange?.(false);
   }
 
   toggle(force?: boolean): void {

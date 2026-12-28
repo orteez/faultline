@@ -24,6 +24,7 @@ import { InputController } from "./input/controller.ts";
 import { loadKeybinds, saveKeybinds } from "./input/keybinds.ts";
 import { SmartOrder } from "./input/orders.ts";
 import { TerraformPreviewer } from "./input/terraform-preview.ts";
+import { menuPause } from "./menu-pause.ts";
 import {
   ApiClient,
   type CommandGate,
@@ -646,7 +647,12 @@ export async function startGame(
         const z = (ev.cy + 0.5) * CELL_SIZE;
         // By team, not `fog.isAlly`, which counts everyone when fog is off.
         if (playerTeams[ev.player] === playerTeams[localPlayer]) gameSfx.play("powerCast");
-        else if (fog.isAlly(ev.player) || fog.seesPoint(x, z)) gameSfx.play("telegraphWarning");
+        else {
+          const seen = fog.isAlly(ev.player) || fog.seesPoint(x, z);
+          if (seen) gameSfx.play("telegraphWarning");
+          // A catch-up replays old casts.
+          if (!sim.catchUp.active) feedback.enemyPower({ powerId: ev.power, seen, at: [x, z] });
+        }
         powerVfx.onPowerEvent(ev, tick, {
           groundAt,
           focusX: rts.targetX,
@@ -1040,6 +1046,7 @@ export async function startGame(
     multiplayerPanel.showToast({ sender, kind: msg.kind, x: msg.x, y: msg.y });
   });
 
+  const pauseForMenu = menuPause(sim, { online: Boolean(relay), replay: isReplay, spectator: isSpectator });
   const settingsPanel = new SettingsPanel({
     initialSettings: { ...settings, quality: urlQuality ?? settings.quality },
     initialKeybinds: keybinds,
@@ -1076,6 +1083,7 @@ export async function startGame(
     onUiClick: () => {
       gameSfx.play("uiClick");
     },
+    onOpenChange: (open) => pauseForMenu("settings", open),
   });
 
   const matchHud = new MatchHud({
@@ -1090,6 +1098,7 @@ export async function startGame(
     initialFog: fogRule,
     onSetGameSpeed: !relay && !isReplay && !isSpectator ? (speed) => sim.setSpeed(speed) : undefined,
     onTogglePause: !relay && !isReplay && !isSpectator ? (paused) => sim.setRunning(!paused) : undefined,
+    onSetupToggle: (open) => pauseForMenu("setup", open),
     onCommand: (cmd) => {
       if (!commandable()) return;
       sim.send([cmd]);
@@ -1438,12 +1447,11 @@ export async function startGame(
     }
   });
 
-  const rawSeed = Number.parseInt(params.get("seed") ?? "", 10);
   const badge = new PlaytestBadge({
     meta: resolveBuildMeta(import.meta.env),
     backend,
     transport: sim.transport,
-    seed: Number.isFinite(rawSeed) ? rawSeed >>> 0 : undefined,
+    seed: opts.descriptor?.seed,
     getDozerUses: () => telemetry.dozerUses,
   });
 

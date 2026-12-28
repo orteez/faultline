@@ -7,6 +7,7 @@ import { UI, VFX } from "@faultline/art-tokens";
 import { RULES } from "@faultline/content";
 import { TICK_HZ } from "@faultline/sim";
 import type { DisasterScene, DisasterStage } from "../render/disaster-zone.ts";
+import { TOP_STACK_ORDER, topStack } from "./top-stack.ts";
 
 export interface DisasterBannerView {
   visible: boolean;
@@ -94,12 +95,7 @@ export class DisasterBanner {
     root.setAttribute("role", "status");
     root.setAttribute("aria-live", "polite");
     Object.assign(root.style, {
-      position: "fixed",
-      // Below the tutorial and network strips, which sit at about 50 px.
-      top: "92px",
-      left: "50%",
-      transform: "translateX(-50%)",
-      zIndex: "28",
+      order: TOP_STACK_ORDER.disaster,
       display: "none",
       flexDirection: "column",
       gap: "5px",
@@ -145,7 +141,7 @@ export class DisasterBanner {
     track.appendChild(progressFill);
 
     root.append(titleEl, effectEl, track);
-    document.body.appendChild(root);
+    topStack().appendChild(root);
 
     this.root = root;
     this.titleEl = titleEl;

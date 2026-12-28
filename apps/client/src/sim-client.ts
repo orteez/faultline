@@ -170,6 +170,9 @@ export class SimClient {
   private readonly snapshotResolvers: ((snap: { tick: number; hash: number; snapshot: Uint8Array }) => void)[] = [];
   private readonly restoreResolvers: ((res: { tick: number; hash: number; fastForwardTicks: number }) => void)[] = [];
 
+  private wantsRunning = true;
+  private readonly holds = new Set<string>();
+
   constructor(config: SimConfig, localPlayer: number, opts: SimClientOptions = {}) {
     this.worker = opts.worker ?? createSimWorker();
     const useSab = !opts.forceTransfer && Boolean(globalThis.crossOriginIsolated);
@@ -235,9 +238,24 @@ export class SimClient {
     if (this.batch.length >= TURN_BATCH || tick === this.historyUntil - 1) this.flushTurns();
   }
 
-  /** Explicit pause (menu). Hiding the tab does NOT pause: the sim keeps running (FL-035). */
+  /** Explicit pause or play. Hiding the tab does NOT pause: the sim keeps running (FL-035). */
   setRunning(running: boolean): void {
-    this.post({ type: "setRunning", running });
+    this.wantsRunning = running;
+    this.postRunning();
+  }
+
+  /**
+   * Keeps the sim paused while `reason` holds it (an open menu). Letting go goes back to what `setRunning` last asked
+   * for, so a match that was paused stays paused.
+   */
+  setHold(reason: string, held: boolean): void {
+    if (held) this.holds.add(reason);
+    else this.holds.delete(reason);
+    this.postRunning();
+  }
+
+  private postRunning(): void {
+    this.post({ type: "setRunning", running: this.wantsRunning && this.holds.size === 0 });
   }
 
   /** Scales local-mode loopback clock speed (0.5..4) for vs-AI and replay playback. */

@@ -4,9 +4,10 @@
  */
 import { UI } from "@faultline/art-tokens";
 import type { MatchStatePayload, SimEvent } from "@faultline/sim";
-import { type Alert, AlertTracker } from "./alerts.ts";
+import { type Alert, AlertTracker, type EnemyCast, enemyPowerAlert } from "./alerts.ts";
 import { fightHeights, type HeightGrid, heightReadout, selectionHeight } from "./high-ground.ts";
 import { type MatchStats, MatchStatsCollector } from "./match-stats.ts";
+import { TOP_STACK_ORDER, topStack } from "./top-stack.ts";
 
 const ALERT_MS = 5000;
 const MAX_ALERTS = 3;
@@ -51,11 +52,7 @@ export class MatchFeedback {
     this.root.setAttribute("role", "log");
     this.root.setAttribute("aria-live", "polite");
     Object.assign(this.root.style, {
-      position: "fixed",
-      top: "92px",
-      left: "50%",
-      transform: "translateX(-50%)",
-      zIndex: "21",
+      order: TOP_STACK_ORDER.alerts,
       display: "flex",
       flexDirection: "column",
       alignItems: "center",
@@ -80,7 +77,8 @@ export class MatchFeedback {
       pointerEvents: "none",
       whiteSpace: "nowrap",
     });
-    document.body.append(this.root, this.chip);
+    topStack().appendChild(this.root);
+    document.body.appendChild(this.chip);
 
     window.addEventListener("keydown", (e) => {
       if (e.code !== "Space" || !this.lastPlace || e.target instanceof HTMLInputElement) return;
@@ -100,6 +98,13 @@ export class MatchFeedback {
 
   events(events: readonly SimEvent[]): void {
     for (const ev of events) this.collector.event(ev);
+  }
+
+  /** Says what an enemy just cast, when the player may know of it. */
+  enemyPower(cast: EnemyCast): void {
+    if (this.opts.isSpectator) return;
+    const alert = enemyPowerAlert(cast);
+    if (alert) this.show(alert);
   }
 
   update(frame: FeedbackFrame): void {
@@ -138,6 +143,7 @@ export class MatchFeedback {
     toast.textContent = at ? `${alert.text}  (Space: look)` : alert.text;
     Object.assign(toast.style, {
       padding: "6px 14px",
+      maxWidth: "min(520px, calc(100vw - 32px))",
       borderRadius: "8px",
       border: `2px solid ${COLOR[alert.level]}`,
       background: "rgb(20 26 42 / 94%)",
