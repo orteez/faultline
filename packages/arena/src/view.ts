@@ -287,11 +287,21 @@ export class BotView {
     return this.sim.content.reactorsForTier[t] ?? 0;
   }
 
+  /**
+   * Control points as cells. A point centred on the line between two cells (the middle of an
+   * even-sized map) is given as the cell on this player's side of it, so both sides stand as near.
+   */
   controlPoints(): { i: number; x: number; y: number; owner: number }[] {
     const s = this.sim;
+    const hub = this.myHubs(false)[0];
+    const home = hub === undefined ? null : this.cellOf(hub);
+    const cell = (q: number, from: number | undefined) => {
+      const c = q >> CELL_POS_SHIFT;
+      return (q & ((1 << CELL_POS_SHIFT) - 1)) === 0 && from !== undefined && from < c ? c - 1 : c;
+    };
     const out = [];
     for (let i = 0; i < s.cpX.length; i++)
-      out.push({ i, x: s.cpX[i] >> CELL_POS_SHIFT, y: s.cpY[i] >> CELL_POS_SHIFT, owner: s.cpOwner[i] });
+      out.push({ i, x: cell(s.cpX[i], home?.x), y: cell(s.cpY[i], home?.y), owner: s.cpOwner[i] });
     return out;
   }
 

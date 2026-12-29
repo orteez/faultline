@@ -57,6 +57,8 @@ export function powers(
     if (!view.powerReady(slot)) continue;
     const pw = view.powerDef(slot);
     if (!pw) continue;
+    // An ice bridge is no attack, and the bot does not route over one: casting it only spends energy.
+    if (pw.effects.every((e) => e.kind === "setTerrain" && e.onlyOn?.every((t) => t === "water"))) continue;
     const range = pw.def.rangeM;
     const reaches = (at: CellPoint) => range <= 0 || own.some((o) => dist2(o, at) <= (range / 2 - 1) ** 2);
     let target: CellPoint | null = null;

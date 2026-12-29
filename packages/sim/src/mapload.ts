@@ -16,16 +16,35 @@ export interface SimMap {
   terrain: Uint8Array;
   /** CellFlag bits; Footprint is recomputed from hub pads. */
   flags: Uint8Array;
-  /** Main base pads, index = player slot. */
-  starts: { x: number; y: number }[];
+  /**
+   * Main base pads. `team` is the side of the map the pad belongs to; pads of one side are listed in
+   * the same order as their mirror images on the other. Without it, pad `i` is player `i`'s.
+   */
+  starts: { x: number; y: number; team?: number }[];
   pads?: { x: number; y: number }[];
   nodes?: { x: number; y: number; supply: number }[];
   /** radius in cells; 0 = tuning default. */
   controlPoints?: { x: number; y: number; radius: number }[];
 }
 
+/**
+ * The start pad of each player. A player gets the next free pad on their team's side, so the k-th
+ * players of the two teams face each other from mirrored positions however slots map to teams. If any
+ * player's team has no free pad (free-for-all, or a map without sides), pad `i` goes to player `i`.
+ */
+function assignStarts(starts: SimMap["starts"], teams: readonly number[]): SimMap["starts"] {
+  const free = [...starts];
+  const out: SimMap["starts"] = [];
+  for (const team of teams) {
+    const i = free.findIndex((s) => s.team === team);
+    if (i < 0) return starts.slice(0, teams.length);
+    out.push(...free.splice(i, 1));
+  }
+  return out;
+}
+
 /** Copies an authored map into `world` and stamps hub footprints and anchor zones. */
-export function loadMapIntoWorld(world: World, map: SimMap): MapLayout {
+export function loadMapIntoWorld(world: World, map: SimMap, teams: readonly number[]): MapLayout {
   if (map.width !== world.width || map.height !== world.height) throw new RangeError("map size mismatch");
   const n = world.cellCount;
   if (map.heights.length !== n || map.terrain.length !== n || map.flags.length !== n)
@@ -35,15 +54,16 @@ export function loadMapIntoWorld(world: World, map: SimMap): MapLayout {
   world.heights.set(map.heights);
   world.terrain.set(map.terrain);
   for (let c = 0; c < n; c++) world.flags[c] = map.flags[c] & ~CellFlag.Footprint;
+  const starts = assignStarts(map.starts, teams);
   for (let p = 0; p < world.players; p++) {
-    const { x, y } = map.starts[p];
+    const { x, y } = starts[p];
     for (const c of cellsInSquare(world, x, y, 1)) world.flags[c] |= CellFlag.Footprint;
     world.addAnchorZone(x, y, ANCHOR_RADIUS_CELLS, p);
   }
   world.baseHeights.set(world.heights);
   world.regions.rebuildAll();
   return {
-    starts: map.starts.slice(0, world.players).map((s) => ({ x: s.x, y: s.y })),
+    starts: starts.map((s) => ({ x: s.x, y: s.y })),
     pads: (map.pads ?? []).map((s) => ({ x: s.x, y: s.y })),
     nodes: (map.nodes ?? []).map((s) => ({ x: s.x, y: s.y, supply: s.supply | 0 })),
     controlPoints: (map.controlPoints ?? []).map((s) => ({ x: s.x, y: s.y, radius: s.radius | 0 })),

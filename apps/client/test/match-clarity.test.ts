@@ -77,7 +77,9 @@ describe("enemyPowerAlert", () => {
   it("names the leader and the power, and says what it does", () => {
     const alert = enemyPowerAlert({ powerId: "mara_flood", seen: true, at });
     expect(alert).toMatchObject({ kind: "enemy-power", level: "danger", at });
-    expect(alert?.text).toBe("Enemy Mara cast Flood: Fills low ground with water and slows enemies 40%. Lasts 20 s.");
+    expect(alert?.text).toBe(
+      "Enemy Mara cast Flood: A surge that batters units, floods low ground and slows enemies 40%. Lasts 20 s.",
+    );
   });
 
   it("does not repeat a duration the description gives, or invent one", () => {
