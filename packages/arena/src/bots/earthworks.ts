@@ -90,7 +90,9 @@ export function earthworks(
   const points = view.controlPoints().sort((a, b) => {
     const centreOf = (p: CellPoint) => (p.x - (view.width >> 1)) ** 2 + (p.y - (view.height >> 1)) ** 2;
     const fromHome = (p: CellPoint) => (p.x - home.x) ** 2 + (p.y - home.y) ** 2;
-    return Math.min(centreOf(a), 1) - Math.min(centreOf(b), 1) || fromHome(a) - fromHome(b);
+    // The middle point may be given as the cell beside the exact centre.
+    const outer = (p: CellPoint) => (centreOf(p) > 2 ? 1 : 0);
+    return outer(a) - outer(b) || fromHome(a) - fromHome(b);
   });
   for (const cp of points.slice(0, 3)) {
     if (list.some((s) => s.cp === cp.i)) continue;

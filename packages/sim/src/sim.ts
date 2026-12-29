@@ -318,8 +318,9 @@ export class Sim {
     this.peStep = new Uint16Array(MAX_PENDING_EFFECTS);
     this.peData = new Int32Array(MAX_PENDING_EFFECTS);
 
+    const playerTeams = setups.map((s, p) => s.team ?? (n === 2 ? p : n % 2 === 0 ? p % 2 : p));
     let layout: MapLayout;
-    if (map) layout = loadMapIntoWorld(this.world, map);
+    if (map) layout = loadMapIntoWorld(this.world, map, playerTeams);
     else {
       generateTerrain(this.world, this.rngs.map);
       layout = proceduralLayout(this.world, content.tuning.nodesPerPad);
@@ -363,7 +364,7 @@ export class Sim {
       if (leader < 0) leader = -1;
       P.leader[p] = leader;
       P.faction[p] = leader >= 0 ? content.lFaction[leader] : p % 2;
-      P.team[p] = s.team ?? (n === 2 ? p : n % 2 === 0 ? p % 2 : p);
+      P.team[p] = playerTeams[p];
       P.tier[p] = 1;
       P.popCap[p] = content.tuning.basePopCap;
       this.world.supply[p] = Math.min(SUPPLY_CAP, this.config.startingSupply * 65536) | 0;

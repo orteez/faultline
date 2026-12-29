@@ -3,9 +3,9 @@
   "name": "terraform-spam",
   "description": "Both players spam raise/lower edits (incl. anchor-zone rejections) while units move.",
   "versions": {
-    "sim": 11,
+    "sim": 12,
     "protocol": 4,
-    "content": 528904997
+    "content": 2078855940
   },
   "seed": 1001,
   "mode": "1v1",
@@ -503,14 +503,14 @@
     }
   ],
   "checkpoints": [
-    { "tick": 0, "hash": 613845547 },
-    { "tick": 50, "hash": 783080411 },
-    { "tick": 100, "hash": 576815213 },
-    { "tick": 150, "hash": 1989891152 },
-    { "tick": 200, "hash": 497153530 },
-    { "tick": 250, "hash": 4122623463 },
-    { "tick": 300, "hash": 592210863 },
-    { "tick": 350, "hash": 2011160872 },
-    { "tick": 400, "hash": 3364566132 }
+    { "tick": 0, "hash": 4221124484 },
+    { "tick": 50, "hash": 2155651432 },
+    { "tick": 100, "hash": 1818642770 },
+    { "tick": 150, "hash": 1325920303 },
+    { "tick": 200, "hash": 1029637437 },
+    { "tick": 250, "hash": 3523068860 },
+    { "tick": 300, "hash": 1447864312 },
+    { "tick": 350, "hash": 104532355 },
+    { "tick": 400, "hash": 2973703815 }
   ]
 }

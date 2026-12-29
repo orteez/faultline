@@ -24,6 +24,7 @@ export interface FaultlineMapLike {
 interface MapModule {
   decodeMap(bytes: Uint8Array): FaultlineMapLike;
   mapFromJSON(s: string): FaultlineMapLike;
+  toSimMap(m: FaultlineMapLike): SimMap;
   mapHash?(m: FaultlineMapLike): number;
 }
 
@@ -46,7 +47,7 @@ export function mapPackage(): Promise<MapModule | null> {
     for (const spec of candidates) {
       try {
         const mod = (await import(spec)) as Partial<MapModule>;
-        if (typeof mod.decodeMap === "function" && typeof mod.mapFromJSON === "function") return mod as MapModule;
+        if (typeof mod.decodeMap === "function" && typeof mod.toSimMap === "function") return mod as MapModule;
       } catch {
         // try the next candidate
       }
@@ -54,29 +55,6 @@ export function mapPackage(): Promise<MapModule | null> {
     return null;
   })();
   return mapModule;
-}
-
-/** FaultlineMap → the sim's structural map input. */
-export function simMapFromFaultlineMap(m: FaultlineMapLike): SimMap {
-  const starts = m.objects
-    .filter((o) => o.kind === "startHub")
-    .sort((a, b) => (a.slot as number) - (b.slot as number))
-    .map((o) => ({ x: o.pos.x, y: o.pos.y }));
-  return {
-    width: m.width,
-    height: m.height,
-    heights: m.heights,
-    terrain: m.terrain,
-    flags: m.flags,
-    starts,
-    pads: m.objects.filter((o) => o.kind === "expansionPad").map((o) => ({ x: o.pos.x, y: o.pos.y })),
-    nodes: m.objects
-      .filter((o) => o.kind === "resourceNode")
-      .map((o) => ({ x: o.pos.x, y: o.pos.y, supply: (o.supply as number) | 0 })),
-    controlPoints: m.objects
-      .filter((o) => o.kind === "controlPoint")
-      .map((o) => ({ x: o.pos.x, y: o.pos.y, radius: (o.radius as number) | 0 })),
-  };
 }
 
 /** Loads (and caches) a .fmap or .json map file. */
@@ -93,7 +71,7 @@ export async function loadMap(path: string): Promise<LoadedMap> {
     path: abs,
     hash: mod.mapHash ? mod.mapHash(m) >>> 0 : null,
     biome: m.meta.biome,
-    sim: simMapFromFaultlineMap(m),
+    sim: mod.toSimMap(m),
   };
   cache.set(abs, loaded);
   return loaded;
